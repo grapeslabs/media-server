@@ -1,0 +1,41 @@
+sudo nano /etc/systemd/system/media_server.service
+
+[Unit]
+Description=Media Server Service
+After=network.target
+
+[Service]
+ExecStart=/home/user/media
+WorkingDirectory=/home/user
+Restart=always
+User=root
+ExecReload=/bin/kill -HUP $MAINPID
+StandardOutput=journal
+StandardError=journal
+# Optional file logging (instead of journal):
+# StandardOutput=append:/var/log/media-server/media_server.log
+# StandardError=append:/var/log/media-server/media_server.log
+# UNIX-safe logrotate + SIGHUP reopen:
+# Environment=MEDIA_LOG_STDOUT_PATH=/var/log/media-server/media_server.log
+# Environment=MEDIA_LOG_STDERR_PATH=/var/log/media-server/media_server.log
+LimitNOFILE=65535
+LimitNPROC=4096
+
+[Install]
+WantedBy=multi-user.target
+
+
+
+sudo systemctl daemon-reload
+
+sudo systemctl enable media_server.service
+
+sudo systemctl start media_server.service
+sudo systemctl status media_server.service
+sudo systemctl stop media_server.service
+
+sudo systemctl restart media_server.service
+
+sudo journalctl -u media_server.service
+
+sudo journalctl -u media_server.service -f

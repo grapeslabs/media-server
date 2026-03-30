@@ -1,0 +1,867 @@
+package stream
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"time"
+
+	"videostream/internal/config"
+	"videostream/internal/hls"
+	"videostream/internal/logging"
+	"videostream/internal/utils"
+
+	"github.com/asticode/go-astiav"
+)
+
+func bufferPendingAudio(segState *hls.SegmentState, s *StreamState, pkt *astiav.Packet) {
+	if segState == nil || s == nil || pkt == nil || s.InputStream == nil {
+		return
+	}
+	idx := s.InputStream.Index()
+	clone := astiav.AllocPacket()
+	if clone == nil {
+		return
+	}
+	if err := clone.Ref(pkt); err != nil {
+		clone.Unref()
+		clone.Free()
+		return
+	}
+	if segState.PendingAudio == nil {
+		segState.PendingAudio = make(map[int][]*astiav.Packet)
+	}
+	segState.PendingAudio[idx] = append(segState.PendingAudio[idx], clone)
+	if segState.PendingAudioTB == nil {
+		segState.PendingAudioTB = make(map[int]astiav.Rational)
+	}
+	tb := s.CachedTimeBase
+	if tb.Num() == 0 && tb.Den() == 0 {
+		tb = astiav.NewRational(1, 90000)
+	}
+	segState.PendingAudioTB[idx] = tb
+
+	if len(segState.PendingAudio[idx]) > maxPendingAudioPackets {
+		drop := segState.PendingAudio[idx][0]
+		segState.PendingAudio[idx] = segState.PendingAudio[idx][1:]
+		if drop != nil {
+			drop.Unref()
+			drop.Free()
+		}
+	}
+}
+
+func bufferPendingVideo(segState *hls.SegmentState, s *StreamState, pkt *astiav.Packet) {
+	if segState == nil || s == nil || pkt == nil || s.InputStream == nil {
+		return
+	}
+	idx := s.InputStream.Index()
+	clone := astiav.AllocPacket()
+	if clone == nil {
+		return
+	}
+	if err := clone.Ref(pkt); err != nil {
+		clone.Unref()
+		clone.Free()
+		return
+	}
+	if segState.PendingVideo == nil {
+		segState.PendingVideo = make(map[int][]*astiav.Packet)
+	}
+	if segState.PendingVideoAt == nil {
+		segState.PendingVideoAt = make(map[int][]time.Time)
+	}
+	if segState.PendingVideoSignature == nil {
+		segState.PendingVideoSignature = make(map[int][]string)
+	}
+	segState.PendingVideo[idx] = append(segState.PendingVideo[idx], clone)
+	segState.PendingVideoAt[idx] = append(segState.PendingVideoAt[idx], time.Now())
+	segState.PendingVideoSignature[idx] = append(segState.PendingVideoSignature[idx], videoActiveSegmentInputSignature(s))
+	if segState.PendingVideoTB == nil {
+		segState.PendingVideoTB = make(map[int]astiav.Rational)
+	}
+	tb := s.CachedTimeBase
+	if tb.Num() == 0 && tb.Den() == 0 {
+		tb = astiav.NewRational(1, 90000)
+	}
+	segState.PendingVideoTB[idx] = tb
+
+	if len(segState.PendingVideo[idx]) > maxPendingVideoPackets {
+		drop := segState.PendingVideo[idx][0]
+		segState.PendingVideo[idx] = segState.PendingVideo[idx][1:]
+		if ts := segState.PendingVideoAt[idx]; len(ts) > 0 {
+			segState.PendingVideoAt[idx] = ts[1:]
+		}
+		if sigs := segState.PendingVideoSignature[idx]; len(sigs) > 0 {
+			segState.PendingVideoSignature[idx] = sigs[1:]
+		}
+		if drop != nil {
+			drop.Unref()
+			drop.Free()
+		}
+	}
+}
+
+func dropLatestPendingVideo(segState *hls.SegmentState, streamIdx int) {
+	if segState == nil || segState.PendingVideo == nil {
+		return
+	}
+	list := segState.PendingVideo[streamIdx]
+	if len(list) == 0 {
+		return
+	}
+	last := list[len(list)-1]
+	segState.PendingVideo[streamIdx] = list[:len(list)-1]
+	if segState.PendingVideoAt != nil {
+		if ts := segState.PendingVideoAt[streamIdx]; len(ts) > 0 {
+			segState.PendingVideoAt[streamIdx] = ts[:len(ts)-1]
+		}
+	}
+	if segState.PendingVideoSignature != nil {
+		if sigs := segState.PendingVideoSignature[streamIdx]; len(sigs) > 0 {
+			segState.PendingVideoSignature[streamIdx] = sigs[:len(sigs)-1]
+		}
+	}
+	if last != nil {
+		last.Unref()
+		last.Free()
+	}
+	if len(segState.PendingVideo[streamIdx]) == 0 {
+		delete(segState.PendingVideo, streamIdx)
+		if segState.PendingVideoTB != nil {
+			delete(segState.PendingVideoTB, streamIdx)
+		}
+		if segState.PendingVideoAt != nil {
+			delete(segState.PendingVideoAt, streamIdx)
+		}
+		if segState.PendingVideoSignature != nil {
+			delete(segState.PendingVideoSignature, streamIdx)
+		}
+	}
+}
+
+func isVideoKeyPacket(pkt *astiav.Packet, s *StreamState) bool {
+	if pkt == nil || s == nil {
+		return false
+	}
+	codecID := s.EffectiveCodecID()
+	data := pkt.Data()
+	if len(data) > 0 {
+		if utils.IsKeyframeAnnexB(data, codecID) {
+			return true
+		}
+		if codecID == astiav.CodecIDH264 || codecID == astiav.CodecIDHevc {
+			return false
+		}
+	}
+	return pkt.Flags()&1 != 0
+}
+
+func isVideoBoundaryStartPacket(pkt *astiav.Packet, s *StreamState) bool {
+	if !isVideoKeyPacket(pkt, s) {
+		return false
+	}
+	if pkt == nil || s == nil {
+		return false
+	}
+	codecID := s.EffectiveCodecID()
+	switch codecID {
+	case astiav.CodecIDH264, astiav.CodecIDHevc:
+		if packetHasParamSets(pkt.Data(), codecID, s.NALULengthSize) {
+			return true
+		}
+		return hasUsableCachedVideoParamPrefix(s)
+	default:
+		return true
+	}
+}
+
+func dropLeadingPendingVideoUntilBoundary(segState *hls.SegmentState, streamIdx int, s *StreamState, list []*astiav.Packet) []*astiav.Packet {
+	if segState == nil || s == nil || len(list) == 0 {
+		return list
+	}
+	firstKeep := -1
+	for i, pkt := range list {
+		if isVideoBoundaryStartPacket(pkt, s) {
+			firstKeep = i
+			break
+		}
+	}
+
+	dropUpTo := len(list)
+	if firstKeep >= 0 {
+		dropUpTo = firstKeep
+	}
+	for i := 0; i < dropUpTo; i++ {
+		if list[i] != nil {
+			list[i].Unref()
+			list[i].Free()
+		}
+	}
+
+	if segState.PendingVideoAt != nil {
+		ts := segState.PendingVideoAt[streamIdx]
+		if firstKeep < 0 || firstKeep >= len(ts) {
+			segState.PendingVideoAt[streamIdx] = nil
+		} else {
+			segState.PendingVideoAt[streamIdx] = ts[firstKeep:]
+		}
+	}
+	if segState.PendingVideoSignature != nil {
+		sigs := segState.PendingVideoSignature[streamIdx]
+		if firstKeep < 0 || firstKeep >= len(sigs) {
+			segState.PendingVideoSignature[streamIdx] = nil
+		} else {
+			segState.PendingVideoSignature[streamIdx] = sigs[firstKeep:]
+		}
+	}
+
+	if firstKeep < 0 || firstKeep >= len(list) {
+		return nil
+	}
+	return list[firstKeep:]
+}
+
+func isTransitionPendingVideoStartPacket(segState *hls.SegmentState, s *StreamState, pkt *astiav.Packet) bool {
+	if pkt == nil || s == nil {
+		return false
+	}
+	if !isVideoBoundaryStartPacket(pkt, s) {
+		return false
+	}
+	return videoConfigReadyForStart(segState, s, pkt)
+}
+
+func preparePendingTransitionVideoForStart(segState *hls.SegmentState, streams map[int]*StreamState) (float64, bool) {
+	if segState == nil || !segState.PendingAudioSwitchTransition {
+		return 0, true
+	}
+
+	videoIdx := make([]int, 0, len(streams))
+	for idx, ss := range streams {
+		if ss != nil && ss.CachedMediaType == astiav.MediaTypeVideo {
+			videoIdx = append(videoIdx, idx)
+		}
+	}
+	if len(videoIdx) == 0 {
+		return 0, true
+	}
+	sort.Ints(videoIdx)
+
+	maxStartSec := 0.0
+	for _, idx := range videoIdx {
+		ss := streams[idx]
+		list := segState.PendingVideo[idx]
+		if len(list) == 0 {
+			return 0, false
+		}
+
+		firstKeep := -1
+		startSec := 0.0
+		for i, pkt := range list {
+			if !isTransitionPendingVideoStartPacket(segState, ss, pkt) {
+				continue
+			}
+			firstKeep = i
+
+			tb := ss.CachedTimeBase
+			if segState.PendingVideoTB != nil {
+				if v, ok := segState.PendingVideoTB[idx]; ok {
+					tb = v
+				}
+			}
+			num := int64(tb.Num())
+			den := int64(tb.Den())
+			if num == 0 && den == 0 {
+				num = 1
+				den = 90000
+			}
+			if den == 0 {
+				den = 1
+			}
+
+			base := videoBaseTimestamp(pkt.Pts(), pkt.Dts())
+			if base >= 0 {
+				expectedDelta := expectedDeltaForPacket(pkt, ss, num, den)
+				startSec = float64(base) * float64(num) / float64(den)
+				if projectedSec, ok := projectedPacketSecForSegmentStart(segState, idx, base, expectedDelta, num, den, false); ok {
+					startSec = projectedSec
+				}
+			}
+			break
+		}
+
+		dropUpTo := len(list)
+		if firstKeep >= 0 {
+			dropUpTo = firstKeep
+		}
+		for i := 0; i < dropUpTo; i++ {
+			if list[i] != nil {
+				list[i].Unref()
+				list[i].Free()
+			}
+		}
+
+		if segState.PendingVideoAt != nil {
+			ts := segState.PendingVideoAt[idx]
+			if firstKeep < 0 || firstKeep >= len(ts) {
+				segState.PendingVideoAt[idx] = nil
+			} else {
+				segState.PendingVideoAt[idx] = ts[firstKeep:]
+			}
+		}
+		if segState.PendingVideoSignature != nil {
+			sigs := segState.PendingVideoSignature[idx]
+			if firstKeep < 0 || firstKeep >= len(sigs) {
+				segState.PendingVideoSignature[idx] = nil
+			} else {
+				segState.PendingVideoSignature[idx] = sigs[firstKeep:]
+			}
+		}
+
+		if firstKeep < 0 || firstKeep >= len(list) {
+			segState.PendingVideo[idx] = nil
+			return 0, false
+		}
+
+		segState.PendingVideo[idx] = list[firstKeep:]
+		if startSec > maxStartSec {
+			maxStartSec = startSec
+		}
+	}
+
+	return maxStartSec, true
+}
+
+func packetLooksAnnexB(data []byte) bool {
+	if len(data) < 3 {
+		return false
+	}
+	if data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x01 {
+		return true
+	}
+	return len(data) >= 4 && data[0] == 0x00 && data[1] == 0x00 && data[2] == 0x00 && data[3] == 0x01
+}
+
+func buildVideoParamSetPrefixFromPacket(codecID astiav.CodecID, data []byte, lengthSize int) []byte {
+	if len(data) == 0 {
+		return nil
+	}
+	addAnnexB := func(dst []byte, nal []byte) []byte {
+		if len(nal) == 0 {
+			return dst
+		}
+		dst = append(dst, 0x00, 0x00, 0x00, 0x01)
+		dst = append(dst, nal...)
+		return dst
+	}
+	nalus := utils.SplitNALUsForCodec(data, lengthSize, codecID)
+	if len(nalus) == 0 {
+		return nil
+	}
+	out := make([]byte, 0, len(data))
+	switch codecID {
+	case astiav.CodecIDH264:
+		for _, n := range nalus {
+			if len(n) == 0 {
+				continue
+			}
+			typ := n[0] & 0x1F
+			if typ == 7 || typ == 8 {
+				out = addAnnexB(out, n)
+			}
+		}
+	case astiav.CodecIDHevc:
+		for _, n := range nalus {
+			if len(n) == 0 {
+				continue
+			}
+			typ := (n[0] >> 1) & 0x3F
+			if typ == 32 || typ == 33 || typ == 34 {
+				out = addAnnexB(out, n)
+			}
+		}
+	default:
+		return nil
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func prependVideoParamSetsIfNeeded(pkt *astiav.Packet, s *StreamState, segState *hls.SegmentState) (*astiav.Packet, bool) {
+	if pkt == nil || s == nil || segState == nil {
+		return nil, false
+	}
+	if segState.SegmentEndedByAudioSwitch || segState.SegmentTransitionRollback {
+		return nil, false
+	}
+	codecID := s.EffectiveCodecID()
+	if codecID != astiav.CodecIDH264 && codecID != astiav.CodecIDHevc {
+		return nil, false
+	}
+	if s.LastVideoParamSetCodecID != 0 && s.LastVideoParamSetCodecID != codecID {
+		return nil, false
+	}
+	w, h := 0, 0
+	profile := astiav.ProfileUnknown
+	if s.InputStream != nil && s.InputStream.CodecParameters() != nil {
+		w = s.InputStream.CodecParameters().Width()
+		h = s.InputStream.CodecParameters().Height()
+		profile = s.InputStream.CodecParameters().Profile()
+	}
+	if s.LastVideoParamSetProfile == astiav.ProfileUnknown && profile != astiav.ProfileUnknown {
+		return nil, false
+	}
+	if s.LastVideoParamSetProfile != astiav.ProfileUnknown && profile != astiav.ProfileUnknown && s.LastVideoParamSetProfile != profile {
+		return nil, false
+	}
+	if s.LastVideoParamSetWidth > 0 && w > 0 && s.LastVideoParamSetWidth != w {
+		return nil, false
+	}
+	if s.LastVideoParamSetHeight > 0 && h > 0 && s.LastVideoParamSetHeight != h {
+		return nil, false
+	}
+	data := pkt.Data()
+	if len(data) == 0 {
+		return nil, false
+	}
+	if !packetLooksAnnexB(data) {
+		return nil, false
+	}
+	if packetHasParamSets(data, codecID, s.NALULengthSize) {
+		return nil, false
+	}
+
+	prefix := s.LastVideoParamSetPrefix
+	if len(prefix) == 0 {
+		return nil, false
+	}
+
+	merged := make([]byte, 0, len(prefix)+len(data))
+	merged = append(merged, prefix...)
+	merged = append(merged, data...)
+
+	clone := astiav.AllocPacket()
+	if clone == nil {
+		return nil, false
+	}
+	if err := clone.FromData(merged); err != nil {
+		clone.Unref()
+		clone.Free()
+		return nil, false
+	}
+	clone.SetPts(pkt.Pts())
+	clone.SetDts(pkt.Dts())
+	clone.SetDuration(pkt.Duration())
+	return clone, true
+}
+
+func hasUsableCachedVideoParamPrefix(s *StreamState) bool {
+	if s == nil {
+		return false
+	}
+	if len(s.LastVideoParamSetPrefix) == 0 {
+		return false
+	}
+	codecID := s.EffectiveCodecID()
+	if codecID != astiav.CodecIDH264 && codecID != astiav.CodecIDHevc {
+		return false
+	}
+	if s.LastVideoParamSetCodecID != 0 && s.LastVideoParamSetCodecID != codecID {
+		return false
+	}
+	w, h := 0, 0
+	profile := astiav.ProfileUnknown
+	if s.InputStream != nil && s.InputStream.CodecParameters() != nil {
+		w = s.InputStream.CodecParameters().Width()
+		h = s.InputStream.CodecParameters().Height()
+		profile = s.InputStream.CodecParameters().Profile()
+	}
+	if s.LastVideoParamSetProfile == astiav.ProfileUnknown && profile != astiav.ProfileUnknown {
+		return false
+	}
+	if s.LastVideoParamSetProfile != astiav.ProfileUnknown && profile != astiav.ProfileUnknown && s.LastVideoParamSetProfile != profile {
+		return false
+	}
+	if s.LastVideoParamSetWidth > 0 && w > 0 && s.LastVideoParamSetWidth != w {
+		return false
+	}
+	if s.LastVideoParamSetHeight > 0 && h > 0 && s.LastVideoParamSetHeight != h {
+		return false
+	}
+	return true
+}
+
+func normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts int64, isVideo bool) (int64, int64) {
+	if curDts < 0 || curDts <= lastDts {
+		curDts = lastDts + 1
+	}
+	if curPts < 0 {
+		curPts = curDts
+	}
+	if curPts < curDts {
+		curPts = curDts
+	}
+	if !isVideo && curPts <= lastPts {
+		curPts = lastPts + 1
+		if curDts > curPts {
+			curDts = curPts
+		}
+	}
+	return curPts, curDts
+}
+
+func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hls.SegmentState, sc *config.StreamConfig, isVideo bool) {
+	if pkt == nil || s == nil || segState == nil || segState.Ctx == nil || s.InputStream == nil {
+		return
+	}
+	pktToWrite := pkt
+	clonedFirstVideo := false
+	if isVideo && segState.SegmentVideoPkts == 0 && isVideoBoundaryStartPacket(pkt, s) {
+		if withPrefix, ok := prependVideoParamSetsIfNeeded(pkt, s, segState); ok && withPrefix != nil {
+			pktToWrite = withPrefix
+			clonedFirstVideo = true
+		}
+	}
+	if clonedFirstVideo {
+		defer func() {
+			pktToWrite.Unref()
+			pktToWrite.Free()
+		}()
+	}
+	outStream, ok := segState.StreamMap[s.InputStream.Index()]
+	if !ok {
+		return
+	}
+	outIdx := outStream.Index()
+	pktToWrite.SetStreamIndex(outIdx)
+	srcTB := s.CachedTimeBase
+	if srcTB.Num() == 0 && srcTB.Den() == 0 {
+		srcTB = astiav.NewRational(1, 90000)
+	}
+	pktToWrite.RescaleTs(srcTB, outStream.TimeBase())
+	pktToWrite.SetPos(-1)
+
+	ctx := segState.Ctx
+	if ctx == nil {
+		return
+	}
+
+	if segState.LastMuxerDts == nil {
+		segState.LastMuxerDts = make(map[int]int64)
+	}
+	if segState.LastMuxerPts == nil {
+		segState.LastMuxerPts = make(map[int]int64)
+	}
+	lastDts := segState.LastMuxerDts[outIdx]
+	lastPts := segState.LastMuxerPts[outIdx]
+	curDts := pktToWrite.Dts()
+	curPts := pktToWrite.Pts()
+	origMuxDts := curDts
+	origMuxPts := curPts
+	curPts, curDts = normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts, isVideo)
+	pktToWrite.SetDts(curDts)
+	pktToWrite.SetPts(curPts)
+	if lastDts != 0 || lastPts != 0 {
+		if curDts != origMuxDts || curPts != origMuxPts {
+			if isVideo {
+				segState.SegmentVideoTSCorrections++
+			} else {
+				segState.SegmentAudioTSCorrections++
+			}
+		}
+	}
+	segState.LastMuxerDts[outIdx] = curDts
+	segState.LastMuxerPts[outIdx] = curPts
+	logPts := curPts
+	logDts := curDts
+	recordFirstVideo := false
+	firstVideoIsKey := false
+	firstVideoHasParamSets := false
+	if segState.OutStreamMedia != nil {
+		if mt, ok := segState.OutStreamMedia[outIdx]; ok && mt == astiav.MediaTypeVideo && segState.SegmentVideoPkts == 0 {
+			recordFirstVideo = true
+			codecID := s.EffectiveCodecID()
+			firstVideoIsKey = isVideoKeyPacket(pktToWrite, s)
+			firstVideoHasParamSets = packetHasParamSets(pktToWrite.Data(), codecID, s.NALULengthSize)
+		}
+	}
+
+	if err := ctx.WriteInterleavedFrame(pktToWrite); err != nil {
+		now := time.Now()
+		segState.MuxWriteErrStreak++
+		shouldLog := segState.LastMuxWriteErrLog.IsZero() ||
+			now.Sub(segState.LastMuxWriteErrLog) >= 5*time.Second ||
+			segState.MuxWriteErrStreak <= 2
+		if shouldLog {
+			uid := ""
+			if sc != nil {
+				uid = sc.StreamUID
+			}
+			mediaType := s.CachedMediaType
+			if segState.OutStreamMedia != nil {
+				if mt, ok := segState.OutStreamMedia[outIdx]; ok {
+					mediaType = mt
+				}
+			}
+			logging.Errorf(
+				"hls.mux.write failed uid=%s in_idx=%d out_idx=%d media=%v streak=%d pts=%d dts=%d tmp=%s: %v",
+				uid,
+				s.InputStream.Index(),
+				outIdx,
+				mediaType,
+				segState.MuxWriteErrStreak,
+				logPts,
+				logDts,
+				segState.TmpPath,
+				err,
+			)
+			segState.LastMuxWriteErrLog = now
+		}
+		if segState.MuxWriteErrStreak >= 3 {
+			segState.NeedInputReconnect = true
+			segState.NeedInputReconnectInfo = fmt.Sprintf("mux write failed %d times: %v", segState.MuxWriteErrStreak, err)
+		}
+		if isNoSpaceErr(err) {
+			osRemoveSafe(segState.TmpPath)
+		}
+		hls.CloseCurrentSegment(segState, sc, 0)
+		return
+	}
+	segState.MuxWriteErrStreak = 0
+	segState.LastMuxWriteErrLog = time.Time{}
+
+	segState.LastWriteTime = time.Now()
+	segState.BytesWritten += int64(pktToWrite.Size())
+	outTB := outStream.TimeBase()
+	tbNum := float64(outTB.Num())
+	tbDen := float64(outTB.Den())
+	if tbNum == 0 {
+		tbNum = 1
+	}
+	if tbDen == 0 {
+		tbDen = 1
+	}
+	ptsSec := float64(pktToWrite.Pts()) * tbNum / tbDen
+	if segState.OutStreamMedia != nil {
+		switch segState.OutStreamMedia[outIdx] {
+		case astiav.MediaTypeVideo:
+			if segState.SegmentVideoPkts == 0 {
+				segState.SegmentFirstVideoWritten = true
+				segState.SegmentFirstVideoIsKey = recordFirstVideo && firstVideoIsKey
+				segState.SegmentFirstVideoHasParamSets = recordFirstVideo && firstVideoHasParamSets
+				segState.SegmentFirstVideo = ptsSec
+			}
+			segState.SegmentVideoPkts++
+			segState.SegmentLastVideo = ptsSec
+		case astiav.MediaTypeAudio:
+			if segState.SegmentAudioPkts == 0 {
+				segState.SegmentFirstAudio = ptsSec
+			}
+			segState.SegmentAudioPkts++
+			segState.SegmentLastAudio = ptsSec
+		}
+	}
+
+	healthy, reason := hls.CheckSegmentHealth(segState, sc)
+	if !healthy {
+		logging.Warnf("HLS segment unhealthy (uid:%s): %s - forcing close", sc.StreamUID, reason)
+		hls.ForceCloseSegment(segState, sc, reason)
+	}
+}
+
+func flushPendingAudio(segState *hls.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig) {
+	if segState == nil || segState.PendingAudio == nil || segState.Ctx == nil {
+		return
+	}
+	for idx, list := range segState.PendingAudio {
+		ss := streams[idx]
+		if ss == nil || ss.CachedMediaType != astiav.MediaTypeAudio {
+			for _, pkt := range list {
+				if pkt != nil {
+					pkt.Unref()
+					pkt.Free()
+				}
+			}
+			continue
+		}
+		tb := ss.CachedTimeBase
+		if segState.PendingAudioTB != nil {
+			if v, ok := segState.PendingAudioTB[idx]; ok {
+				tb = v
+			}
+		}
+		num := int64(tb.Num())
+		den := int64(tb.Den())
+		if num == 0 && den == 0 {
+			num = 1
+			den = 90000
+		}
+		if den == 0 {
+			den = 1
+		}
+		tl := getTimelineState(segState, idx)
+		for _, pkt := range list {
+			if pkt == nil {
+				continue
+			}
+			if segState.SegmentTransitionAudioSwitch {
+				valid := isTransitionAudioPacketValid(segState, ss, pkt)
+				recordTransitionAudioPacketValidation(segState, idx, valid)
+				if !valid {
+					segState.SegmentAudioTimingDiscontinuity = true
+					pkt.Unref()
+					pkt.Free()
+					continue
+				}
+			}
+			expectedDelta := expectedDeltaForPacket(pkt, ss, num, den)
+			origPts := pkt.Pts()
+			origDts := pkt.Dts()
+			base := origPts
+			if base < 0 {
+				base = origDts
+			}
+			units := normalizeTimeline(base, tl, num, den, expectedDelta)
+			oldUnits := units
+			prevOut := int64(0)
+			if tl != nil && tl.LastOutDelta > 0 {
+				prevOut = oldUnits - tl.LastOutDelta
+			}
+			units = applyAudioAVSync(units, oldUnits, prevOut, tl, segState, num, den, expectedDelta)
+			pkt.SetPts(units)
+			pkt.SetDts(units)
+			ptsSec := float64(units) * float64(num) / float64(den)
+			if segState.StartPTS > 0 && ptsSec < segState.StartPTS-1e-3 {
+				pkt.Unref()
+				pkt.Free()
+				continue
+			}
+			if segState.LastPtsUnits == nil {
+				segState.LastPtsUnits = make(map[int]int64)
+			}
+			segState.LastPtsUnits[idx] = units
+			if ptsSec > segState.LastPTS {
+				segState.LastPTS = ptsSec
+			}
+			segState.LastAudioSec = ptsSec
+			writePacketToMuxer(pkt, ss, segState, sc, false)
+			pkt.Unref()
+			pkt.Free()
+		}
+	}
+	segState.PendingAudio = nil
+	segState.PendingAudioTB = nil
+}
+
+func flushPendingVideo(segState *hls.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig) {
+	if segState == nil || segState.PendingVideo == nil || segState.Ctx == nil {
+		return
+	}
+	for idx, list := range segState.PendingVideo {
+		ss := streams[idx]
+		if ss == nil || ss.CachedMediaType != astiav.MediaTypeVideo {
+			for _, pkt := range list {
+				if pkt != nil {
+					pkt.Unref()
+					pkt.Free()
+				}
+			}
+			continue
+		}
+		if segState.SegmentTransitionAudioSwitch || segState.SegmentEndedByAudioSwitch {
+			list = dropLeadingPendingVideoUntilBoundary(segState, idx, ss, list)
+			if len(list) == 0 {
+				continue
+			}
+		}
+		tb := ss.CachedTimeBase
+		if segState.PendingVideoTB != nil {
+			if v, ok := segState.PendingVideoTB[idx]; ok {
+				tb = v
+			}
+		}
+		num := int64(tb.Num())
+		den := int64(tb.Den())
+		if num == 0 && den == 0 {
+			num = 1
+			den = 90000
+		}
+		if den == 0 {
+			den = 1
+		}
+		shiftUnits := int64(0)
+		if segState.VideoTimeShiftSec != 0 {
+			shiftUnits = int64(math.Round(segState.VideoTimeShiftSec * float64(den) / float64(num)))
+		}
+		tl := getTimelineState(segState, idx)
+		useWallClockVideoTS := segState.PreferWallclockVideoTS
+		tsList := segState.PendingVideoAt[idx]
+		for _, pkt := range list {
+			if pkt == nil {
+				continue
+			}
+			pktNow := time.Now()
+			if len(tsList) > 0 {
+				pktNow = tsList[0]
+				tsList = tsList[1:]
+			}
+			expectedDelta := expectedDeltaForPacket(pkt, ss, num, den)
+			origPts := pkt.Pts()
+			origDts := pkt.Dts()
+			if origPts >= 0 {
+				origPts += shiftUnits
+			}
+			if origDts >= 0 {
+				origDts += shiftUnits
+			}
+			if useWallClockVideoTS {
+				origPts = -1
+				origDts = -1
+			}
+			base := int64(-1)
+			if useWallClockVideoTS {
+				base = synthesizeVideoBaseFromWall(segState, sc, idx, num, den, pktNow, expectedDelta)
+			} else {
+				base = videoBaseTimestamp(origPts, origDts)
+				if base < 0 {
+					base = synthesizeVideoBaseFromWall(segState, sc, idx, num, den, pktNow, expectedDelta)
+				} else {
+					clearNoTSVideoState(segState, idx)
+				}
+			}
+			units := normalizeTimeline(base, tl, num, den, expectedDelta)
+			dts := units
+			pts := dts
+			if !useWallClockVideoTS && origPts >= 0 && origDts >= 0 {
+				delta := origPts - origDts
+				if expectedDelta > 0 {
+					if delta < -expectedDelta*4 || delta > expectedDelta*4 {
+						delta = 0
+					}
+				}
+				pts = dts + delta
+			}
+			pkt.SetDts(dts)
+			pkt.SetPts(pts)
+			ptsSec := float64(pts) * float64(num) / float64(den)
+			if segState.LastPtsUnits == nil {
+				segState.LastPtsUnits = make(map[int]int64)
+			}
+			segState.LastPtsUnits[idx] = pts
+			if ptsSec > segState.LastPTS {
+				segState.LastPTS = ptsSec
+			}
+			segState.LastVideoSec = ptsSec
+			writePacketToMuxer(pkt, ss, segState, sc, true)
+			pkt.Unref()
+			pkt.Free()
+		}
+	}
+	segState.PendingVideo = nil
+	segState.PendingVideoTB = nil
+	segState.PendingVideoAt = nil
+	segState.PendingVideoSignature = nil
+}

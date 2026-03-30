@@ -1,0 +1,254 @@
+package apihelper
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"strings"
+	"sync"
+
+	"videostream/internal/config"
+	"videostream/internal/validation"
+
+	"github.com/BurntSushi/toml"
+)
+
+type StreamSaveMode int
+
+const (
+	StreamSaveModeAdd StreamSaveMode = iota
+	StreamSaveModeUpdateReplace
+)
+
+type ConfigManager struct {
+	path string
+	mu   sync.RWMutex
+	cfg  *config.Config
+}
+
+var GlobalConfigManager *ConfigManager
+
+// InitConfigManager initializes the global configuration manager.
+func InitConfigManager(configPath string, cfg *config.Config) error {
+	GlobalConfigManager = &ConfigManager{
+		path: configPath,
+		cfg:  cfg,
+	}
+	return nil
+}
+
+// GetConfig returns a copy of the current configuration.
+func (cm *ConfigManager) GetConfig() *config.Config {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+
+	cpy := *cm.cfg
+	cpy.Streams = append([]config.StreamConfig(nil), cm.cfg.Streams...)
+	return &cpy
+}
+
+// SaveToDisk writes the current configuration to the config file.
+func (cm *ConfigManager) SaveToDisk() error {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+
+	f, err := os.Create(cm.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return toml.NewEncoder(f).Encode(cm.cfg)
+}
+
+// SaveStream validates and stores a stream config in add/update-replace mode.
+func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode) (bool, *config.StreamConfig, error) {
+	sc, err := normalizeForAPI(sc, cm.cfg.BaseArchiveDir)
+	if err != nil {
+		return false, nil, err
+	}
+
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
+	idx := -1
+	for i := range cm.cfg.Streams {
+		if cm.cfg.Streams[i].StreamUID == sc.StreamUID {
+			idx = i
+			break
+		}
+	}
+
+	switch mode {
+	case StreamSaveModeAdd:
+		if idx >= 0 {
+			return false, nil, errors.New("stream_uid already exists")
+		}
+	case StreamSaveModeUpdateReplace:
+		if idx < 0 {
+			return false, nil, errors.New("stream not found")
+		}
+	default:
+		return false, nil, errors.New("unsupported save mode")
+	}
+
+	usedMounts := make(map[string]string)
+	for i := range cm.cfg.Streams {
+		s := cm.cfg.Streams[i]
+		if mode == StreamSaveModeUpdateReplace && s.StreamUID == sc.StreamUID {
+			continue
+		}
+		if s.MountPath != "" {
+			usedMounts[s.MountPath] = s.StreamUID
+		}
+		if s.TranscodeMountPath != "" {
+			usedMounts[s.TranscodeMountPath] = s.StreamUID
+		}
+	}
+	if err := validation.ValidateMountUniqueness(sc.StreamUID, sc.MountPath, sc.TranscodeMountPath, usedMounts); err != nil {
+		return false, nil, err
+	}
+
+	if idx >= 0 {
+		sc.Init(idx + 1)
+		cm.cfg.Streams[idx] = sc
+		return false, &cm.cfg.Streams[idx], nil
+	}
+
+	sc.Init(len(cm.cfg.Streams) + 1)
+	cm.cfg.Streams = append(cm.cfg.Streams, sc)
+	return true, &cm.cfg.Streams[len(cm.cfg.Streams)-1], nil
+}
+
+func normalizeForAPI(sc config.StreamConfig, baseArchiveDir string) (config.StreamConfig, error) {
+	baseArchiveDir = strings.TrimSpace(baseArchiveDir)
+	if baseArchiveDir == "" {
+		baseArchiveDir = "/var/www"
+	}
+	baseArchiveDir = path.Clean(baseArchiveDir)
+
+	if sc.StreamUID == "" {
+		return config.StreamConfig{}, errors.New("stream_uid is required")
+	}
+	if !validation.ValidateStreamUID(sc.StreamUID) {
+		return config.StreamConfig{}, errors.New("invalid stream_uid format")
+	}
+
+	if sc.InputURL == "" {
+		return config.StreamConfig{}, errors.New("input_url is required")
+	}
+	if !validation.ValidateInputURL(sc.InputURL) {
+		return config.StreamConfig{}, errors.New("invalid input_url format")
+	}
+
+	if sc.SegmentDuration == 0 {
+		sc.SegmentDuration = validation.DefaultSegmentDuration
+	}
+	if !validation.ValidateSegmentDuration(sc.SegmentDuration) {
+		return config.StreamConfig{}, fmt.Errorf("segment_duration must be integer in range [%d..%d]", validation.MinSegmentDuration, validation.MaxSegmentDuration)
+	}
+
+	videoCodec, err := validation.NormalizeVideoCodec(sc.TranscodeVideoCodec)
+	if err != nil {
+		return config.StreamConfig{}, err
+	}
+	sc.TranscodeVideoCodec = videoCodec
+
+	audioCodec, err := validation.NormalizeAudioCodec(sc.TranscodeAudioCodec)
+	if err != nil {
+		return config.StreamConfig{}, err
+	}
+	sc.TranscodeAudioCodec = audioCodec
+
+	if !sc.EnableHLS && !sc.EnableRTSP {
+		return config.StreamConfig{}, errors.New("at least one of enable_hls or enable_rtsp must be true")
+	}
+
+	if sc.EnableHLS {
+		if strings.TrimSpace(sc.OutputDir) == "" {
+			sc.OutputDir = path.Join(baseArchiveDir, sc.StreamUID)
+		}
+		out, err := validation.ValidateOutputDir(sc.OutputDir)
+		if err != nil {
+			return config.StreamConfig{}, err
+		}
+		sc.OutputDir = out
+	} else {
+		sc.OutputDir = ""
+	}
+
+	if !sc.EnableRTSP {
+		sc.MountPath = ""
+		sc.TranscodeMountPath = ""
+	} else {
+		mount, err := validation.NormalizeMountPath(sc.MountPath)
+		if err != nil {
+			return config.StreamConfig{}, fmt.Errorf("invalid mount_path: %w", err)
+		}
+		sc.MountPath = mount
+
+		transMount, err := validation.NormalizeMountPath(sc.TranscodeMountPath)
+		if err != nil {
+			return config.StreamConfig{}, fmt.Errorf("invalid transcode_mount_path: %w", err)
+		}
+		sc.TranscodeMountPath = transMount
+
+		if sc.MountPath == "" && sc.TranscodeMountPath == "" {
+			return config.StreamConfig{}, errors.New("mount_path or transcode_mount_path required when enable_rtsp=true")
+		}
+		if sc.MountPath != "" && sc.MountPath == sc.TranscodeMountPath {
+			sc.TranscodeMountPath = ""
+		}
+	}
+
+	return sc, nil
+}
+
+// RemoveStream removes a stream from the configuration by UID.
+func (cm *ConfigManager) RemoveStream(uid string) bool {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	for i := range cm.cfg.Streams {
+		if cm.cfg.Streams[i].StreamUID == uid {
+			cm.cfg.Streams = append(cm.cfg.Streams[:i], cm.cfg.Streams[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// IsStreamExists checks if a stream with the given UID exists.
+func (cm *ConfigManager) IsStreamExists(uid string) bool {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	for _, s := range cm.cfg.Streams {
+		if s.StreamUID == uid {
+			return true
+		}
+	}
+	return false
+}
+
+// FindStreamByUID returns the stream configuration for a given UID.
+func (cm *ConfigManager) FindStreamByUID(uid string) *config.StreamConfig {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	for i := range cm.cfg.Streams {
+		if cm.cfg.Streams[i].StreamUID == uid {
+			return &cm.cfg.Streams[i]
+		}
+	}
+	return nil
+}
+
+// FindIndexByUID returns the index of a stream for a given UID.
+func (cm *ConfigManager) FindIndexByUID(uid string) int {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	for i := range cm.cfg.Streams {
+		if cm.cfg.Streams[i].StreamUID == uid {
+			return i
+		}
+	}
+	return -1
+}

@@ -1,0 +1,200 @@
+package hls
+
+import (
+	"math"
+	"strings"
+	"testing"
+	"time"
+	"videostream/internal/config"
+)
+
+func TestUpdateWallclockVideoTimestampPreferenceEnablesOnMismatch(t *testing.T) {
+	state := &SegmentState{}
+	sc := &config.StreamConfig{StreamUID: "uid_wall_enable"}
+
+	now := time.Unix(10_000, 0)
+	start := now.Add(-20 * time.Second)
+
+	updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 13.333, 1024, start, now)
+	if !state.PreferWallclockVideoTS {
+		t.Fatalf("expected wall-clock video mode to be enabled")
+	}
+}
+
+func TestUpdateWallclockVideoTimestampPreferenceStaysEnabledWhenDurationsRecover(t *testing.T) {
+	state := &SegmentState{
+		PreferWallclockVideoTS: true,
+	}
+	sc := &config.StreamConfig{StreamUID: "uid_wall_sticky"}
+
+	now := time.Unix(20_000, 0)
+	for i := 0; i < 5; i++ {
+		start := now.Add(-10 * time.Second)
+		updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 10.0, 1024, start, now)
+		now = now.Add(11 * time.Second)
+	}
+	if !state.PreferWallclockVideoTS {
+		t.Fatalf("wall-clock mode must remain enabled until explicit state reset")
+	}
+}
+
+func TestUpdateWallclockVideoTimestampPreferenceNoDataDoesNothing(t *testing.T) {
+	state := &SegmentState{
+		PreferWallclockVideoTS: true,
+	}
+	now := time.Unix(30_000, 0)
+	start := now.Add(-20 * time.Second)
+
+	updateWallclockVideoTimestampPreference(state, nil, "seg.ts", 13.333, 0, start, now)
+	if !state.PreferWallclockVideoTS {
+		t.Fatalf("state changed unexpectedly")
+	}
+}
+
+func TestDeriveSegmentDurationUsesNextStartForNormalRotation(t *testing.T) {
+	state := &SegmentState{
+		FirstPTS:         100,
+		LastPTS:          109.2,
+		SegmentStartTime: time.Unix(50_000, 0).Add(-10 * time.Second),
+	}
+	sc := &config.StreamConfig{SegmentDuration: 10}
+	now := time.Unix(50_000, 0)
+
+	got := deriveSegmentDuration(state, sc, 110.0, 2048, now)
+	if math.Abs(got.value-10.0) > 1e-6 {
+		t.Fatalf("duration = %.3f, want 10.000", got.value)
+	}
+	if got.source != "next_start_pts" {
+		t.Fatalf("source = %q, want next_start_pts", got.source)
+	}
+	if !got.canSnapToTarget {
+		t.Fatalf("expected canSnapToTarget=true for next_start source")
+	}
+}
+
+func TestDeriveSegmentDurationUsesWallClockWhenNoPTS(t *testing.T) {
+	now := time.Unix(60_000, 0)
+	state := &SegmentState{
+		FirstPTS:         200,
+		LastPTS:          200,
+		SegmentStartTime: now.Add(-3 * time.Second),
+	}
+	sc := &config.StreamConfig{SegmentDuration: 10}
+
+	got := deriveSegmentDuration(state, sc, 0, 1024, now)
+	if math.Abs(got.value-3.0) > 1e-6 {
+		t.Fatalf("duration = %.3f, want 3.000", got.value)
+	}
+	if got.source != "wall_clock_no_pts" {
+		t.Fatalf("source = %q, want wall_clock_no_pts", got.source)
+	}
+	if got.canSnapToTarget {
+		t.Fatalf("unexpected canSnapToTarget=true for wall-clock fallback")
+	}
+}
+
+func TestDeriveSegmentDurationUsesMuxSpanOverrideWhenNextStartTooShort(t *testing.T) {
+	now := time.Unix(70_000, 0)
+	state := &SegmentState{
+		FirstPTS:          100,
+		LastPTS:           103,
+		SegmentStartTime:  now.Add(-12 * time.Second),
+		SegmentVideoPkts:  300,
+		SegmentFirstVideo: 100,
+		SegmentLastVideo:  112,
+	}
+	sc := &config.StreamConfig{SegmentDuration: 10}
+
+	got := deriveSegmentDuration(state, sc, 102.0, 4096, now)
+	if math.Abs(got.value-12.0) > 1e-6 {
+		t.Fatalf("duration = %.3f, want 12.000", got.value)
+	}
+	if !strings.HasPrefix(got.source, "mux_span_override_") {
+		t.Fatalf("source = %q, want mux_span_override_*", got.source)
+	}
+	if got.canSnapToTarget {
+		t.Fatalf("unexpected canSnapToTarget=true after override")
+	}
+}
+
+func TestDeriveSegmentDurationKeepsConsistentLongSegment(t *testing.T) {
+	now := time.Unix(80_000, 0)
+	state := &SegmentState{
+		FirstPTS:          500,
+		LastPTS:           515,
+		SegmentStartTime:  now.Add(-15 * time.Second),
+		SegmentVideoPkts:  450,
+		SegmentFirstVideo: 500,
+		SegmentLastVideo:  515,
+	}
+	sc := &config.StreamConfig{SegmentDuration: 10}
+
+	got := deriveSegmentDuration(state, sc, 0, 8192, now)
+	if math.Abs(got.value-15.0) > 1e-6 {
+		t.Fatalf("duration = %.3f, want 15.000", got.value)
+	}
+	if got.source != "pts_span" {
+		t.Fatalf("source = %q, want pts_span", got.source)
+	}
+}
+
+func TestDeriveSegmentDurationSkipsWallOverrideOnPendingDiscontinuity(t *testing.T) {
+	now := time.Unix(90_000, 0)
+	state := &SegmentState{
+		FirstPTS:             100,
+		LastPTS:              112,
+		SegmentStartTime:     now.Add(-5 * time.Second),
+		PendingDiscontinuity: true,
+	}
+	sc := &config.StreamConfig{SegmentDuration: 10}
+
+	got := deriveSegmentDuration(state, sc, 0, 4096, now)
+	if got.source != "pts_span" {
+		t.Fatalf("source = %q, want pts_span", got.source)
+	}
+	if math.Abs(got.value-12.0) > 1e-6 {
+		t.Fatalf("duration = %.3f, want 12.000", got.value)
+	}
+}
+
+func TestShouldForceDiscontinuityByCodecSignature(t *testing.T) {
+	state := &SegmentState{
+		LastPublishedCodecSignature:    "a:86017:48000:2|v:27:1920:1080",
+		HasLastPublishedCodecSignature: true,
+	}
+
+	if !shouldForceDiscontinuityByCodecSignature(state, "a:86016:44100:2|v:27:1280:720") {
+		t.Fatalf("expected discontinuity for signature change")
+	}
+	if shouldForceDiscontinuityByCodecSignature(state, "a:86017:48000:2|v:27:1920:1080") {
+		t.Fatalf("did not expect discontinuity for identical signature")
+	}
+
+	state.PendingDiscontinuity = true
+	if shouldForceDiscontinuityByCodecSignature(state, "a:86016:44100:2|v:27:1280:720") {
+		t.Fatalf("pending discontinuity must suppress extra forced discontinuity")
+	}
+}
+
+func TestCleanDiscontinuitiesHeaderBoundaryDeduplicates(t *testing.T) {
+	pl := []string{
+		"#EXTM3U",
+		"#EXT-X-VERSION:8",
+		"#EXT-X-DISCONTINUITY",
+		"#EXT-X-MEDIA-SEQUENCE:1",
+		"#EXT-X-DISCONTINUITY",
+		"#EXTINF:10.000,",
+		"a.ts",
+	}
+	got := cleanDiscontinuities(pl, findFirstExtinfIndex(pl))
+
+	disCnt := 0
+	for _, l := range got {
+		if l == "#EXT-X-DISCONTINUITY" {
+			disCnt++
+		}
+	}
+	if disCnt != 1 {
+		t.Fatalf("discontinuity lines = %d, want 1; playlist=%v", disCnt, got)
+	}
+}

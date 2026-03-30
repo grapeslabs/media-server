@@ -1,0 +1,48 @@
+rtsp_address = ":8554"
+api_type = "tcp" # "unix" or "tcp"
+api_unix_socket = "/tmp/videostream.sock"
+api_listen_addr = "0.0.0.0:1111"
+log_level = "info" # debug | info | warn | error | critical
+
+base_archive_dir = "/var/www"
+archive_dir = "/var/www/archive"
+status_file_dir = "/var/www/status"
+archive_lifetime = 30
+hls_gap_tags = true # insert #EXT-X-GAP tags in timeshift manifests; optional, default true
+
+# Sentry (optional)
+sentry_dsn = "" # example: https://<public_key>@sentry.example.com/<project_id>
+sentry_environment = "production"
+sentry_release = "media-server@1.0.0"
+sentry_server_name = ""
+sentry_min_level = "error" # debug | info | warn | error | critical
+sentry_enable_tracing = false
+sentry_traces_sample_rate = 0.0
+sentry_profiles_sample_rate = 0.0
+
+# Camera scan API
+camera_scan_enabled = true
+camera_scan_max_hosts = 256
+camera_scan_max_concurrent = 1
+camera_scan_host_workers = 64
+camera_scan_port_timeout_ms = 600
+camera_scan_probe_timeout_ms = 2500
+camera_scan_result_ttl_minutes = 1440
+camera_scan_screenshot_dir = "/var/www/status/camera_scan/screenshots"
+camera_scan_private_only = false
+camera_scan_common_ports = [80,443,554,8000,8080,34567,37777,8554]
+# Optional ranges (inclusive), for example scan extra ports from 1000 to 11000:
+# camera_scan_common_port_ranges = ["1000-11000"]
+
+[[streams]]
+stream_uid = "camera-1"
+input_url = "rtsp://user:password@10.0.0.10:554/Streaming/Channels/101"
+output_dir = "/var/www/hls/camera-1"
+segment_duration = 10
+enable_hls = true
+enable_rtsp = true
+mount_path = "/camera/1"
+transcode_mount_path = "/camera/1/transcoded"
+transcode_video_codec = "h264"
+transcode_audio_codec = "aac"
+archive_depth_hours = 24

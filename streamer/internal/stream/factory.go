@@ -1,0 +1,304 @@
+package stream
+
+import (
+	"strings"
+	"sync"
+	"time"
+	"videostream/internal/logging"
+
+	"videostream/internal/config"
+	"videostream/internal/hls"
+	"videostream/internal/rtsp"
+
+	"github.com/bluenviron/gortsplib/v5"
+)
+
+var GlobalFactory *StreamFactory
+
+const (
+	// Large queue sizes can retain substantial RTP payload memory under slow readers.
+	rtspWriteQueueSize = 16384
+)
+
+// manages the lifecycle of StreamRunners and the RTSP server.
+type StreamFactory struct {
+	server     *gortsplib.Server
+	handler    *rtsp.ServerHandler
+	done       chan struct{}
+	handlers   []StreamHandler
+	wg         sync.WaitGroup
+	mu         sync.Mutex
+	runners    map[string]*StreamRunner
+	allRunners map[string]map[*StreamRunner]struct{}
+}
+
+// initializes and starts the global stream factory.
+func NewStreamFactory(cfg *config.Config, done chan struct{}, handlers []StreamHandler) (*StreamFactory, error) {
+	handler := &rtsp.ServerHandler{}
+	server := &gortsplib.Server{
+		Handler:        handler,
+		RTSPAddress:    cfg.RTSPAddress,
+		WriteQueueSize: rtspWriteQueueSize,
+	}
+
+	if err := server.Start(); err != nil {
+		return nil, err
+	}
+
+	f := &StreamFactory{
+		server:     server,
+		handler:    handler,
+		done:       done,
+		handlers:   handlers,
+		runners:    make(map[string]*StreamRunner),
+		allRunners: make(map[string]map[*StreamRunner]struct{}),
+	}
+
+	GlobalFactory = f
+	return f, nil
+}
+
+// starts a new stream or replaces an existing one by its UID.
+func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
+	if sc != nil && sc.StreamUID != "" {
+		hls.ResetBitrate(sc.StreamUID)
+	}
+
+	if !sc.EnableHLS && !sc.EnableRTSP {
+		logging.Debugf("stream uid:%s disabled - skipped", sc.StreamUID)
+		return nil
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if old, exists := f.runners[sc.StreamUID]; exists {
+		logging.Infof("replacing stream uid:%s", sc.StreamUID)
+		select {
+		case <-old.Done:
+		default:
+			close(old.Done)
+		}
+	}
+
+	doneChan := make(chan struct{})
+	runner, err := NewStreamRunner(sc, f.server, f.handler, doneChan)
+	if err != nil {
+		return err
+	}
+
+	var originalBranch []StreamHandler
+	var transcodeBranch []StreamHandler
+
+	needTranscodeRTSP := sc.EnableRTSP && sc.TranscodeMountPath != "" && (sc.TranscodeVideoCodec != "" || sc.TranscodeAudioCodec != "")
+	needTranscodeBranch := sc.EnableHLS || needTranscodeRTSP
+
+	if needTranscodeBranch {
+		next := []StreamHandler{}
+		if sc.EnableHLS {
+			next = append(next, &DefaultHandler{})
+		}
+		if needTranscodeRTSP {
+			next = append(next, &RTSPHandler{IsTranscode: true})
+		}
+
+		th, err := NewTranscodeHandlerForRunner(sc, next)
+		if err != nil {
+			logging.Warnf("failed to create transcode handler for uid:%s: %v - continuing without transcode", sc.StreamUID, err)
+		} else {
+			transcodeBranch = append(transcodeBranch, th)
+			hasConfiguredCodecTranscode := strings.TrimSpace(sc.TranscodeVideoCodec) != "" || strings.TrimSpace(sc.TranscodeAudioCodec) != ""
+			if hasConfiguredCodecTranscode || needTranscodeRTSP {
+				logging.Infof("transcode pipeline enabled for uid:%s (hls:%t rtsp_transcode:%t codecs:v=%s a=%s)",
+					sc.StreamUID, sc.EnableHLS, needTranscodeRTSP, sc.TranscodeVideoCodec, sc.TranscodeAudioCodec)
+			} else {
+				logging.Infof("hls packet pipeline enabled for uid:%s (passthrough mode, codecs not transcoded)", sc.StreamUID)
+			}
+		}
+	}
+
+	if sc.EnableHLS && len(transcodeBranch) == 0 {
+		originalBranch = append(originalBranch, &DefaultHandler{})
+	}
+	if sc.EnableRTSP && sc.MountPath != "" {
+		originalBranch = append(originalBranch, &RTSPHandler{IsTranscode: false})
+	}
+
+	var mainHandlers []StreamHandler
+	if len(originalBranch) > 0 {
+		mainHandlers = append(mainHandlers, NewCompositeHandler(originalBranch))
+	}
+	if len(transcodeBranch) > 0 {
+		mainHandlers = append(mainHandlers, NewCompositeHandler(transcodeBranch))
+	}
+
+	var runnerHandlers []StreamHandler
+	if len(mainHandlers) > 1 {
+		runnerHandlers = []StreamHandler{NewCompositeHandler(mainHandlers)}
+	} else if len(mainHandlers) == 1 {
+		runnerHandlers = mainHandlers
+	}
+
+	runner.Handlers = runnerHandlers
+	f.runners[sc.StreamUID] = runner
+	if f.allRunners[sc.StreamUID] == nil {
+		f.allRunners[sc.StreamUID] = make(map[*StreamRunner]struct{})
+	}
+	f.allRunners[sc.StreamUID][runner] = struct{}{}
+
+	f.wg.Add(1)
+	go func(uid string, r *StreamRunner) {
+		defer f.wg.Done()
+		_ = r.Run()
+
+		select {
+		case <-r.Finished:
+		default:
+			close(r.Finished)
+		}
+
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if set, ok := f.allRunners[uid]; ok {
+			delete(set, r)
+			if len(set) == 0 {
+				delete(f.allRunners, uid)
+			}
+		}
+		if f.runners[uid] == r {
+			delete(f.runners, uid)
+			logging.Infof("stream uid:%s stopped and removed", uid)
+		}
+	}(sc.StreamUID, runner)
+
+	if sc.EnableRTSP && sc.MountPath != "" {
+		logging.Infof("stream uid:%s started at mount: /%s transcode_mount: /%s", sc.StreamUID, sc.MountPath, sc.TranscodeMountPath)
+	} else {
+		logging.Infof("stream uid:%s started (hls:%t rtsp:%t)", sc.StreamUID, sc.EnableHLS, sc.EnableRTSP)
+	}
+	return nil
+}
+
+// IsRunnerActive reports whether a runner for uid is still registered.
+func (f *StreamFactory) IsRunnerActive(uid string) bool {
+	if f == nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set, exists := f.allRunners[uid]
+	return exists && len(set) > 0
+}
+
+// stops and removes a stream runner and its associated resources.
+// returns true when runner is fully stopped (or already absent), false on timeout.
+func (f *StreamFactory) RemoveCompletely(uid string) bool {
+	if f == nil {
+		return true
+	}
+
+	f.mu.Lock()
+	set, exists := f.allRunners[uid]
+	if !exists || len(set) == 0 {
+		f.mu.Unlock()
+		return true
+	}
+	runners := make([]*StreamRunner, 0, len(set))
+	for r := range set {
+		runners = append(runners, r)
+	}
+	finished := make([]<-chan struct{}, 0, len(runners))
+	for _, runner := range runners {
+		select {
+		case <-runner.Done:
+		default:
+			close(runner.Done)
+		}
+		finished = append(finished, runner.Finished)
+	}
+	f.mu.Unlock()
+
+	const waitTimeout = 15 * time.Second
+	deadline := time.Now().Add(waitTimeout)
+	for _, ch := range finished {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			logging.Warnf("RemoveCompletely: timeout waiting for runner %s to finish (%s); will wait asynchronously", uid, waitTimeout)
+			return false
+		}
+		select {
+		case <-ch:
+		case <-time.After(remaining):
+			logging.Warnf("RemoveCompletely: timeout waiting for runner %s to finish (%s); will wait asynchronously", uid, waitTimeout)
+			return false
+		}
+	}
+	return true
+}
+
+// starts all streams defined in the provided configuration.
+func (f *StreamFactory) StartAll(cfg *config.Config) {
+	for i := range cfg.Streams {
+		if err := f.StartOrReplace(&cfg.Streams[i]); err != nil {
+			uid := cfg.Streams[i].StreamUID
+			logging.Errorf("failed to start configured stream %s: %v", uid, err)
+		}
+	}
+}
+
+// gracefully stops all runners and the RTSP server.
+func (f *StreamFactory) Shutdown() {
+	f.ShutdownWithTimeout(5 * time.Second)
+}
+
+// gracefully stops all runners and the RTSP server with a bounded wait.
+func (f *StreamFactory) ShutdownWithTimeout(timeout time.Duration) {
+	logging.Info("shutting down RTSP server...")
+
+	select {
+	case <-f.done:
+	default:
+		close(f.done)
+	}
+
+	f.mu.Lock()
+	seen := make(map[*StreamRunner]struct{})
+	for _, set := range f.allRunners {
+		for r := range set {
+			seen[r] = struct{}{}
+		}
+	}
+	for _, r := range f.runners {
+		seen[r] = struct{}{}
+	}
+	for r := range seen {
+		select {
+		case <-r.Done:
+		default:
+			close(r.Done)
+		}
+	}
+	f.mu.Unlock()
+
+	if f.server != nil {
+		f.server.Close()
+	}
+
+	if timeout <= 0 {
+		logging.Info("shutdown complete")
+		return
+	}
+
+	done := make(chan struct{})
+	go func() {
+		f.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		logging.Info("shutdown complete")
+	case <-time.After(timeout):
+		logging.Warnf("shutdown timed out after %s; exiting with active runners", timeout)
+	}
+}

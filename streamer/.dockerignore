@@ -1,0 +1,8 @@
+.git
+.idea
+.venv
+DOC
+*.txt
+*.log
+config.toml
+docker-compose.yml

@@ -1,0 +1,1263 @@
+openapi: 3.0.3
+info:
+  title: Media Server API
+  version: 1.0.0
+  description: >
+    HTTP management, HLS, archive, RTSP archive, and timeshift API for Media Server.
+servers:
+  - url: http://localhost:1111
+    description: TCP API example
+tags:
+  - name: Streams
+  - name: HLS
+  - name: Archive
+  - name: RTSP Archive
+  - name: Timeshift
+  - name: Camera Scan
+paths:
+  /api/v1/stream/list:
+    get:
+      tags: [Streams]
+      operationId: listStreams
+      summary: List configured streams
+      responses:
+        "200":
+          description: Stream list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamListResponse"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /api/v1/stream/get:
+    get:
+      tags: [Streams]
+      operationId: getStream
+      summary: Get a stream by UID
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDQueryRequired"
+      responses:
+        "200":
+          description: Stream found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamGetResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /api/v1/stream/add:
+    post:
+      tags: [Streams]
+      operationId: addStream
+      summary: Add and start a stream
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamAddRequest"
+      responses:
+        "200":
+          description: Stream created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamAddResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /api/v1/stream/update:
+    post:
+      tags: [Streams]
+      operationId: updateStream
+      summary: Replace stream configuration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamUpdateRequest"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiOkResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /api/v1/stream/pause:
+    post:
+      tags: [Streams]
+      operationId: pauseStream
+      summary: Pause a stream
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamUIDRequest"
+      responses:
+        "200":
+          description: Paused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiOkResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /api/v1/stream/resume:
+    post:
+      tags: [Streams]
+      operationId: resumeStream
+      summary: Resume a stream
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamUIDRequest"
+      responses:
+        "200":
+          description: Resumed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiOkResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /api/v1/stream/del:
+    delete:
+      tags: [Streams]
+      operationId: deleteStream
+      summary: Delete a stream
+      description: >
+        Stream UID can be passed as query parameter or JSON body.
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDQueryOptional"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StreamUIDRequest"
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StreamDeleteResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /api/v1/camera-scan/start:
+    post:
+      tags: [Camera Scan]
+      operationId: startCameraScan
+      summary: Start asynchronous camera network scan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CameraScanStartRequest"
+      responses:
+        "200":
+          description: Scan started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CameraScanStartResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "429":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+
+  /api/v1/camera-scan/status:
+    get:
+      tags: [Camera Scan]
+      operationId: cameraScanStatus
+      summary: Get camera scan status and progress
+      parameters:
+        - name: scan_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Scan status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CameraScanStatusResponse"
+        "404":
+          $ref: "#/components/responses/ApiError"
+
+  /api/v1/camera-scan/results:
+    get:
+      tags: [Camera Scan]
+      operationId: cameraScanResults
+      summary: Get camera scan results (partial or final)
+      parameters:
+        - name: scan_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Scan results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CameraScanResultsResponse"
+        "404":
+          $ref: "#/components/responses/ApiError"
+
+  /api/v1/camera-scan/cancel:
+    post:
+      tags: [Camera Scan]
+      operationId: cancelCameraScan
+      summary: Cancel running camera scan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CameraScanCancelRequest"
+      responses:
+        "200":
+          description: Cancel accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiOkResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+
+  /api/v1/camera-scan/screenshot:
+    get:
+      tags: [Camera Scan]
+      operationId: getCameraScanScreenshot
+      summary: Download camera screenshot captured during scan
+      parameters:
+        - name: scan_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: camera_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: JPEG screenshot
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/ApiError"
+
+  /api/v1/stream/{stream_uid}/live/index.m3u8:
+    get:
+      tags: [HLS]
+      operationId: getLiveManifest
+      summary: Get live HLS playlist
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+      responses:
+        "200":
+          description: Live playlist
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/StreamNotFound"
+
+  /api/v1/stream/{stream_uid}/archive/index.m3u8:
+    get:
+      tags: [HLS]
+      operationId: getArchiveManifest
+      summary: Get archive HLS playlist for time range
+      description: >
+        Requires `startTime` (or alias `start_time`) and `endTime` (or alias `end_time`).
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/StartTime"
+        - $ref: "#/components/parameters/StartTimeAlias"
+        - $ref: "#/components/parameters/EndTime"
+        - $ref: "#/components/parameters/EndTimeAlias"
+      responses:
+        "200":
+          description: Archive playlist
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
+        "500":
+          $ref: "#/components/responses/SimpleError"
+
+  /api/v1/stream/{stream_uid}/live/{segment_path}:
+    get:
+      tags: [HLS]
+      operationId: getLiveSegment
+      summary: Get live segment
+      description: >
+        Returns `.ts` file under stream output directory.
+        `segment_path` may include nested directories.
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/SegmentPath"
+      responses:
+        "200":
+          description: Segment content
+          content:
+            video/MP2T:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "403":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
+
+  /api/v1/stream/{stream_uid}/archive/{segment_path}:
+    get:
+      tags: [HLS]
+      operationId: getArchiveSegment
+      summary: Get archived segment
+      description: >
+        Returns `.ts` file under archive hierarchy.
+        `segment_path` may include nested directories.
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/SegmentPath"
+      responses:
+        "200":
+          description: Segment content
+          content:
+            video/MP2T:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "403":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
+
+  /api/v1/stream/{stream_uid}/archive/download:
+    post:
+      tags: [Archive]
+      operationId: createArchiveTask
+      summary: Create archive download task
+      description: >
+        Requires `startTime` (or alias `start_time`) and `endTime` (or alias `end_time`).
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/StartTime"
+        - $ref: "#/components/parameters/StartTimeAlias"
+        - $ref: "#/components/parameters/EndTime"
+        - $ref: "#/components/parameters/EndTimeAlias"
+      responses:
+        "202":
+          description: Task accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveCreateResponse"
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/StreamNotFound"
+        "500":
+          $ref: "#/components/responses/SimpleError"
+
+  /api/v1/stream/{stream_uid}/archive/status/{request_id}:
+    get:
+      tags: [Archive]
+      operationId: getArchiveTaskStatus
+      summary: Get archive task status
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/RequestIDPath"
+      responses:
+        "200":
+          description: Status found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveStatusResponse"
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          description: Task not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveNotFoundResponse"
+
+  /api/v1/stream/{stream_uid}/archive/download/{request_id}:
+    get:
+      tags: [Archive]
+      operationId: downloadArchiveFile
+      summary: Download generated MP4
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/RequestIDPath"
+      responses:
+        "200":
+          description: Archive file
+          content:
+            video/mp4:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
+    delete:
+      tags: [Archive]
+      operationId: deleteArchiveTask
+      summary: Delete archive task and artifact
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/RequestIDPath"
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "500":
+          $ref: "#/components/responses/SimpleError"
+
+  "/api/v1/stream/rtsp/{stream_uid}/rtsp-{start_ts}-{duration_sec}":
+    get:
+      tags: [RTSP Archive]
+      operationId: getRtspArchiveUrl
+      summary: Get RTSP archive playback URL
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/StartTsPath"
+        - $ref: "#/components/parameters/DurationSecPath"
+      responses:
+        "200":
+          description: RTSP URL generated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RTSPArchiveResponse"
+        "400":
+          $ref: "#/components/responses/ApiError"
+        "404":
+          $ref: "#/components/responses/ApiError"
+        "500":
+          $ref: "#/components/responses/ApiError"
+
+  /{stream_uid}/index.m3u8:
+    get:
+      tags: [Timeshift]
+      operationId: getTimeshiftIndexManifest
+      summary: Get root-path index manifest
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+      responses:
+        "200":
+          description: Playlist
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/SimpleError"
+
+  /{stream_uid}/video.m3u8:
+    get:
+      tags: [Timeshift]
+      operationId: getTimeshiftVideoManifest
+      summary: Get root-path video manifest
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+      responses:
+        "200":
+          description: Playlist
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/SimpleError"
+
+  /{stream_uid}/mono.m3u8:
+    get:
+      tags: [Timeshift]
+      operationId: getTimeshiftMonoManifest
+      summary: Get root-path mono manifest
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+      responses:
+        "200":
+          description: Playlist
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/SimpleError"
+
+  "/{stream_uid}/timeshift_rel-{offset_seconds}.m3u8":
+    get:
+      tags: [Timeshift]
+      operationId: getTimeshiftRelativeManifest
+      summary: Get relative timeshift manifest
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/OffsetSecondsPath"
+      responses:
+        "200":
+          description: Playlist
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
+
+  "/{stream_uid}/index-timeshift_rel-{offset_seconds}.m3u8":
+    get:
+      tags: [Timeshift]
+      operationId: getTimeshiftRelativeIndexManifest
+      summary: Get relative timeshift index manifest
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/OffsetSecondsPath"
+      responses:
+        "200":
+          description: Playlist
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
+
+  "/{stream_uid}/video-timeshift_rel-{offset_seconds}.m3u8":
+    get:
+      tags: [Timeshift]
+      operationId: getTimeshiftRelativeVideoManifest
+      summary: Get relative timeshift video manifest
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/OffsetSecondsPath"
+      responses:
+        "200":
+          description: Playlist
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
+
+  "/{stream_uid}/{kind}-{start_ts}-{duration_sec}.m3u8":
+    get:
+      tags: [Timeshift]
+      operationId: getTimeshiftAbsoluteManifest
+      summary: Get absolute timeshift manifest
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/TimeshiftKindPath"
+        - $ref: "#/components/parameters/StartTsPath"
+        - $ref: "#/components/parameters/DurationSecPath"
+      responses:
+        "200":
+          description: Playlist
+          content:
+            application/vnd.apple.mpegurl:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
+
+  "/{stream_uid}/{unix_ts}.jpg":
+    get:
+      tags: [Timeshift]
+      operationId: getTimeshiftScreenshotByUnixTs
+      summary: Get screenshot by unix timestamp
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/UnixTsPath"
+      responses:
+        "200":
+          description: JPEG image
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
+        "500":
+          $ref: "#/components/responses/SimpleError"
+
+  "/{stream_uid}/{year}/{month}/{day}/{hour}/{minute}/{second}.jpg":
+    get:
+      tags: [Timeshift]
+      operationId: getTimeshiftScreenshotByDate
+      summary: Get screenshot by date path
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/YearPath"
+        - $ref: "#/components/parameters/MonthPath"
+        - $ref: "#/components/parameters/DayPath"
+        - $ref: "#/components/parameters/HourPath"
+        - $ref: "#/components/parameters/MinutePath"
+        - $ref: "#/components/parameters/SecondPath"
+      responses:
+        "200":
+          description: JPEG image
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
+        "500":
+          $ref: "#/components/responses/SimpleError"
+
+  "/{stream_uid}/{year}/{month}/{day}/{hour}/{segment_name}.ts":
+    get:
+      tags: [Timeshift]
+      operationId: getTimeshiftSegment
+      summary: Get timeshift TS segment
+      parameters:
+        - $ref: "#/components/parameters/StreamUIDPath"
+        - $ref: "#/components/parameters/YearPath"
+        - $ref: "#/components/parameters/MonthPath"
+        - $ref: "#/components/parameters/DayPath"
+        - $ref: "#/components/parameters/HourPath"
+        - $ref: "#/components/parameters/SegmentNamePath"
+      responses:
+        "200":
+          description: TS segment
+          content:
+            video/MP2T:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/SimpleError"
+
+components:
+  parameters:
+    StreamUIDPath:
+      name: stream_uid
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._-]{1,64}$"
+    StreamUIDQueryRequired:
+      name: stream_uid
+      in: query
+      required: true
+      schema:
+        type: string
+    StreamUIDQueryOptional:
+      name: stream_uid
+      in: query
+      required: false
+      schema:
+        type: string
+    StartTime:
+      name: startTime
+      in: query
+      required: false
+      schema:
+        type: string
+      description: RFC3339, RFC3339Nano, or local `YYYY-MM-DDTHH:MM:SS`; use either `startTime` or alias `start_time`
+    StartTimeAlias:
+      name: start_time
+      in: query
+      required: false
+      schema:
+        type: string
+      description: Alias for `startTime`
+    EndTime:
+      name: endTime
+      in: query
+      required: false
+      schema:
+        type: string
+      description: RFC3339, RFC3339Nano, or local `YYYY-MM-DDTHH:MM:SS`; use either `endTime` or alias `end_time`
+    EndTimeAlias:
+      name: end_time
+      in: query
+      required: false
+      schema:
+        type: string
+      description: Alias for `endTime`
+    SegmentPath:
+      name: segment_path
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Relative segment path (may contain slashes in practice)
+    RequestIDPath:
+      name: request_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._-]+_\\d+(\\.mp4)?$"
+    StartTsPath:
+      name: start_ts
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    DurationSecPath:
+      name: duration_sec
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    OffsetSecondsPath:
+      name: offset_seconds
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+    TimeshiftKindPath:
+      name: kind
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [index, video, mono]
+    UnixTsPath:
+      name: unix_ts
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+    YearPath:
+      name: year
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1970
+    MonthPath:
+      name: month
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 12
+    DayPath:
+      name: day
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 31
+    HourPath:
+      name: hour
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 23
+    MinutePath:
+      name: minute
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 59
+    SecondPath:
+      name: second
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 59
+    SegmentNamePath:
+      name: segment_name
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^segment_.*\\.ts$"
+
+  responses:
+    ApiError:
+      description: API error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    MethodNotAllowed:
+      description: Method not allowed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    StreamNotFound:
+      description: Stream not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiErrorResponse"
+    SimpleError:
+      description: Endpoint-specific error payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SimpleError"
+
+  schemas:
+    ApiOkResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok]
+      required: [status]
+
+    ApiErrorResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [error]
+        error:
+          type: string
+      required: [status, error]
+
+    SimpleError:
+      type: object
+      properties:
+        error:
+          type: string
+      required: [error]
+
+    StreamArchiveInfo:
+      type: object
+      properties:
+        depthHours:
+          type: integer
+      required: [depthHours]
+
+    StreamInfo:
+      type: object
+      properties:
+        stream_uid:
+          type: string
+        url:
+          type: string
+        output_dir:
+          type: string
+        segment_duration:
+          type: integer
+        mount_path:
+          type: string
+        transcode_mount_path:
+          type: string
+        enable_hls:
+          type: boolean
+        enable_rtsp:
+          type: boolean
+        transcode_video_codec:
+          type: string
+        transcode_audio_codec:
+          type: string
+        archive:
+          $ref: "#/components/schemas/StreamArchiveInfo"
+        bitrate_kbps:
+          type: integer
+          format: int64
+      required:
+        - stream_uid
+        - url
+        - segment_duration
+        - enable_hls
+        - enable_rtsp
+        - archive
+
+    StreamListResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        data:
+          type: object
+          properties:
+            count:
+              type: integer
+            streams:
+              type: array
+              items:
+                $ref: "#/components/schemas/StreamInfo"
+          required: [count, streams]
+      required: [status, data]
+
+    StreamGetResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        data:
+          type: object
+          properties:
+            stream:
+              $ref: "#/components/schemas/StreamInfo"
+          required: [stream]
+      required: [status, data]
+
+    StreamAddRequest:
+      type: object
+      properties:
+        url:
+          type: string
+        stream_uid:
+          type: string
+        output_dir:
+          type: string
+        segment_duration:
+          type: integer
+          minimum: 4
+          maximum: 59
+        mount_path:
+          type: string
+        transcode_mount_path:
+          type: string
+        enable_hls:
+          type: boolean
+        enable_rtsp:
+          type: boolean
+        transcode_video_codec:
+          type: string
+          enum: ["", h264, h265, avc, hevc]
+        transcode_audio_codec:
+          type: string
+          enum: ["", copy, aac, opus, pcma, pcm_alaw, pcmu, pcm_mulaw]
+        depthHours:
+          type: integer
+      required: [url, enable_hls, enable_rtsp]
+
+    StreamUpdateRequest:
+      allOf:
+        - $ref: "#/components/schemas/StreamAddRequest"
+        - type: object
+          properties:
+            stream_uid:
+              type: string
+          required: [stream_uid]
+
+    StreamUIDRequest:
+      type: object
+      properties:
+        stream_uid:
+          type: string
+      required: [stream_uid]
+
+    StreamAddResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        data:
+          type: object
+          properties:
+            stream_uid:
+              type: string
+          required: [stream_uid]
+      required: [status, data]
+
+    StreamDeleteResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        data:
+          type: object
+          properties:
+            deleted:
+              type: string
+          required: [deleted]
+      required: [status, data]
+
+    ArchiveCreateResponse:
+      type: object
+      properties:
+        requestId:
+          type: string
+        message:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+      required: [requestId, message, expiresAt]
+
+    ArchiveStatusResponse:
+      type: object
+      properties:
+        requestId:
+          type: string
+        status:
+          type: string
+          enum: [Started, In Progress, Completed, Failed, Deleting, Deleted]
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        error:
+          type: string
+          nullable: true
+      required: [requestId, status]
+
+    ArchiveNotFoundResponse:
+      type: object
+      properties:
+        requestId:
+          type: string
+        status:
+          type: string
+          enum: [NotFound]
+      required: [requestId, status]
+
+    RTSPArchiveResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        data:
+          type: object
+          properties:
+            url:
+              type: string
+          required: [url]
+      required: [status, data]
+
+    CameraScanStartRequest:
+      type: object
+      properties:
+        networkRange:
+          type: string
+          example: "192.168.1.0/24"
+      required: [networkRange]
+
+    CameraScanCancelRequest:
+      type: object
+      properties:
+        scan_id:
+          type: string
+      required: [scan_id]
+
+    CameraScanSummary:
+      type: object
+      properties:
+        hostsTotal:
+          type: integer
+        hostsProcessed:
+          type: integer
+        hostsReachable:
+          type: integer
+        camerasFound:
+          type: integer
+        screenshotsDone:
+          type: integer
+        errorsCount:
+          type: integer
+      required: [hostsTotal, hostsProcessed, hostsReachable, camerasFound, screenshotsDone, errorsCount]
+
+    CameraScanCamera:
+      type: object
+      properties:
+        cameraId:
+          type: string
+        ipAddress:
+          type: string
+        port:
+          type: integer
+        macAddress:
+          type: string
+        model:
+          type: string
+        vendor:
+          type: string
+        streamUrl:
+          type: string
+        isPasswordProtected:
+          type: boolean
+        hasScreenshot:
+          type: boolean
+        screenshotUrl:
+          type: string
+        detectedProtocols:
+          type: array
+          items:
+            type: string
+      required:
+        - cameraId
+        - ipAddress
+        - port
+        - macAddress
+        - model
+        - vendor
+        - streamUrl
+        - isPasswordProtected
+        - hasScreenshot
+        - screenshotUrl
+        - detectedProtocols
+
+    CameraScanStartResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        data:
+          type: object
+          properties:
+            scanId:
+              type: string
+            status:
+              type: string
+            progress:
+              type: integer
+          required: [scanId, status, progress]
+      required: [status, data]
+
+    CameraScanStatusResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        data:
+          type: object
+          properties:
+            scanId:
+              type: string
+            status:
+              type: string
+            progress:
+              type: integer
+            startedAt:
+              type: string
+              format: date-time
+            finishedAt:
+              type: string
+              format: date-time
+              nullable: true
+            summary:
+              $ref: "#/components/schemas/CameraScanSummary"
+            error:
+              type: string
+          required: [scanId, status, progress, startedAt, summary, error]
+      required: [status, data]
+
+    CameraScanResultsResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        data:
+          type: object
+          properties:
+            scanId:
+              type: string
+            status:
+              type: string
+            progress:
+              type: integer
+            summary:
+              $ref: "#/components/schemas/CameraScanSummary"
+            cameras:
+              type: array
+              items:
+                $ref: "#/components/schemas/CameraScanCamera"
+            warnings:
+              type: array
+              items:
+                type: string
+          required: [scanId, status, progress, summary, cameras, warnings]
+      required: [status, data]
