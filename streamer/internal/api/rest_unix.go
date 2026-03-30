@@ -17,7 +17,7 @@ import (
 
 	"videostream/internal/apihelper"
 	"videostream/internal/config"
-	"videostream/internal/hls"
+	"videostream/internal/hlsbitrate"
 	"videostream/internal/logging"
 	"videostream/internal/stream"
 	"videostream/internal/validation"
@@ -88,7 +88,7 @@ func handleListStreamsHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, s := range cfg.Streams {
 		bitrateKbps := int64(0)
 		if s.EnableHLS {
-			bitrateKbps = hls.GetBitrateKbps(s.StreamUID)
+			bitrateKbps = hlsbitrate.GetBitrateKbps(s.StreamUID)
 		}
 		streamInfo := map[string]interface{}{
 			"stream_uid":            s.StreamUID,
@@ -125,7 +125,7 @@ func handleGetStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	bitrateKbps := int64(0)
 	if sc.EnableHLS {
-		bitrateKbps = hls.GetBitrateKbps(sc.StreamUID)
+		bitrateKbps = hlsbitrate.GetBitrateKbps(sc.StreamUID)
 	}
 	streamInfo := map[string]interface{}{
 		"stream_uid":            sc.StreamUID,
@@ -433,7 +433,7 @@ func handleDeleteStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	if stream.GlobalFactory != nil {
 		stream.GlobalFactory.RemoveCompletely(uid)
 	}
-	hls.DeleteBitrate(uid)
+	hlsbitrate.DeleteBitrate(uid)
 
 	apihelper.GlobalConfigManager.RemoveStream(uid)
 	if err := apihelper.GlobalConfigManager.SaveToDisk(); err != nil {

@@ -1,0 +1,60 @@
+package streamrunner
+
+import (
+	"sync"
+	"sync/atomic"
+
+	"videostream/internal/config"
+	"videostream/internal/hlswriter"
+	"videostream/internal/rtsp"
+	"videostream/internal/streamstate"
+
+	"github.com/asticode/go-astiav"
+	"github.com/bluenviron/gortsplib/v5"
+)
+
+const (
+	StateRecv         = 0
+	StateRunning      = 1
+	StateStopping     = 2
+	StateReconnecting = 3
+)
+
+type StreamState = streamstate.StreamState
+type PacketWithGen = streamstate.PacketWithGen
+
+// StreamRunner manages the overall lifecycle and processing for a single input URL.
+type StreamRunner struct {
+	IFC              *astiav.FormatContext
+	Streams          map[int]*StreamState
+	GStream          *gortsplib.ServerStream
+	GStreamTranscode *gortsplib.ServerStream
+	// PreferredRTSPTransport is the first transport tried on input (tcp/udp).
+	PreferredRTSPTransport string
+	// ActiveRTSPTransport is the transport selected by the last successful open.
+	ActiveRTSPTransport string
+	Server              *gortsplib.Server
+	SegState            *hlswriter.SegmentState
+	Done                chan struct{}
+	Finished            chan struct{}
+	SC                  *config.StreamConfig
+	Handler             *rtsp.ServerHandler
+	Handlers            []StreamHandler
+	HandlerMu           sync.Mutex
+
+	GStreamMu          sync.Mutex
+	GStreamTranscodeMu sync.Mutex
+
+	HLSChan             chan PacketWithGen
+	HLSStop             chan struct{}
+	HLSWriteMu          sync.Mutex
+	State               int32
+	Generation          atomic.Int64
+	HLSWriterProgressNs atomic.Int64
+	LastReconnectReqNs  atomic.Int64
+	ReconnectReq        atomic.Int32
+	HardReconnectReq    atomic.Int32
+	ReconnectReason     string
+	ReconnectMu         sync.Mutex
+	StreamsMu           sync.RWMutex
+}

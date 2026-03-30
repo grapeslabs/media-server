@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 	"videostream/internal/config"
-	"videostream/internal/hls"
+	"videostream/internal/hlsarchive"
 )
 
 func TestArchiveFFmpegHelperProcess(t *testing.T) {
@@ -77,7 +77,7 @@ func createArchiveSegmentFixture(t *testing.T, sc *config.StreamConfig, ts time.
 		t.Fatalf("write segment failed: %v", err)
 	}
 
-	if err := hls.AppendHourArchive(hourDir, hls.ArchiveEntry{
+	if err := hlsarchive.AppendHourArchive(hourDir, hlsarchive.ArchiveEntry{
 		Duration:      10.0,
 		Filename:      filename,
 		Discontinuity: false,

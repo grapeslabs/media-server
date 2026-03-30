@@ -1,16 +1,13 @@
 package stream
 
 import (
-	"bufio"
-	"os"
 	"runtime"
 	"runtime/debug"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	"videostream/internal/logging"
+	"videostream/internal/streamrunner"
 )
 
 const (
@@ -244,179 +241,11 @@ func (f *StreamFactory) fillRuntimeDiagSnapshot(snap *runtimeDiagSnapshot) {
 		snap.hlsQueueUsed += len(r.HLSChan)
 		snap.hlsQueueCap += cap(r.HLSChan)
 
-		tw, tu, tc := countTranscodeWorkers(r.Handlers)
+		tw, tu, tc := streamrunner.CountTranscodeWorkers(r.Handlers)
 		snap.transWorkers += tw
 		snap.transQueueUsed += tu
 		snap.transQueueCap += tc
 	}
-}
-
-func countTranscodeWorkers(handlers []StreamHandler) (workers int, queueUsed int, queueCap int) {
-	for _, h := range handlers {
-		switch hh := h.(type) {
-		case *TranscodeHandler:
-			hh.mu.Lock()
-			workers += len(hh.workers)
-			for _, w := range hh.workers {
-				if w == nil {
-					continue
-				}
-				queueUsed += len(w.ch)
-				queueCap += cap(w.ch)
-			}
-			hh.mu.Unlock()
-		case *CompositeHandler:
-			w, u, c := countTranscodeWorkers(hh.handlers)
-			workers += w
-			queueUsed += u
-			queueCap += c
-		}
-	}
-	return workers, queueUsed, queueCap
-}
-
-func readProcKeyValueMap(path string) (map[string]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	out := make(map[string]string)
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, ":", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		key := strings.TrimSpace(parts[0])
-		val := strings.TrimSpace(parts[1])
-		out[key] = val
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func parseKBField(raw string) int64 {
-	fields := strings.Fields(strings.TrimSpace(raw))
-	if len(fields) == 0 {
-		return 0
-	}
-	v, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil {
-		return 0
-	}
-	return v
-}
-
-func parseIntField(raw string) int {
-	fields := strings.Fields(strings.TrimSpace(raw))
-	if len(fields) == 0 {
-		return 0
-	}
-	v, err := strconv.Atoi(fields[0])
-	if err != nil {
-		return 0
-	}
-	return v
-}
-
-func countOpenFDs() int {
-	entries, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return 0
-	}
-	return len(entries)
-}
-
-func readCgroupMemoryStatsKB() (currentKB, anonKB, fileKB, shmemKB, slabKB int64) {
-	cgPath := readSelfCgroupPath()
-	if cgPath == "" {
-		return 0, 0, 0, 0, 0
-	}
-
-	memCurrentPath := "/sys/fs/cgroup" + cgPath + "/memory.current"
-	memStatPath := "/sys/fs/cgroup" + cgPath + "/memory.stat"
-
-	if b, err := os.ReadFile(memCurrentPath); err == nil {
-		if v, errParse := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); errParse == nil {
-			currentKB = v / 1024
-		}
-	}
-
-	if m, err := readProcSpaceKVMap(memStatPath); err == nil {
-		anonKB = m["anon"] / 1024
-		fileKB = m["file"] / 1024
-		shmemKB = m["shmem"] / 1024
-		slabKB = m["slab"] / 1024
-	}
-
-	return currentKB, anonKB, fileKB, shmemKB, slabKB
-}
-
-func readSelfCgroupPath() string {
-	f, err := os.Open("/proc/self/cgroup")
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, ":", 3)
-		if len(parts) != 3 {
-			continue
-		}
-		// cgroup v2 unified hierarchy
-		if parts[0] == "0" {
-			p := strings.TrimSpace(parts[2])
-			if p == "" || p == "/" {
-				return ""
-			}
-			return p
-		}
-	}
-	return ""
-}
-
-func readProcSpaceKVMap(path string) (map[string]int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	out := make(map[string]int64)
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		v, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil {
-			continue
-		}
-		out[fields[0]] = v
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func bytesToKB(v uint64) int64 {

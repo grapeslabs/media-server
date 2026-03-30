@@ -8,7 +8,7 @@ import (
 	"videostream/internal/logging"
 
 	"videostream/internal/apihelper"
-	"videostream/internal/hls"
+	"videostream/internal/hlshttp"
 )
 
 // sets up the HLS-specific HTTP routes.
@@ -96,7 +96,7 @@ func handleStreamHLS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lrw := newLoggingResponseWriter(w)
-		hls.ServeLiveManifest(lrw, r, sc)
+		hlshttp.ServeLiveManifest(lrw, r, sc)
 		if lrw.status >= 500 {
 			logging.Infof("hls.handler.live response status=%d body=%q", lrw.status, lrw.buf.String())
 		} else if lrw.status >= 400 {
@@ -112,7 +112,7 @@ func handleStreamHLS(w http.ResponseWriter, r *http.Request) {
 		}
 		logging.Debugf("hls.route archive_request stream=%s query=%s", uid, r.URL.RawQuery)
 		lrw := newLoggingResponseWriter(w)
-		hls.ServeArchiveManifest(lrw, r, sc)
+		hlshttp.ServeArchiveManifest(lrw, r, sc)
 		if lrw.status >= 500 {
 			logging.Infof("hls.handler.archive response status=%d body=%q", lrw.status, lrw.buf.String())
 		} else if lrw.status >= 400 {
@@ -123,7 +123,7 @@ func handleStreamHLS(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 			return
 		}
-		hls.ServeSegment(w, r, sc, rest)
+		hlshttp.ServeSegment(w, r, sc, rest)
 	default:
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 	}
