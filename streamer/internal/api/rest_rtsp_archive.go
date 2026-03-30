@@ -48,6 +48,10 @@ func handleRTSPArchiveRequest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
 		return
 	}
+	if sc.ArchiveDisabled {
+		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "archive disabled"})
+		return
+	}
 
 	mountPath, err := stream.StartArchiveStream(sc, ts, dur)
 	if err != nil {

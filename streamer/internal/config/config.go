@@ -27,6 +27,7 @@ type StreamConfig struct {
 	EnableHLS           bool   `toml:"enable_hls"`
 	EnableRTSP          bool   `toml:"enable_rtsp"`
 	ArchiveDepthHours   int    `toml:"archive_depth_hours"`
+	ArchiveDisabled     bool   `toml:"archive_disabled"`
 	TranscodeVideoCodec string `toml:"transcode_video_codec"`
 	TranscodeAudioCodec string `toml:"transcode_audio_codec"`
 
@@ -110,6 +111,7 @@ type rawStreamConfig struct {
 	EnableHLS           bool   `toml:"enable_hls"`
 	EnableRTSP          bool   `toml:"enable_rtsp"`
 	ArchiveDepthHours   int    `toml:"archive_depth_hours"`
+	ArchiveDisabled     bool   `toml:"archive_disabled"`
 	TranscodeVideoCodec string `toml:"transcode_video_codec"`
 	TranscodeAudioCodec string `toml:"transcode_audio_codec"`
 }
@@ -445,6 +447,7 @@ func decodeRawStreams(primitives []toml.Primitive, md toml.MetaData) []indexedRa
 		"enable_hls":            {},
 		"enable_rtsp":           {},
 		"archive_depth_hours":   {},
+		"archive_disabled":      {},
 		"transcode_video_codec": {},
 		"transcode_audio_codec": {},
 	}
@@ -537,6 +540,7 @@ func normalizeOneStream(humanIdx int, raw rawStreamConfig, baseArchiveDir string
 		EnableHLS:           raw.EnableHLS,
 		EnableRTSP:          raw.EnableRTSP,
 		ArchiveDepthHours:   raw.ArchiveDepthHours,
+		ArchiveDisabled:     raw.ArchiveDisabled,
 		TranscodeVideoCodec: strings.TrimSpace(raw.TranscodeVideoCodec),
 		TranscodeAudioCodec: strings.TrimSpace(raw.TranscodeAudioCodec),
 	}

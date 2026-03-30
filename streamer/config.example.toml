@@ -46,3 +46,4 @@ transcode_mount_path = "/camera/1/transcoded"
 transcode_video_codec = "h264"
 transcode_audio_codec = "aac"
 archive_depth_hours = 24
+archive_disabled = false

@@ -36,6 +36,11 @@ func fixPlusInOffset(s string) string {
 // generates and serves an HLS manifest based on a time range.
 func ServeArchiveManifest(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig) {
 	logging.Debugf("hls.archive.start stream=%s params=%s", sc.StreamUID, r.URL.RawQuery)
+	if sc != nil && sc.ArchiveDisabled {
+		logging.Debugf("hls.archive.disabled stream=%s", sc.StreamUID)
+		writeJSONError(w, http.StatusBadRequest, "archive disabled")
+		return
+	}
 
 	startStr := r.URL.Query().Get("startTime")
 	if startStr == "" {

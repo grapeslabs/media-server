@@ -88,6 +88,12 @@ func StartArchiveStream(host Host, sc *config.StreamConfig, startTs int64, durat
 	if host.RTSPServer() == nil {
 		return "", fmt.Errorf("rtsp server not initialized")
 	}
+	if sc == nil {
+		return "", fmt.Errorf("stream config is nil")
+	}
+	if sc.ArchiveDisabled {
+		return "", fmt.Errorf("archive disabled")
+	}
 
 	segments, err := collectSegments(sc, startTs, int64(duration))
 	if err != nil {

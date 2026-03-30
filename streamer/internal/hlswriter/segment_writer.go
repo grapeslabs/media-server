@@ -104,6 +104,9 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 
 	if state.LivePlaylist == nil {
 		loadLivePlaylistIfExists(state, sc)
+		if sc.ArchiveDisabled {
+			cleanupLiveOnlyStorage(sc, state)
+		}
 		if state.Resumed {
 			if lastNonEmptyLine(state.LivePlaylist) != "#EXT-X-DISCONTINUITY" {
 				state.PendingDiscontinuity = true
@@ -713,16 +716,23 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		}
 		state.DiscontinuityResetDone = false
 		state.LivePlaylist = append(state.LivePlaylist, fmt.Sprintf("#EXTINF:%.3f,", dur), relPath)
+		beforeTrim := append([]string(nil), state.LivePlaylist...)
 		state.LivePlaylist = trimLivePlaylist(state, sc.SegmentDuration)
+		if sc.ArchiveDisabled {
+			removed := diffPlaylistSegments(beforeTrim, state.LivePlaylist)
+			removeLiveOnlySegments(sc, removed)
+		}
 		WriteLivePlaylist(state, sc)
 
-		newEntry := hlsarchive.ArchiveEntry{
-			Duration:      dur,
-			Filename:      filepath.Base(finalPath),
-			Discontinuity: wasPending,
-		}
-		if err := hlsarchive.AppendHourArchive(fullDir, newEntry); err != nil {
-			logging.Warnf("append hour archive failed: %v", err)
+		if !sc.ArchiveDisabled {
+			newEntry := hlsarchive.ArchiveEntry{
+				Duration:      dur,
+				Filename:      filepath.Base(finalPath),
+				Discontinuity: wasPending,
+			}
+			if err := hlsarchive.AppendHourArchive(fullDir, newEntry); err != nil {
+				logging.Warnf("append hour archive failed: %v", err)
+			}
 		}
 		if currentSignature != "" {
 			state.LastPublishedCodecSignature = currentSignature

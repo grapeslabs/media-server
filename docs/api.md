@@ -85,7 +85,8 @@ Response `200`:
         "transcode_video_codec": "h264",
         "transcode_audio_codec": "aac",
         "archive": {
-          "depthHours": 24
+          "depthHours": 24,
+          "disabled": false
         },
         "bitrate_kbps": 1450
       }
@@ -121,7 +122,8 @@ Request body:
   "enable_rtsp": true,
   "transcode_video_codec": "h264",
   "transcode_audio_codec": "aac",
-  "depthHours": 24
+  "depthHours": 24,
+  "archive_disabled": false
 }
 ```
 
@@ -129,6 +131,7 @@ Notes:
 
 - if `stream_uid` is omitted, server generates UUID;
 - if `enable_hls=true` and `output_dir` omitted, server uses `base_archive_dir/stream_uid`;
+- if `archive_disabled=true`, archive/timeshift endpoints are unavailable and only live segments are retained; `depthHours` is ignored;
 - at least one of `enable_hls` or `enable_rtsp` must be true.
 
 Response `200`:
@@ -149,6 +152,25 @@ Replaces existing stream settings (full update model).
 - `stream_uid` is required;
 - stream must already exist;
 - omitted optional fields reset to defaults/empty according to normalization rules.
+
+Request body example:
+
+```json
+{
+  "stream_uid": "camera-1",
+  "url": "rtsp://user:pass@10.0.0.10:554/Streaming/Channels/101",
+  "output_dir": "/var/www/hls/camera-1",
+  "segment_duration": 10,
+  "mount_path": "/camera/1",
+  "transcode_mount_path": "/camera/1/transcoded",
+  "enable_hls": true,
+  "enable_rtsp": true,
+  "transcode_video_codec": "h264",
+  "transcode_audio_codec": "aac",
+  "depthHours": 24,
+  "archive_disabled": false
+}
+```
 
 Response `200`:
 
@@ -397,6 +419,8 @@ Returns live `.ts` segment.
 
 Returns archive manifest for time range.
 
+If `archive_disabled=true` for the stream, this endpoint returns `400` with `{ "error": "archive disabled" }`.
+
 Query params:
 
 - `startTime` or `start_time`
@@ -512,6 +536,7 @@ curl -s "http://127.0.0.1:1111/camera-1/index.m3u8"
 
 Builds playlist relative to current server time.
 Server accepts `*-timeshift_rel-{offset_seconds}.m3u8` format; `index-...` and `video-...` are commonly used variants.
+If `archive_disabled=true` for the stream, timeshift endpoints return `400` with `archive disabled`.
 
 Example:
 

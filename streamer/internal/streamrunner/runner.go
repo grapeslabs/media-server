@@ -60,6 +60,8 @@ func (r *StreamRunner) Run() error {
 		if err != nil {
 			return fmt.Errorf("reopen input %s: %w", r.SC.InputURL, err)
 		}
+		registerFFmpegFormatContext(ifc, r.SC.StreamUID)
+		registerFFmpegFormatContextRunner(ifc, r)
 		if selectedTransport != "" {
 			prevTransport := streamio.NormalizeRTSPTransport(r.ActiveRTSPTransport)
 			if prevTransport != "" && prevTransport != selectedTransport {
@@ -94,8 +96,7 @@ func (r *StreamRunner) Run() error {
 				for _, s := range newStreams {
 					s.Close()
 				}
-				ifc.CloseInput()
-				ifc.Free()
+				closeFFmpegInput(ifc)
 				return fmt.Errorf("reopen init bsf: %w", err)
 			}
 		}
@@ -117,8 +118,7 @@ func (r *StreamRunner) Run() error {
 						for _, s := range newStreams {
 							s.Close()
 						}
-						ifc.CloseInput()
-						ifc.Free()
+						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen gstreamOriginal initialize: %w", err)
 					}
 					r.Handler.AddStream(r.SC.MountPath, gstreamOriginal, r.SC.StreamUID)
@@ -129,8 +129,7 @@ func (r *StreamRunner) Run() error {
 						for _, s := range newStreams {
 							s.Close()
 						}
-						ifc.CloseInput()
-						ifc.Free()
+						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen bind rtp encoders original: %w", err)
 					}
 				}
@@ -148,8 +147,7 @@ func (r *StreamRunner) Run() error {
 						for _, s := range newStreams {
 							s.Close()
 						}
-						ifc.CloseInput()
-						ifc.Free()
+						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen gstreamTranscode initialize: %w", err)
 					}
 					r.Handler.AddStream(r.SC.TranscodeMountPath, gstreamTranscode, r.SC.StreamUID)
@@ -164,8 +162,7 @@ func (r *StreamRunner) Run() error {
 						for _, s := range newStreams {
 							s.Close()
 						}
-						ifc.CloseInput()
-						ifc.Free()
+						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen bind rtp encoders transcode: %w", err)
 					}
 				}

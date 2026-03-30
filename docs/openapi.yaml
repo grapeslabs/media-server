@@ -917,6 +917,8 @@ components:
       properties:
         depthHours:
           type: integer
+        disabled:
+          type: boolean
       required: [depthHours]
 
     StreamInfo:
@@ -1016,6 +1018,8 @@ components:
           enum: ["", copy, aac, opus, pcma, pcm_alaw, pcmu, pcm_mulaw]
         depthHours:
           type: integer
+        archive_disabled:
+          type: boolean
       required: [url, enable_hls, enable_rtsp]
 
     StreamUpdateRequest:
