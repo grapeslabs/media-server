@@ -101,8 +101,9 @@ func handleListStreamsHTTP(w http.ResponseWriter, r *http.Request) {
 			"enable_rtsp":           s.EnableRTSP,
 			"transcode_video_codec": s.TranscodeVideoCodec,
 			"transcode_audio_codec": s.TranscodeAudioCodec,
-			"archive": map[string]int{
+			"archive": map[string]interface{}{
 				"depthHours": s.ArchiveDepthHours,
+				"disabled":   s.ArchiveDisabled,
 			},
 			"bitrate_kbps": bitrateKbps,
 		}
@@ -138,8 +139,9 @@ func handleGetStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		"enable_rtsp":           sc.EnableRTSP,
 		"transcode_video_codec": sc.TranscodeVideoCodec,
 		"transcode_audio_codec": sc.TranscodeAudioCodec,
-		"archive": map[string]int{
+		"archive": map[string]interface{}{
 			"depthHours": sc.ArchiveDepthHours,
+			"disabled":   sc.ArchiveDisabled,
 		},
 		"bitrate_kbps": bitrateKbps,
 	}
@@ -184,6 +186,7 @@ func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		TranscodeVideoCodec string `json:"transcode_video_codec,omitempty"`
 		TranscodeAudioCodec string `json:"transcode_audio_codec,omitempty"`
 		ArchiveDepthHours   int    `json:"depthHours,omitempty"`
+		ArchiveDisabled     bool   `json:"archive_disabled,omitempty"`
 	}
 	if err := readJSONBody(r, &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json: " + err.Error()})
@@ -224,6 +227,7 @@ func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		EnableHLS:           input.EnableHLS,
 		EnableRTSP:          input.EnableRTSP,
 		ArchiveDepthHours:   input.ArchiveDepthHours,
+		ArchiveDisabled:     input.ArchiveDisabled,
 		TranscodeVideoCodec: input.TranscodeVideoCodec,
 		TranscodeAudioCodec: input.TranscodeAudioCodec,
 	}
@@ -318,6 +322,7 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		TranscodeVideoCodec string `json:"transcode_video_codec,omitempty"`
 		TranscodeAudioCodec string `json:"transcode_audio_codec,omitempty"`
 		ArchiveDepthHours   int    `json:"depthHours,omitempty"`
+		ArchiveDisabled     bool   `json:"archive_disabled,omitempty"`
 	}
 	if err := readJSONBody(r, &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json: " + err.Error()})
@@ -368,6 +373,7 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		EnableHLS:           input.EnableHLS,
 		EnableRTSP:          input.EnableRTSP,
 		ArchiveDepthHours:   input.ArchiveDepthHours,
+		ArchiveDisabled:     input.ArchiveDisabled,
 		TranscodeVideoCodec: input.TranscodeVideoCodec,
 		TranscodeAudioCodec: input.TranscodeAudioCodec,
 	}

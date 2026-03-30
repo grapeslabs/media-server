@@ -90,6 +90,9 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 		HLSChan:                make(chan PacketWithGen, hlsPacketQueueCapacity),
 		HLSStop:                make(chan struct{}),
 	}
+	if runner.IFC != nil {
+		registerFFmpegFormatContextRunner(runner.IFC, runner)
+	}
 	if runner.ActiveRTSPTransport != "" {
 		runner.PreferredRTSPTransport = runner.ActiveRTSPTransport
 	}
@@ -102,7 +105,11 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 		logging.Infof("HLS watchdog started for stream uid:%s", sc.StreamUID)
 	}
 
-	if sc.EnableHLS && sc.ArchiveDepthHours > 0 {
+	if sc.EnableHLS && sc.ArchiveDisabled && sc.ArchiveDepthHours > 0 {
+		logging.Infof("archive disabled for stream uid:%s (archive_depth_hours=%d ignored)", sc.StreamUID, sc.ArchiveDepthHours)
+	}
+
+	if sc.EnableHLS && sc.ArchiveDepthHours > 0 && !sc.ArchiveDisabled {
 		go archiveCleanupLoop(done, sc.OutputDir, sc.ArchiveDepthHours)
 		logging.Infof("archive cleanup loop started for stream uid:%s (depth %d hours)", sc.StreamUID, sc.ArchiveDepthHours)
 	}
@@ -122,6 +129,11 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 			if sc != nil {
 				uid = sc.StreamUID
 			}
+			if isFFmpegBadCseq(msg) {
+				if r := ffmpegRunnerForClasser(c); r != nil {
+					noteFFmpegBadCseq(r, time.Now())
+				}
+			}
 			if shouldLogFFmpegMessage(uid, src, msg) {
 				if src != "" {
 					logging.Warnf("ffmpeg[%s]: %s", src, msg)
@@ -137,6 +149,11 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 	if err != nil {
 		logging.Errorf("initStream failed: open input %s: %v", sc.InputURL, err)
 		return nil, nil, nil, nil, nil, "", fmt.Errorf("open input %s: %w", sc.InputURL, err)
+	}
+	if sc != nil {
+		registerFFmpegFormatContext(ifc, sc.StreamUID)
+	} else {
+		registerFFmpegFormatContext(ifc, "")
 	}
 	if activeRTSPTransport != "" && activeRTSPTransport != preferredRTSPTransport {
 		logging.Warnf("initStream: RTSP transport fallback selected uid:%s transport=%s", sc.StreamUID, activeRTSPTransport)
@@ -169,8 +186,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 			}
 		}
 		if err := initBSF(ss); err != nil {
-			ifc.CloseInput()
-			ifc.Free()
+			closeFFmpegInput(ifc)
 			logging.Errorf("initStream failed: init bsf: %v", err)
 			return nil, nil, nil, nil, nil, "", fmt.Errorf("init bsf: %w", err)
 		}
@@ -190,8 +206,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 				Desc:   desc,
 			}
 			if err := gstreamOriginal.Initialize(); err != nil {
-				ifc.CloseInput()
-				ifc.Free()
+				closeFFmpegInput(ifc)
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("gstreamOriginal initialize: %w", err)
 			}
 
@@ -212,8 +227,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 						s.BSFPkt = nil
 					}
 				}
-				ifc.CloseInput()
-				ifc.Free()
+				closeFFmpegInput(ifc)
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("bind rtp encoders original: %w", err)
 			}
 		}
@@ -241,8 +255,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 						s.BSFPkt = nil
 					}
 				}
-				ifc.CloseInput()
-				ifc.Free()
+				closeFFmpegInput(ifc)
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("gstreamTranscode initialize: %w", err)
 			}
 
@@ -267,8 +280,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 						s.BSFPkt = nil
 					}
 				}
-				ifc.CloseInput()
-				ifc.Free()
+				closeFFmpegInput(ifc)
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("bind rtp encoders transcode: %w", err)
 			}
 		}

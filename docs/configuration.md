@@ -62,6 +62,7 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 | `transcode_video_codec` | string | no | `""` | `""`, `h264`, `h265` (aliases: `avc`, `hevc`). |
 | `transcode_audio_codec` | string | no | `""` | `""`, `copy`, `aac`, `opus`, `pcma`, `pcm_alaw`, `pcmu`, `pcm_mulaw`. |
 | `archive_depth_hours` | integer | no | `0` | Per-stream archive cleanup depth; `<=0` disables cleanup loop. |
+| `archive_disabled` | bool | no | `false` | If `true`, archive is not written and only live segments are kept; `archive_depth_hours` is ignored. |
 
 ## Validation Rules
 
@@ -138,4 +139,5 @@ transcode_mount_path = "/camera/1/transcoded"
 transcode_video_codec = "h264"
 transcode_audio_codec = "aac"
 archive_depth_hours = 24
+archive_disabled = false
 ```

@@ -88,6 +88,10 @@ func handleStreamHLS(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
 		return
 	}
+	if kind == "archive" && sc.ArchiveDisabled {
+		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "archive disabled"})
+		return
+	}
 
 	switch {
 	case kind == "live" && rest == "index.m3u8":

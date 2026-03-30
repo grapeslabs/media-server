@@ -119,6 +119,10 @@ func handleLiveManifest(w http.ResponseWriter, r *http.Request, sc *config.Strea
 }
 
 func handleTimeshiftRel(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, sub string) {
+	if sc.ArchiveDisabled {
+		http.Error(w, "archive disabled", http.StatusBadRequest)
+		return
+	}
 	offStr := strings.TrimSuffix(sub, ".m3u8")
 	parts := strings.Split(offStr, "-")
 	if len(parts) < 2 {
@@ -151,6 +155,10 @@ func handleTimeshiftRel(w http.ResponseWriter, r *http.Request, sc *config.Strea
 
 // generates a manifest for a specific time range.
 func handleFilteredManifest(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, ts int64, dur int) {
+	if sc.ArchiveDisabled {
+		http.Error(w, "archive disabled", http.StatusBadRequest)
+		return
+	}
 	data, err := ioutil.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
 	base := ""
 	if err == nil {
@@ -473,6 +481,10 @@ func buildFilteredManifest(sc *config.StreamConfig, baseManifest string, startTs
 
 // generates and serves a JPEG image from a specific stream timestamp.
 func handleScreenshot(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, datePart string) {
+	if sc.ArchiveDisabled {
+		http.Error(w, "archive disabled", http.StatusBadRequest)
+		return
+	}
 	var target time.Time
 	var err error
 

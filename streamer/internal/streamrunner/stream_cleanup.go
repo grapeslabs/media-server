@@ -103,8 +103,7 @@ afterDrain:
 	}
 
 	if r.IFC != nil {
-		r.IFC.CloseInput()
-		r.IFC.Free()
+		closeFFmpegInput(r.IFC)
 		r.IFC = nil
 	}
 

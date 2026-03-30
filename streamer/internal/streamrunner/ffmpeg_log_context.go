@@ -11,6 +11,8 @@ import (
 var (
 	ffmpegCtxMu            sync.RWMutex
 	ffmpegCodecCtxLabels   = map[*astiav.CodecContext]string{}
+	ffmpegFormatCtxLabels  = map[*astiav.FormatContext]string{}
+	ffmpegFormatCtxRunner  = map[*astiav.FormatContext]*StreamRunner{}
 	ffmpegClassKeyToLabels = map[string]string{}
 	ffmpegCodecNameByCtx   = map[*astiav.CodecContext]string{}
 	ffmpegCodecNameLabels  = map[string]map[string]int{}
@@ -56,6 +58,30 @@ func registerFFmpegCodecContext(cc *astiav.CodecContext, streamUID string, strea
 	ffmpegCtxMu.Unlock()
 }
 
+func registerFFmpegFormatContext(fc *astiav.FormatContext, streamUID string) {
+	if fc == nil {
+		return
+	}
+	streamUID = strings.TrimSpace(streamUID)
+	if streamUID == "" {
+		streamUID = "unknown"
+	}
+	label := fmt.Sprintf("uid:%s", streamUID)
+
+	ffmpegCtxMu.Lock()
+	ffmpegFormatCtxLabels[fc] = label
+	ffmpegCtxMu.Unlock()
+}
+
+func registerFFmpegFormatContextRunner(fc *astiav.FormatContext, r *StreamRunner) {
+	if fc == nil || r == nil {
+		return
+	}
+	ffmpegCtxMu.Lock()
+	ffmpegFormatCtxRunner[fc] = r
+	ffmpegCtxMu.Unlock()
+}
+
 func unregisterFFmpegCodecContext(cc *astiav.CodecContext) {
 	if cc == nil {
 		return
@@ -84,9 +110,59 @@ func unregisterFFmpegCodecContext(cc *astiav.CodecContext) {
 	ffmpegCtxMu.Unlock()
 }
 
+func unregisterFFmpegFormatContext(fc *astiav.FormatContext) {
+	if fc == nil {
+		return
+	}
+	ffmpegCtxMu.Lock()
+	delete(ffmpegFormatCtxLabels, fc)
+	ffmpegCtxMu.Unlock()
+}
+
+func unregisterFFmpegFormatContextRunner(fc *astiav.FormatContext) {
+	if fc == nil {
+		return
+	}
+	ffmpegCtxMu.Lock()
+	delete(ffmpegFormatCtxRunner, fc)
+	ffmpegCtxMu.Unlock()
+}
+
+func closeFFmpegInput(ifc *astiav.FormatContext) {
+	if ifc == nil {
+		return
+	}
+	unregisterFFmpegFormatContextRunner(ifc)
+	unregisterFFmpegFormatContext(ifc)
+	ifc.CloseInput()
+	ifc.Free()
+}
+
+func ffmpegRunnerForClasser(c astiav.Classer) *StreamRunner {
+	if c == nil {
+		return nil
+	}
+	if fc, ok := c.(*astiav.FormatContext); ok {
+		ffmpegCtxMu.RLock()
+		r := ffmpegFormatCtxRunner[fc]
+		ffmpegCtxMu.RUnlock()
+		return r
+	}
+	return nil
+}
+
 func ffmpegSourceLabel(c astiav.Classer) string {
 	if c == nil {
 		return ""
+	}
+
+	if fc, ok := c.(*astiav.FormatContext); ok {
+		ffmpegCtxMu.RLock()
+		label := ffmpegFormatCtxLabels[fc]
+		ffmpegCtxMu.RUnlock()
+		if label != "" {
+			return label
+		}
 	}
 
 	if cc, ok := c.(*astiav.CodecContext); ok {

@@ -56,6 +56,14 @@ func HandleArchiveAPI(w http.ResponseWriter, r *http.Request, sc *config.StreamC
 		writeArchiveError(w, http.StatusInternalServerError, "archive manager not initialized")
 		return
 	}
+	if sc == nil {
+		writeArchiveError(w, http.StatusNotFound, "stream not found")
+		return
+	}
+	if sc.ArchiveDisabled {
+		writeArchiveError(w, http.StatusBadRequest, "archive disabled")
+		return
+	}
 
 	rest = strings.Trim(rest, "/")
 	if rest == "" {
