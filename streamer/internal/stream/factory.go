@@ -7,7 +7,7 @@ import (
 	"videostream/internal/logging"
 
 	"videostream/internal/config"
-	"videostream/internal/hls"
+	"videostream/internal/hlsbitrate"
 	"videostream/internal/rtsp"
 
 	"github.com/bluenviron/gortsplib/v5"
@@ -61,7 +61,7 @@ func NewStreamFactory(cfg *config.Config, done chan struct{}, handlers []StreamH
 // starts a new stream or replaces an existing one by its UID.
 func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
 	if sc != nil && sc.StreamUID != "" {
-		hls.ResetBitrate(sc.StreamUID)
+		hlsbitrate.ResetBitrate(sc.StreamUID)
 	}
 
 	if !sc.EnableHLS && !sc.EnableRTSP {

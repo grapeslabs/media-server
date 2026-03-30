@@ -10,7 +10,7 @@ import (
 	"videostream/internal/logging"
 
 	"videostream/internal/config"
-	"videostream/internal/hls"
+	"videostream/internal/hlsarchive"
 )
 
 const (
@@ -41,7 +41,7 @@ func (m *Manager) runConversion(task *DownloadTask, sc *config.StreamConfig) {
 		return
 	}
 
-	segments, err := hls.FindSegmentsInRange(sc, task.StartTime, task.EndTime)
+	segments, err := hlsarchive.FindSegmentsInRange(sc, task.StartTime, task.EndTime)
 	if err != nil {
 		m.failTaskIfExists(requestID, "No chunks found in the specified time range", outputPath)
 		return

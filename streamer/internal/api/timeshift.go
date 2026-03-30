@@ -19,7 +19,7 @@ import (
 
 	"videostream/internal/apihelper"
 	"videostream/internal/config"
-	"videostream/internal/hls"
+	"videostream/internal/hlsarchive"
 )
 
 var (
@@ -199,10 +199,10 @@ func buildFilteredManifest(sc *config.StreamConfig, baseManifest string, startTs
 		hourRel := currentHour.Format("2006/01/02/15")
 		hourDir := filepath.Join(sc.OutputDir, hourRel)
 
-		list, err := hls.LoadHourArchive(hourDir)
+		list, err := hlsarchive.LoadHourArchive(hourDir)
 		if err == nil {
 			for _, e := range list {
-				t, err := parseSegmentTime(e.Filename)
+				t, err := hlsarchive.ParseSegmentTime(e.Filename)
 				if err != nil {
 					continue
 				}
@@ -471,30 +471,6 @@ func buildFilteredManifest(sc *config.StreamConfig, baseManifest string, startTs
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// extracts the timestamp from a standard segment filename.
-func parseSegmentTime(filename string) (time.Time, error) {
-	base := strings.TrimSuffix(filename, ".ts")
-	if len(base) > 4 {
-		lastDash := strings.LastIndex(base, "-")
-		if lastDash != -1 {
-			suffix := base[lastDash+1:]
-			if len(suffix) == 3 && isAllDigits(suffix) {
-				base = base[:lastDash]
-			}
-		}
-	}
-	return time.ParseInLocation("segment_2006-01-02_15-04-05", base, time.Local)
-}
-
-func isAllDigits(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 // generates and serves a JPEG image from a specific stream timestamp.
 func handleScreenshot(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, datePart string) {
 	var target time.Time
@@ -561,7 +537,7 @@ func findClosestSegment(outputDir string, target time.Time, radiusSec int) (stri
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".ts") {
 				continue
 			}
-			t, err := parseSegmentTime(f.Name())
+			t, err := hlsarchive.ParseSegmentTime(f.Name())
 			if err != nil {
 				continue
 			}

@@ -1,0 +1,327 @@
+package streamrunner
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"time"
+
+	"videostream/internal/config"
+	"videostream/internal/hlsarchive"
+	"videostream/internal/hlswriter"
+	"videostream/internal/logging"
+	"videostream/internal/mediaaudio"
+	"videostream/internal/rtsp"
+	"videostream/internal/streamio"
+	runnerhls "videostream/internal/streamrunner/hls"
+
+	"github.com/asticode/go-astiav"
+	"github.com/bluenviron/gortsplib/v5"
+)
+
+const (
+	// Keep queue bounded while still allowing short I/O stalls without immediate packet shedding.
+	hlsPacketQueueCapacity = 480
+)
+
+// archiveCleanupLoop periodically triggers archive cleanup in a separate goroutine.
+func archiveCleanupLoop(done <-chan struct{}, outputDir string, depthHours int) {
+	if depthHours <= 0 || outputDir == "" {
+		return
+	}
+
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			hlsarchive.CleanupArchive(outputDir, depthHours)
+		}
+	}
+}
+
+// creates and initializes a new StreamRunner.
+func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp.ServerHandler, done chan struct{}) (*StreamRunner, error) {
+	if sc != nil && sc.EnableHLS && sc.OutputDir != "" {
+		if err := os.MkdirAll(sc.OutputDir, 0755); err != nil {
+			return nil, fmt.Errorf("create output_dir %s: %w", sc.OutputDir, err)
+		}
+	}
+	preferredRTSPTransport := ""
+	if sc != nil {
+		preferredRTSPTransport = streamio.DefaultRTSPTransportForInput(sc.InputURL)
+	}
+
+	ifc, streams, gstreamOriginal, gstreamTranscode, segState, selectedRTSPTransport, err := initStream(sc, server, handler)
+	if err != nil {
+		uid := ""
+		if sc != nil {
+			uid = sc.StreamUID
+		}
+		logging.Warnf("initial stream init failed (uid:%s): %v; starting in deferred reconnect mode", uid, err)
+		ifc = nil
+		streams = make(map[int]*StreamState)
+		gstreamOriginal = nil
+		gstreamTranscode = nil
+		if sc != nil && sc.EnableHLS {
+			segState = &hlswriter.SegmentState{}
+		} else {
+			segState = nil
+		}
+	}
+
+	runner := &StreamRunner{
+		IFC:                    ifc,
+		Streams:                streams,
+		GStream:                gstreamOriginal,
+		GStreamTranscode:       gstreamTranscode,
+		PreferredRTSPTransport: preferredRTSPTransport,
+		ActiveRTSPTransport:    selectedRTSPTransport,
+		Server:                 server,
+		SegState:               segState,
+		Done:                   done,
+		SC:                     sc,
+		Handler:                handler,
+		Finished:               make(chan struct{}),
+		Handlers:               nil,
+		HLSChan:                make(chan PacketWithGen, hlsPacketQueueCapacity),
+		HLSStop:                make(chan struct{}),
+	}
+	if runner.ActiveRTSPTransport != "" {
+		runner.PreferredRTSPTransport = runner.ActiveRTSPTransport
+	}
+	runner.HLSWriterProgressNs.Store(time.Now().UnixNano())
+
+	go runner.hlsWriter()
+
+	if sc.EnableHLS {
+		go runnerhls.RunWatchdog(runner)
+		logging.Infof("HLS watchdog started for stream uid:%s", sc.StreamUID)
+	}
+
+	if sc.EnableHLS && sc.ArchiveDepthHours > 0 {
+		go archiveCleanupLoop(done, sc.OutputDir, sc.ArchiveDepthHours)
+		logging.Infof("archive cleanup loop started for stream uid:%s (depth %d hours)", sc.StreamUID, sc.ArchiveDepthHours)
+	}
+
+	return runner, nil
+}
+
+// opens the input RTSP stream and initializes internal state.
+func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp.ServerHandler) (
+	*astiav.FormatContext, map[int]*StreamState, *gortsplib.ServerStream, *gortsplib.ServerStream, *hlswriter.SegmentState, string, error,
+) {
+	astiav.SetLogLevel(astiav.LogLevelError)
+	astiav.SetLogCallback(func(c astiav.Classer, l astiav.LogLevel, fmtstr, msg string) {
+		if l <= astiav.LogLevelError {
+			src := ffmpegSourceLabel(c)
+			uid := ""
+			if sc != nil {
+				uid = sc.StreamUID
+			}
+			if shouldLogFFmpegMessage(uid, src, msg) {
+				if src != "" {
+					logging.Warnf("ffmpeg[%s]: %s", src, msg)
+				} else {
+					logging.Warnf("ffmpeg: %s", msg)
+				}
+			}
+		}
+	})
+
+	preferredRTSPTransport := streamio.DefaultRTSPTransportForInput(sc.InputURL)
+	ifc, activeRTSPTransport, err := streamio.OpenInputWithFallback(sc.InputURL, preferredRTSPTransport)
+	if err != nil {
+		logging.Errorf("initStream failed: open input %s: %v", sc.InputURL, err)
+		return nil, nil, nil, nil, nil, "", fmt.Errorf("open input %s: %w", sc.InputURL, err)
+	}
+	if activeRTSPTransport != "" && activeRTSPTransport != preferredRTSPTransport {
+		logging.Warnf("initStream: RTSP transport fallback selected uid:%s transport=%s", sc.StreamUID, activeRTSPTransport)
+	}
+
+	streams := make(map[int]*StreamState)
+	for _, is := range ifc.Streams() {
+		mt := is.CodecParameters().MediaType()
+		if mt != astiav.MediaTypeVideo && mt != astiav.MediaTypeAudio {
+			continue
+		}
+		streams[is.Index()] = &StreamState{
+			InputStream:     is,
+			CachedMediaType: mt,
+			CachedCodecID:   is.CodecParameters().CodecID(),
+			CachedTimeBase:  is.TimeBase(),
+			LastPts:         -1,
+			SeenKeyFrame:    false,
+		}
+	}
+
+	for _, ss := range streams {
+		if ss.InputStream.CodecParameters().MediaType() == astiav.MediaTypeVideo {
+			fr := ss.InputStream.AvgFrameRate()
+			fps := float64(fr.Num()) / float64(fr.Den())
+			if fps > 999 || fps <= 0 || math.IsNaN(fps) || math.IsInf(fps, 0) {
+				logging.Warnf("fixing insane fps %.2f to 30 (uid:%s idx:%d)", fps, sc.StreamUID, ss.InputStream.Index())
+				ss.InputStream.SetAvgFrameRate(astiav.NewRational(30, 1))
+				ss.InputStream.SetRFrameRate(astiav.NewRational(30, 1))
+			}
+		}
+		if err := initBSF(ss); err != nil {
+			ifc.CloseInput()
+			ifc.Free()
+			logging.Errorf("initStream failed: init bsf: %v", err)
+			return nil, nil, nil, nil, nil, "", fmt.Errorf("init bsf: %w", err)
+		}
+	}
+
+	primeTranscodeOverrides(sc, streams)
+
+	var gstreamOriginal *gortsplib.ServerStream
+	var gstreamTranscode *gortsplib.ServerStream
+
+	if sc.EnableRTSP {
+		if sc.MountPath != "" {
+			desc := streamio.BuildDescription(ifc, sc, false)
+
+			gstreamOriginal = &gortsplib.ServerStream{
+				Server: server,
+				Desc:   desc,
+			}
+			if err := gstreamOriginal.Initialize(); err != nil {
+				ifc.CloseInput()
+				ifc.Free()
+				return nil, nil, nil, nil, nil, "", fmt.Errorf("gstreamOriginal initialize: %w", err)
+			}
+
+			handler.AddStream(sc.MountPath, gstreamOriginal, sc.StreamUID)
+			logging.Infof("RTSP: added stream for mount: /%s (uid: %s)", sc.MountPath, sc.StreamUID)
+
+			if err := streamio.BindRTPEncoders(streams, gstreamOriginal, ifc, sc, false); err != nil {
+				handler.RemoveStream(sc.MountPath)
+				gstreamOriginal.Close()
+				for _, s := range streams {
+					if s.BSFCtx != nil {
+						s.BSFCtx.Free()
+						s.BSFCtx = nil
+					}
+					if s.BSFPkt != nil {
+						s.BSFPkt.Unref()
+						s.BSFPkt.Free()
+						s.BSFPkt = nil
+					}
+				}
+				ifc.CloseInput()
+				ifc.Free()
+				return nil, nil, nil, nil, nil, "", fmt.Errorf("bind rtp encoders original: %w", err)
+			}
+		}
+
+		if sc.TranscodeMountPath != "" && (sc.TranscodeVideoCodec != "" || sc.TranscodeAudioCodec != "") {
+			desc := streamio.BuildDescription(ifc, sc, true)
+
+			gstreamTranscode = &gortsplib.ServerStream{
+				Server: server,
+				Desc:   desc,
+			}
+			if err := gstreamTranscode.Initialize(); err != nil {
+				if gstreamOriginal != nil {
+					handler.RemoveStream(sc.MountPath)
+					gstreamOriginal.Close()
+				}
+				for _, s := range streams {
+					if s.BSFCtx != nil {
+						s.BSFCtx.Free()
+						s.BSFCtx = nil
+					}
+					if s.BSFPkt != nil {
+						s.BSFPkt.Unref()
+						s.BSFPkt.Free()
+						s.BSFPkt = nil
+					}
+				}
+				ifc.CloseInput()
+				ifc.Free()
+				return nil, nil, nil, nil, nil, "", fmt.Errorf("gstreamTranscode initialize: %w", err)
+			}
+
+			handler.AddStream(sc.TranscodeMountPath, gstreamTranscode, sc.StreamUID)
+			logging.Infof("RTSP: added transcode stream for mount: /%s (uid: %s)", sc.TranscodeMountPath, sc.StreamUID)
+
+			if err := streamio.BindRTPEncoders(streams, gstreamTranscode, ifc, sc, true); err != nil {
+				handler.RemoveStream(sc.TranscodeMountPath)
+				gstreamTranscode.Close()
+				if gstreamOriginal != nil {
+					handler.RemoveStream(sc.MountPath)
+					gstreamOriginal.Close()
+				}
+				for _, s := range streams {
+					if s.BSFCtx != nil {
+						s.BSFCtx.Free()
+						s.BSFCtx = nil
+					}
+					if s.BSFPkt != nil {
+						s.BSFPkt.Unref()
+						s.BSFPkt.Free()
+						s.BSFPkt = nil
+					}
+				}
+				ifc.CloseInput()
+				ifc.Free()
+				return nil, nil, nil, nil, nil, "", fmt.Errorf("bind rtp encoders transcode: %w", err)
+			}
+		}
+	}
+
+	var segState *hlswriter.SegmentState
+	if sc.EnableHLS {
+		segState = &hlswriter.SegmentState{}
+	}
+	logging.Infof("starting stream: %s (hls: %t, rtsp: %t)", sc.InputURL, sc.EnableHLS, sc.EnableRTSP)
+	return ifc, streams, gstreamOriginal, gstreamTranscode, segState, activeRTSPTransport, nil
+}
+
+func primeTranscodeOverrides(sc *config.StreamConfig, streams map[int]*StreamState) {
+	if sc == nil || !sc.EnableHLS {
+		return
+	}
+	for _, ss := range streams {
+		if ss == nil {
+			continue
+		}
+		target := resolveTargetCodecIDForStream(sc, ss)
+		if target == 0 || target == ss.CachedCodecID {
+			continue
+		}
+		ss.TranscodeCodecID = target
+		if ss.CachedMediaType != astiav.MediaTypeAudio {
+			continue
+		}
+		cp := ss.InputStream.CodecParameters()
+		sr := 0
+		layout := astiav.ChannelLayout{}
+		if cp != nil {
+			sr = int(cp.SampleRate())
+			layout = cp.ChannelLayout()
+		}
+		if sr <= 0 {
+			sr = 8000
+		}
+		if layout.Channels() <= 0 {
+			layout = astiav.ChannelLayoutStereo
+		}
+		ss.TranscodeSampleRate = sr
+		ss.TranscodeChannelLayout = layout
+		if target == astiav.CodecIDAac {
+			ch := int(layout.Channels())
+			if ch <= 0 {
+				ch = 1
+			}
+			if asc := mediaaudio.BuildAACAudioSpecificConfig(sr, ch); len(asc) > 0 {
+				ss.TranscodeExtraData = make([]byte, len(asc))
+				copy(ss.TranscodeExtraData, asc)
+			}
+		}
+	}
+}
