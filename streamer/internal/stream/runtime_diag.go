@@ -13,9 +13,9 @@ import (
 const (
 	runtimeDiagInterval = 30 * time.Second
 	runtimeDiagWarmup   = 10 * time.Second
-	runtimeTrimInterval = 10 * time.Minute
+	runtimeTrimInterval = 3 * time.Minute
 	// Trigger process trim only when native anon memory is already significant.
-	runtimeTrimMinAnonKB = 1024 * 1024 // 1 GiB
+	runtimeTrimMinAnonKB = 256 * 1024 // 256 MiB
 	// Skip trim under notable write pressure.
 	runtimeTrimBusyQueuePct = 20
 )
