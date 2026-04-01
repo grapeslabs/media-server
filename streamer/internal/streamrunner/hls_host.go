@@ -157,7 +157,10 @@ func (r *StreamRunner) ReconnectRequested() bool {
 	if r == nil {
 		return false
 	}
-	return r.ReconnectReq.Load() == 1 || r.HardReconnectReq.Load() == 1
+	if r.ReconnectReq.Load() == 1 || r.HardReconnectReq.Load() == 1 {
+		return true
+	}
+	return atomic.LoadInt32(&r.State) == StateReconnecting
 }
 
 // HLSQueueStats returns the current HLS queue usage.

@@ -15,10 +15,6 @@ import (
 	"github.com/bluenviron/gortsplib/v5"
 )
 
-const (
-	forcedReconnectEscalationAfter = 3
-)
-
 func reinitBSFForStream(s *StreamState) error {
 	if s == nil {
 		return nil
@@ -50,6 +46,12 @@ func (r *StreamRunner) Run() error {
 			return true
 		}
 	}
+
+	inputURL := ""
+	if r.SC != nil {
+		inputURL = r.SC.InputURL
+	}
+	inputPacer := newInputPacer(inputURL)
 
 	reopenInput := func() error {
 		preferredTransport := r.PreferredRTSPTransport
@@ -121,10 +123,7 @@ func (r *StreamRunner) Run() error {
 						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen gstreamOriginal initialize: %w", err)
 					}
-					r.Handler.AddStream(r.SC.MountPath, gstreamOriginal, r.SC.StreamUID)
-					logging.Debugf("RTSP: re-added stream for mount: /%s (uid: %s)", r.SC.MountPath, r.SC.StreamUID)
 					if err := streamio.BindRTPEncoders(newStreams, gstreamOriginal, ifc, r.SC, false); err != nil {
-						r.Handler.RemoveStream(r.SC.MountPath)
 						gstreamOriginal.Close()
 						for _, s := range newStreams {
 							s.Close()
@@ -132,6 +131,8 @@ func (r *StreamRunner) Run() error {
 						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen bind rtp encoders original: %w", err)
 					}
+					r.Handler.AddStream(r.SC.MountPath, gstreamOriginal, r.SC.StreamUID)
+					logging.Debugf("RTSP: re-added stream for mount: /%s (uid: %s)", r.SC.MountPath, r.SC.StreamUID)
 				}
 				if r.SC.TranscodeMountPath != "" && (r.SC.TranscodeVideoCodec != "" || r.SC.TranscodeAudioCodec != "") {
 					desc := streamio.BuildDescription(ifc, r.SC, true)
@@ -141,7 +142,7 @@ func (r *StreamRunner) Run() error {
 					}
 					if err := gstreamTranscode.Initialize(); err != nil {
 						if gstreamOriginal != nil {
-							r.Handler.RemoveStream(r.SC.MountPath)
+							r.Handler.RemoveStreamIfMatch(r.SC.MountPath, gstreamOriginal)
 							gstreamOriginal.Close()
 						}
 						for _, s := range newStreams {
@@ -150,13 +151,10 @@ func (r *StreamRunner) Run() error {
 						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen gstreamTranscode initialize: %w", err)
 					}
-					r.Handler.AddStream(r.SC.TranscodeMountPath, gstreamTranscode, r.SC.StreamUID)
-					logging.Debugf("RTSP: re-added transcode stream for mount: /%s (uid: %s)", r.SC.TranscodeMountPath, r.SC.StreamUID)
 					if err := streamio.BindRTPEncoders(newStreams, gstreamTranscode, ifc, r.SC, true); err != nil {
-						r.Handler.RemoveStream(r.SC.TranscodeMountPath)
 						gstreamTranscode.Close()
 						if gstreamOriginal != nil {
-							r.Handler.RemoveStream(r.SC.MountPath)
+							r.Handler.RemoveStreamIfMatch(r.SC.MountPath, gstreamOriginal)
 							gstreamOriginal.Close()
 						}
 						for _, s := range newStreams {
@@ -165,6 +163,8 @@ func (r *StreamRunner) Run() error {
 						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen bind rtp encoders transcode: %w", err)
 					}
+					r.Handler.AddStream(r.SC.TranscodeMountPath, gstreamTranscode, r.SC.StreamUID)
+					logging.Debugf("RTSP: re-added transcode stream for mount: /%s (uid: %s)", r.SC.TranscodeMountPath, r.SC.StreamUID)
 				}
 			}
 		}
@@ -248,6 +248,7 @@ func (r *StreamRunner) Run() error {
 			hlswriter.ClearPacketFreshnessState(r.SegState)
 			r.HLSWriteMu.Unlock()
 		}
+		inputPacer.reset()
 		return nil
 	}
 
@@ -263,9 +264,8 @@ func (r *StreamRunner) Run() error {
 
 	atomic.StoreInt32(&r.State, StateRunning)
 
-	backoff := time.Second
-	lastConnectTime := time.Now()
-	consecutiveForcedReconnects := 0
+	reconnectCtl := newReconnectController()
+	recoveryAttempts := 0
 	trackRecoveryProgress := r.SC != nil && r.SC.EnableHLS
 	recoveryProgressTimeout := 25 * time.Second
 	awaitingRecoveryProgress := false
@@ -293,7 +293,6 @@ func (r *StreamRunner) Run() error {
 		r.SegState = &hlswriter.SegmentState{}
 		r.HLSWriteMu.Unlock()
 		r.LastReconnectReqNs.Store(0)
-		backoff = time.Second
 		if trackRecoveryProgress {
 			lastObservedCompletedSegments = 0
 			awaitingRecoveryProgress = false
@@ -305,9 +304,8 @@ func (r *StreamRunner) Run() error {
 		if trackRecoveryProgress {
 			awaitingRecoveryProgress = true
 			recoveryProgressDeadline = now.Add(recoveryProgressTimeout)
-		} else {
-			consecutiveForcedReconnects = 0
 		}
+		reconnectCtl.markReconnectSuccess(now)
 	}
 
 	observeRecoveryProgress := func(now time.Time) {
@@ -320,16 +318,17 @@ func (r *StreamRunner) Run() error {
 		}
 		if completed > lastObservedCompletedSegments {
 			lastObservedCompletedSegments = completed
-			if awaitingRecoveryProgress || consecutiveForcedReconnects > 0 {
+			if awaitingRecoveryProgress || recoveryAttempts > 0 {
 				awaitingRecoveryProgress = false
 				recoveryProgressDeadline = time.Time{}
-				consecutiveForcedReconnects = 0
+				recoveryAttempts = 0
+				reconnectCtl.markHealthy()
 				logging.Infof("recovery stabilized (uid:%s): completed segment observed", r.SC.StreamUID)
 			}
 		}
 		if awaitingRecoveryProgress && !recoveryProgressDeadline.IsZero() && now.After(recoveryProgressDeadline) {
-			reason := fmt.Sprintf("no completed segment for %.0fs after reconnect attempt=%d", recoveryProgressTimeout.Seconds(), consecutiveForcedReconnects)
-			if consecutiveForcedReconnects >= forcedReconnectEscalationAfter {
+			reason := fmt.Sprintf("no completed segment for %.0fs after reconnect attempt=%d", recoveryProgressTimeout.Seconds(), recoveryAttempts)
+			if reconnectCtl.shouldHardReconnect() {
 				r.RequestInputReconnectHard(reason)
 			} else {
 				r.RequestInputReconnect(reason)
@@ -339,11 +338,92 @@ func (r *StreamRunner) Run() error {
 		}
 	}
 
+	performReconnect := func(trigger string, reason string, successLog string, memtrimReason string, hardRequested bool, beforeCleanup func()) bool {
+		now := time.Now()
+		if reconnectCtl.maybeResetForStability(now) {
+			recoveryAttempts = 0
+		}
+		reconnectCtl.noteFailure(now)
+		recoveryAttempts++
+		hardReconnect := hardRequested || reconnectCtl.shouldHardReconnect()
+
+		if hardReconnect {
+			logging.Warnf(
+				"forcing HARD reconnect (uid:%s): trigger=%s attempt=%d rapid=%d reason=%s",
+				r.SC.StreamUID,
+				trigger,
+				reconnectCtl.attemptCount(),
+				reconnectCtl.rapidCount(),
+				reason,
+			)
+		} else {
+			logging.Warnf(
+				"forcing reconnect (uid:%s): trigger=%s attempt=%d rapid=%d reason=%s",
+				r.SC.StreamUID,
+				trigger,
+				reconnectCtl.attemptCount(),
+				reconnectCtl.rapidCount(),
+				reason,
+			)
+		}
+
+		atomic.StoreInt32(&r.State, StateReconnecting)
+
+		if beforeCleanup != nil {
+			beforeCleanup()
+		}
+
+		r.CleanupStreamRunnerResources()
+		maybeTrimAfterReconnect(r.SC.StreamUID, memtrimReason)
+		if hardReconnect {
+			applyHardReconnectReset()
+		}
+
+		for {
+			select {
+			case <-r.Done:
+				return false
+			default:
+			}
+
+			waitBase := reconnectCtl.currentDelay()
+			waitFor := reconnectDelayWithJitter(waitBase, time.Now())
+			if waitFor > 0 {
+				if !sleepOrDone(r.Done, waitFor) {
+					return false
+				}
+			}
+
+			if err := reopenInput(); err != nil {
+				reconnectCtl.noteOpenFailure(time.Now())
+				nextWait := reconnectDelayWithJitter(reconnectCtl.currentDelay(), time.Now())
+				logging.Warnf(
+					"reopenInput failed (uid:%s): %v - retrying in %s (attempt=%d rapid=%d)",
+					r.SC.StreamUID,
+					err,
+					nextWait,
+					reconnectCtl.attemptCount(),
+					reconnectCtl.rapidCount(),
+				)
+				continue
+			}
+
+			successAt := time.Now()
+			atomic.StoreInt32(&r.State, StateRunning)
+			markReconnectSuccess(successAt)
+			logging.Infof("%s (uid:%s)", successLog, r.SC.StreamUID)
+			return true
+		}
+	}
+
 readLoop:
 	for {
 		now := time.Now()
 		if nextRecoveryCheck.IsZero() || !now.Before(nextRecoveryCheck) {
 			observeRecoveryProgress(now)
+			if reconnectCtl.maybeResetForStability(now) {
+				recoveryAttempts = 0
+			}
 			nextRecoveryCheck = now.Add(time.Second)
 		}
 
@@ -354,66 +434,30 @@ readLoop:
 		}
 
 		if reconnectReason, hardRequested, ok := r.popReconnectRequest(); ok {
-			consecutiveForcedReconnects++
-			hardReconnect := hardRequested || consecutiveForcedReconnects >= forcedReconnectEscalationAfter
-
-			if hardReconnect {
-				logging.Warnf("forcing HARD reconnect (uid:%s): failed recoveries=%d reason=%s", r.SC.StreamUID, consecutiveForcedReconnects, reconnectReason)
+			if !performReconnect(
+				"request",
+				reconnectReason,
+				"reconnected after forced reconnect",
+				reconnectReason,
+				hardRequested,
+				nil,
+			) {
+				goto flush
 			}
-			logging.Warnf("forcing reconnect by request (uid:%s): %s", r.SC.StreamUID, reconnectReason)
-			atomic.StoreInt32(&r.State, StateReconnecting)
-			r.CleanupStreamRunnerResources()
-			maybeTrimAfterReconnect(r.SC.StreamUID, reconnectReason)
-			if hardReconnect {
-				applyHardReconnectReset()
-			}
-			if time.Since(lastConnectTime) > 60*time.Second {
-				backoff = time.Second
-			}
-
-			for {
-				select {
-				case <-r.Done:
-					goto flush
-				default:
-				}
-				if err2 := reopenInput(); err2 != nil {
-					logging.Warnf("reopenInput failed (uid:%s): %v - retrying in %s", r.SC.StreamUID, err2, backoff)
-					if !sleepOrDone(r.Done, backoff) {
-						goto flush
-					}
-					if backoff < 3600*time.Second {
-						backoff *= 2
-						if backoff > 3600*time.Second {
-							backoff = 3600 * time.Second
-						}
-					}
-					continue
-				}
-				logging.Infof("reconnected after forced reconnect (uid:%s)", r.SC.StreamUID)
-				atomic.StoreInt32(&r.State, StateRunning)
-				lastConnectTime = time.Now()
-				markReconnectSuccess(lastConnectTime)
-				continue readLoop
-			}
+			continue readLoop
 		}
 
 		if r.IFC == nil {
-			if err := reopenInput(); err != nil {
-				logging.Warnf("reopenInput failed (uid:%s): %v - retrying in %s", r.SC.StreamUID, err, backoff)
-				if !sleepOrDone(r.Done, backoff) {
-					goto flush
-				}
-				if backoff < 3600*time.Second {
-					backoff *= 2
-					if backoff > 3600*time.Second {
-						backoff = 3600 * time.Second
-					}
-				}
-				continue
+			if !performReconnect(
+				"input-missing",
+				"input context is nil",
+				"reconnected after missing input",
+				"input context is nil",
+				false,
+				nil,
+			) {
+				goto flush
 			}
-			atomic.StoreInt32(&r.State, StateRunning)
-			lastConnectTime = time.Now()
 			continue
 		}
 
@@ -424,47 +468,17 @@ readLoop:
 				logging.Warnf("switching RTSP reconnect preference to UDP after TCP read timeout (uid:%s)", r.SC.StreamUID)
 			}
 			logging.Warnf("ReadFrame failed (uid:%s): %v - attempting reconnect", r.SC.StreamUID, err)
-			consecutiveForcedReconnects++
-			hardReconnect := consecutiveForcedReconnects >= forcedReconnectEscalationAfter
-			if hardReconnect {
-				logging.Warnf("forcing HARD reconnect after read failure (uid:%s): failed recoveries=%d", r.SC.StreamUID, consecutiveForcedReconnects)
+			if !performReconnect(
+				"read-frame-failure",
+				err.Error(),
+				"reconnected",
+				"read frame failure",
+				false,
+				nil,
+			) {
+				goto flush
 			}
-
-			atomic.StoreInt32(&r.State, StateReconnecting)
-			r.CleanupStreamRunnerResources()
-			maybeTrimAfterReconnect(r.SC.StreamUID, "read frame failure")
-			if hardReconnect {
-				applyHardReconnectReset()
-			}
-			if time.Since(lastConnectTime) > 60*time.Second {
-				backoff = time.Second
-			}
-
-			for {
-				select {
-				case <-r.Done:
-					goto flush
-				default:
-				}
-				if err2 := reopenInput(); err2 != nil {
-					logging.Warnf("reopenInput failed (uid:%s): %v - retrying in %s", r.SC.StreamUID, err2, backoff)
-					if !sleepOrDone(r.Done, backoff) {
-						goto flush
-					}
-					if backoff < 3600*time.Second {
-						backoff *= 2
-						if backoff > 3600*time.Second {
-							backoff = 3600 * time.Second
-						}
-					}
-					continue
-				}
-				logging.Infof("reconnected (uid:%s)", r.SC.StreamUID)
-				atomic.StoreInt32(&r.State, StateRunning)
-				lastConnectTime = time.Now()
-				markReconnectSuccess(lastConnectTime)
-				continue readLoop
-			}
+			continue
 		}
 
 		s, ok := r.Streams[pkt.StreamIndex()]
@@ -472,6 +486,12 @@ readLoop:
 			pkt.Unref()
 			r.RequestInputReconnect(fmt.Sprintf("unknown stream index: %d", pkt.StreamIndex()))
 			continue
+		}
+		if delay := inputPacer.delayForPacket(pkt, s, time.Now()); delay > 0 {
+			if !sleepOrDone(r.Done, delay) {
+				pkt.Unref()
+				goto flush
+			}
 		}
 
 		if changed, pending, oldMedia, oldCodec, newMedia, newCodec := streamhls.RefreshStreamStateFromInput(s); changed {
@@ -555,60 +575,26 @@ readLoop:
 		if err != nil {
 			pkt.Unref()
 			logging.Errorf("processing error (uid:%s): %v - attempting reconnect", r.SC.StreamUID, err)
-			consecutiveForcedReconnects++
-			hardReconnect := consecutiveForcedReconnects >= forcedReconnectEscalationAfter
-			if hardReconnect {
-				logging.Warnf("forcing HARD reconnect after processing error (uid:%s): failed recoveries=%d", r.SC.StreamUID, consecutiveForcedReconnects)
-			}
-
-			atomic.StoreInt32(&r.State, StateReconnecting)
-
-			if time.Since(lastConnectTime) > 60*time.Second {
-				backoff = time.Second
-			}
-
-			if r.SegState != nil {
-				r.HLSWriteMu.Lock()
-				closeOrAbortSegment(r.SegState, r.SC)
-				r.HLSWriteMu.Unlock()
-			}
-
-			for _, h := range r.Handlers {
-				h.Flush(r)
-			}
-
-			r.CleanupStreamRunnerResources()
-			maybeTrimAfterReconnect(r.SC.StreamUID, "packet processing failure")
-			if hardReconnect {
-				applyHardReconnectReset()
-			}
-
-			for {
-				select {
-				case <-r.Done:
-					goto flush
-				default:
-				}
-				if err2 := reopenInput(); err2 != nil {
-					logging.Warnf("reopenInput failed (uid:%s): %v - retrying in %s", r.SC.StreamUID, err2, backoff)
-					if !sleepOrDone(r.Done, backoff) {
-						goto flush
+			if !performReconnect(
+				"packet-processing-failure",
+				err.Error(),
+				"reconnected after processing error",
+				"packet processing failure",
+				false,
+				func() {
+					if r.SegState != nil {
+						r.HLSWriteMu.Lock()
+						closeOrAbortSegment(r.SegState, r.SC)
+						r.HLSWriteMu.Unlock()
 					}
-					if backoff < 3600*time.Second {
-						backoff *= 2
-						if backoff > 3600*time.Second {
-							backoff = 3600 * time.Second
-						}
+					for _, h := range r.Handlers {
+						h.Flush(r)
 					}
-					continue
-				}
-				logging.Infof("reconnected after processing error (uid:%s)", r.SC.StreamUID)
-				atomic.StoreInt32(&r.State, StateRunning)
-				lastConnectTime = time.Now()
-				markReconnectSuccess(lastConnectTime)
-
-				continue readLoop
+				},
+			) {
+				goto flush
 			}
+			continue readLoop
 		}
 
 		pkt.Unref()

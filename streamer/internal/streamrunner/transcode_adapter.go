@@ -150,3 +150,10 @@ func (h *TranscodeHandler) workerStats() (workers int, queueUsed int, queueCap i
 	}
 	return h.inner.WorkerStats()
 }
+
+func (h *TranscodeHandler) stopTimeouts() int64 {
+	if h == nil || h.inner == nil {
+		return 0
+	}
+	return h.inner.StopTimeouts()
+}

@@ -23,13 +23,13 @@ func main() {
 		logging.Fatalf("invalid log level %q: %v", cfg.LogLevel, err)
 	}
 	if err := logging.InitSentry(logging.SentryOptions{
-		DSN:         cfg.SentryDSN,
-		Environment: cfg.SentryEnv,
-		Release:     cfg.SentryRelease,
-		ServerName:  cfg.SentryServerName,
-		MinLevel:    cfg.SentryMinLevel,
-		EnableTracing: cfg.SentryEnableTracing,
-		TracesSampleRate: cfg.SentryTracesSampleRate,
+		DSN:                cfg.SentryDSN,
+		Environment:        cfg.SentryEnv,
+		Release:            cfg.SentryRelease,
+		ServerName:         cfg.SentryServerName,
+		MinLevel:           cfg.SentryMinLevel,
+		EnableTracing:      cfg.SentryEnableTracing,
+		TracesSampleRate:   cfg.SentryTracesSampleRate,
 		ProfilesSampleRate: cfg.SentryProfilesSampleRate,
 	}); err != nil {
 		logging.Errorf("sentry disabled: %v", err)
@@ -38,6 +38,10 @@ func main() {
 	if err := apihelper.InitConfigManager("config.toml", cfg); err != nil {
 		logging.Fatalf("failed to init config manager: %v", err)
 	}
+	if err := stream.Run(cfg); err != nil {
+		logging.Fatalf("run failed: %v", err)
+	}
+
 	api.InitArchiveManager()
 	api.InitCameraScanManager()
 	apiType := strings.ToLower(cfg.APIType)
@@ -57,10 +61,6 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	logging.RegisterReloadSignal(sig)
-
-	if err := stream.Run(cfg); err != nil {
-		logging.Fatalf("run failed: %v", err)
-	}
 
 	for {
 		s := <-sig

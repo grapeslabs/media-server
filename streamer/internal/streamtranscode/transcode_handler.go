@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"videostream/internal/logging"
 
@@ -23,6 +24,8 @@ type TranscodeHandler struct {
 	deps    Deps
 	mu      sync.Mutex
 	workers map[string]*streamWorker
+	// stopTimeouts counts worker stop operations that exceeded timeout.
+	stopTimeouts int64
 }
 
 type streamWorker struct {
@@ -350,11 +353,37 @@ func (h *TranscodeHandler) Flush(r Runtime) {
 		return
 	}
 	prefix := r.StreamUID() + ":"
+
+	type workerEntry struct {
+		key string
+		w   *streamWorker
+	}
+	toStop := make([]workerEntry, 0)
+
 	h.mu.Lock()
 	for k, w := range h.workers {
 		if strings.HasPrefix(k, prefix) {
-			h.stopWorker(k, w)
-			delete(h.workers, k)
+			toStop = append(toStop, workerEntry{key: k, w: w})
+		}
+	}
+	h.mu.Unlock()
+
+	stopped := make(map[string]bool, len(toStop))
+	for _, e := range toStop {
+		stopped[e.key] = h.stopWorker(e.key, e.w)
+	}
+
+	h.mu.Lock()
+	for _, e := range toStop {
+		if !stopped[e.key] {
+			logging.Errorf("transcode: worker still alive after stop timeout key=%s uid=%s", e.key, streamUID(h.sc, r))
+			if !r.ReconnectRequested() {
+				r.RequestInputReconnectHard(fmt.Sprintf("transcode worker stop timeout key=%s", e.key))
+			}
+			continue
+		}
+		if cur, ok := h.workers[e.key]; ok && cur == e.w {
+			delete(h.workers, e.key)
 		}
 	}
 	h.mu.Unlock()
@@ -377,6 +406,13 @@ func (h *TranscodeHandler) WorkerStats() (workers int, queueUsed int, queueCap i
 	return workers, queueUsed, queueCap
 }
 
+func (h *TranscodeHandler) StopTimeouts() int64 {
+	if h == nil {
+		return 0
+	}
+	return atomic.LoadInt64(&h.stopTimeouts)
+}
+
 func (h *TranscodeHandler) getOrCreateWorker(key string, r Runtime, s *StreamState, targetCodecID astiav.CodecID) *streamWorker {
 	h.mu.Lock()
 	w, ok := h.workers[key]
@@ -384,9 +420,16 @@ func (h *TranscodeHandler) getOrCreateWorker(key string, r Runtime, s *StreamSta
 		if w.s != s || w.targetCodecID != targetCodecID {
 			logging.Warnf("transcode: detected stale worker for %s (stream/codec changed) - restarting", key)
 			h.mu.Unlock()
-			h.stopWorker(key, w)
+			if !h.stopWorker(key, w) {
+				if r != nil && !r.ReconnectRequested() {
+					r.RequestInputReconnectHard(fmt.Sprintf("transcode worker stop timeout key=%s", key))
+				}
+				return nil
+			}
 			h.mu.Lock()
-			delete(h.workers, key)
+			if cur, exists := h.workers[key]; exists && cur == w {
+				delete(h.workers, key)
+			}
 		} else {
 			h.mu.Unlock()
 			return w
@@ -430,9 +473,9 @@ func (h *TranscodeHandler) getOrCreateWorker(key string, r Runtime, s *StreamSta
 	return w
 }
 
-func (h *TranscodeHandler) stopWorker(key string, w *streamWorker) {
+func (h *TranscodeHandler) stopWorker(key string, w *streamWorker) bool {
 	if w == nil {
-		return
+		return true
 	}
 	select {
 	case <-w.stop:
@@ -448,8 +491,11 @@ func (h *TranscodeHandler) stopWorker(key string, w *streamWorker) {
 
 	select {
 	case <-done:
+		return true
 	case <-time.After(transcodeWorkerStopTimeout):
+		atomic.AddInt64(&h.stopTimeouts, 1)
 		logging.Errorf("transcode: worker stop timeout key=%s uid=%s", key, streamUID(h.sc, w.r))
+		return false
 	}
 }
 

@@ -210,11 +210,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("gstreamOriginal initialize: %w", err)
 			}
 
-			handler.AddStream(sc.MountPath, gstreamOriginal, sc.StreamUID)
-			logging.Infof("RTSP: added stream for mount: /%s (uid: %s)", sc.MountPath, sc.StreamUID)
-
 			if err := streamio.BindRTPEncoders(streams, gstreamOriginal, ifc, sc, false); err != nil {
-				handler.RemoveStream(sc.MountPath)
 				gstreamOriginal.Close()
 				for _, s := range streams {
 					if s.BSFCtx != nil {
@@ -230,6 +226,9 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 				closeFFmpegInput(ifc)
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("bind rtp encoders original: %w", err)
 			}
+
+			handler.AddStream(sc.MountPath, gstreamOriginal, sc.StreamUID)
+			logging.Infof("RTSP: added stream for mount: /%s (uid: %s)", sc.MountPath, sc.StreamUID)
 		}
 
 		if sc.TranscodeMountPath != "" && (sc.TranscodeVideoCodec != "" || sc.TranscodeAudioCodec != "") {
@@ -241,7 +240,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 			}
 			if err := gstreamTranscode.Initialize(); err != nil {
 				if gstreamOriginal != nil {
-					handler.RemoveStream(sc.MountPath)
+					handler.RemoveStreamIfMatch(sc.MountPath, gstreamOriginal)
 					gstreamOriginal.Close()
 				}
 				for _, s := range streams {
@@ -259,14 +258,10 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("gstreamTranscode initialize: %w", err)
 			}
 
-			handler.AddStream(sc.TranscodeMountPath, gstreamTranscode, sc.StreamUID)
-			logging.Infof("RTSP: added transcode stream for mount: /%s (uid: %s)", sc.TranscodeMountPath, sc.StreamUID)
-
 			if err := streamio.BindRTPEncoders(streams, gstreamTranscode, ifc, sc, true); err != nil {
-				handler.RemoveStream(sc.TranscodeMountPath)
 				gstreamTranscode.Close()
 				if gstreamOriginal != nil {
-					handler.RemoveStream(sc.MountPath)
+					handler.RemoveStreamIfMatch(sc.MountPath, gstreamOriginal)
 					gstreamOriginal.Close()
 				}
 				for _, s := range streams {
@@ -283,6 +278,9 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 				closeFFmpegInput(ifc)
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("bind rtp encoders transcode: %w", err)
 			}
+
+			handler.AddStream(sc.TranscodeMountPath, gstreamTranscode, sc.StreamUID)
+			logging.Infof("RTSP: added transcode stream for mount: /%s (uid: %s)", sc.TranscodeMountPath, sc.StreamUID)
 		}
 	}
 

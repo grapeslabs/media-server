@@ -30,6 +30,12 @@ type StreamFactory struct {
 	mu         sync.Mutex
 	runners    map[string]*StreamRunner
 	allRunners map[string]map[*StreamRunner]struct{}
+	uidLocks   map[string]*streamUIDLock
+}
+
+type streamUIDLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // initializes and starts the global stream factory.
@@ -52,33 +58,51 @@ func NewStreamFactory(cfg *config.Config, done chan struct{}, handlers []StreamH
 		handlers:   handlers,
 		runners:    make(map[string]*StreamRunner),
 		allRunners: make(map[string]map[*StreamRunner]struct{}),
+		uidLocks:   make(map[string]*streamUIDLock),
 	}
 
 	GlobalFactory = f
 	return f, nil
 }
 
+func (f *StreamFactory) acquireUIDLock(uid string) func() {
+	f.mu.Lock()
+	l := f.uidLocks[uid]
+	if l == nil {
+		l = &streamUIDLock{}
+		f.uidLocks[uid] = l
+	}
+	l.refs++
+	f.mu.Unlock()
+
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		f.mu.Lock()
+		l.refs--
+		if l.refs <= 0 {
+			delete(f.uidLocks, uid)
+		}
+		f.mu.Unlock()
+	}
+}
+
 // starts a new stream or replaces an existing one by its UID.
 func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
-	if sc != nil && sc.StreamUID != "" {
+	if f == nil || sc == nil {
+		return nil
+	}
+
+	releaseUID := f.acquireUIDLock(sc.StreamUID)
+	defer releaseUID()
+
+	if sc.StreamUID != "" {
 		hlsbitrate.ResetBitrate(sc.StreamUID)
 	}
 
 	if !sc.EnableHLS && !sc.EnableRTSP {
 		logging.Debugf("stream uid:%s disabled - skipped", sc.StreamUID)
 		return nil
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if old, exists := f.runners[sc.StreamUID]; exists {
-		logging.Infof("replacing stream uid:%s", sc.StreamUID)
-		select {
-		case <-old.Done:
-		default:
-			close(old.Done)
-		}
 	}
 
 	doneChan := make(chan struct{})
@@ -140,11 +164,15 @@ func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
 	}
 
 	runner.Handlers = runnerHandlers
+
+	f.mu.Lock()
+	old := f.runners[sc.StreamUID]
 	f.runners[sc.StreamUID] = runner
 	if f.allRunners[sc.StreamUID] == nil {
 		f.allRunners[sc.StreamUID] = make(map[*StreamRunner]struct{})
 	}
 	f.allRunners[sc.StreamUID][runner] = struct{}{}
+	f.mu.Unlock()
 
 	f.wg.Add(1)
 	go func(uid string, r *StreamRunner) {
@@ -171,6 +199,15 @@ func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
 		}
 	}(sc.StreamUID, runner)
 
+	if old != nil && old != runner {
+		logging.Infof("replacing stream uid:%s", sc.StreamUID)
+		select {
+		case <-old.Done:
+		default:
+			close(old.Done)
+		}
+	}
+
 	if sc.EnableRTSP && sc.MountPath != "" {
 		logging.Infof("stream uid:%s started at mount: /%s transcode_mount: /%s", sc.StreamUID, sc.MountPath, sc.TranscodeMountPath)
 	} else {
@@ -196,6 +233,8 @@ func (f *StreamFactory) RemoveCompletely(uid string) bool {
 	if f == nil {
 		return true
 	}
+	releaseUID := f.acquireUIDLock(uid)
+	defer releaseUID()
 
 	f.mu.Lock()
 	set, exists := f.allRunners[uid]
@@ -238,12 +277,35 @@ func (f *StreamFactory) RemoveCompletely(uid string) bool {
 
 // starts all streams defined in the provided configuration.
 func (f *StreamFactory) StartAll(cfg *config.Config) {
-	for i := range cfg.Streams {
-		if err := f.StartOrReplace(&cfg.Streams[i]); err != nil {
-			uid := cfg.Streams[i].StreamUID
-			logging.Errorf("failed to start configured stream %s: %v", uid, err)
-		}
+	if f == nil || cfg == nil || len(cfg.Streams) == 0 {
+		return
 	}
+
+	const maxStartWorkers = 4
+	workers := maxStartWorkers
+	if len(cfg.Streams) < workers {
+		workers = len(cfg.Streams)
+	}
+
+	jobs := make(chan config.StreamConfig)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for sc := range jobs {
+				if err := f.StartOrReplace(&sc); err != nil {
+					logging.Errorf("failed to start configured stream %s: %v", sc.StreamUID, err)
+				}
+			}
+		}()
+	}
+
+	for i := range cfg.Streams {
+		jobs <- cfg.Streams[i]
+	}
+	close(jobs)
+	wg.Wait()
 }
 
 // gracefully stops all runners and the RTSP server.

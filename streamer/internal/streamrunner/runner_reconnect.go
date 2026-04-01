@@ -6,6 +6,8 @@ import (
 	"videostream/internal/logging"
 )
 
+const reconnectRequestThrottle = 5 * time.Second
+
 func (r *StreamRunner) RequestInputReconnect(reason string) {
 	r.requestInputReconnect(reason, false)
 }
@@ -23,24 +25,29 @@ func (r *StreamRunner) requestInputReconnect(reason string, hard bool) {
 		reason = "unspecified reason"
 	}
 
+	now := time.Now().UnixNano()
+	prev := r.LastReconnectReqNs.Load()
+	throttled := prev != 0 && now-prev < int64(reconnectRequestThrottle)
+
 	if hard {
 		r.ReconnectMu.Lock()
 		r.ReconnectReason = reason
 		r.ReconnectMu.Unlock()
 		r.HardReconnectReq.Store(1)
 		r.ReconnectReq.Store(1)
-		r.LastReconnectReqNs.Store(time.Now().UnixNano())
-		uid := ""
-		if r.SC != nil {
-			uid = r.SC.StreamUID
+
+		if !throttled {
+			r.LastReconnectReqNs.Store(now)
+			uid := ""
+			if r.SC != nil {
+				uid = r.SC.StreamUID
+			}
+			logging.Errorf("input HARD reconnect requested (uid:%s): %s", uid, reason)
 		}
-		logging.Errorf("input HARD reconnect requested (uid:%s): %s", uid, reason)
 		return
 	}
 
-	now := time.Now().UnixNano()
-	prev := r.LastReconnectReqNs.Load()
-	if prev != 0 && now-prev < int64(5*time.Second) {
+	if throttled {
 		return
 	}
 	r.LastReconnectReqNs.Store(now)
