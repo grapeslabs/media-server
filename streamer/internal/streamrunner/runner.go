@@ -47,6 +47,12 @@ func (r *StreamRunner) Run() error {
 		}
 	}
 
+	inputURL := ""
+	if r.SC != nil {
+		inputURL = r.SC.InputURL
+	}
+	inputPacer := newInputPacer(inputURL)
+
 	reopenInput := func() error {
 		preferredTransport := r.PreferredRTSPTransport
 		if preferredTransport == "" {
@@ -242,6 +248,7 @@ func (r *StreamRunner) Run() error {
 			hlswriter.ClearPacketFreshnessState(r.SegState)
 			r.HLSWriteMu.Unlock()
 		}
+		inputPacer.reset()
 		return nil
 	}
 
@@ -479,6 +486,12 @@ readLoop:
 			pkt.Unref()
 			r.RequestInputReconnect(fmt.Sprintf("unknown stream index: %d", pkt.StreamIndex()))
 			continue
+		}
+		if delay := inputPacer.delayForPacket(pkt, s, time.Now()); delay > 0 {
+			if !sleepOrDone(r.Done, delay) {
+				pkt.Unref()
+				goto flush
+			}
 		}
 
 		if changed, pending, oldMedia, oldCodec, newMedia, newCodec := streamhls.RefreshStreamStateFromInput(s); changed {
