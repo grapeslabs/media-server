@@ -1,0 +1,100 @@
+package streamrunner
+
+import (
+	"testing"
+	"time"
+)
+
+func TestReconnectControllerDelayCurve(t *testing.T) {
+	now := time.Unix(1000, 0)
+	c := newReconnectController()
+
+	c.noteFailure(now)
+
+	want := []time.Duration{
+		0,
+		500 * time.Millisecond,
+		1 * time.Second,
+		2 * time.Second,
+		4 * time.Second,
+		8 * time.Second,
+		16 * time.Second,
+		32 * time.Second,
+		64 * time.Second,
+		128 * time.Second,
+		256 * time.Second,
+		512 * time.Second,
+		1024 * time.Second,
+		2048 * time.Second,
+		3600 * time.Second,
+		3600 * time.Second,
+	}
+
+	for i, w := range want {
+		if got := c.currentDelay(); got != w {
+			t.Fatalf("step %d: delay=%s, want %s", i+1, got, w)
+		}
+		c.noteOpenFailure(now)
+	}
+}
+
+func TestReconnectControllerRapidStreakTriggersHard(t *testing.T) {
+	t0 := time.Unix(2000, 0)
+	c := newReconnectController()
+
+	c.noteFailure(t0)
+	c.markReconnectSuccess(t0.Add(100 * time.Millisecond))
+
+	c.noteFailure(t0.Add(1 * time.Second))
+	if c.rapidCount() != 1 {
+		t.Fatalf("rapid streak must be 1, got %d", c.rapidCount())
+	}
+	c.markReconnectSuccess(t0.Add(1100 * time.Millisecond))
+
+	c.noteFailure(t0.Add(2 * time.Second))
+	if c.rapidCount() != 2 {
+		t.Fatalf("rapid streak must be 2, got %d", c.rapidCount())
+	}
+	c.markReconnectSuccess(t0.Add(2100 * time.Millisecond))
+
+	c.noteFailure(t0.Add(3 * time.Second))
+	if c.rapidCount() != 3 {
+		t.Fatalf("rapid streak must be 3, got %d", c.rapidCount())
+	}
+	if !c.shouldHardReconnect() {
+		t.Fatalf("expected hard reconnect on rapid streak 3")
+	}
+}
+
+func TestReconnectControllerResetsAfterStabilityWindow(t *testing.T) {
+	t0 := time.Unix(3000, 0)
+	c := newReconnectController()
+	c.noteFailure(t0)
+	c.noteOpenFailure(t0.Add(1 * time.Second))
+
+	if c.attemptCount() < 2 {
+		t.Fatalf("attempt counter must grow before reset")
+	}
+
+	resetAt := t0.Add(reconnectStableResetWindow + time.Second)
+	if !c.maybeResetForStability(resetAt) {
+		t.Fatalf("expected stability reset")
+	}
+	if c.attemptCount() != 0 {
+		t.Fatalf("attempt counter must be reset, got %d", c.attemptCount())
+	}
+	if c.rapidCount() != 0 {
+		t.Fatalf("rapid streak must be reset, got %d", c.rapidCount())
+	}
+}
+
+func TestReconnectDelayWithJitterBounds(t *testing.T) {
+	base := 10 * time.Second
+	now := time.Unix(4000, 123)
+	got := reconnectDelayWithJitter(base, now)
+	min := base - base/5
+	max := base + base/5
+	if got < min || got > max {
+		t.Fatalf("jittered delay out of bounds: got=%s range=[%s,%s]", got, min, max)
+	}
+}
