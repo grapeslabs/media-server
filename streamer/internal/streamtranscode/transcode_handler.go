@@ -59,6 +59,8 @@ const (
 	transcodeRecoveryHighWatermarkPct = 75
 	// Avoid FFmpeg auto thread explosion across many streams (high native RSS + context switches).
 	transcodeCodecThreadCount = 2
+	// Prevent reconnect flow from hanging forever on stuck transcoder shutdown.
+	transcodeWorkerStopTimeout = 15 * time.Second
 )
 
 type transcodeCodec struct {
@@ -428,10 +430,27 @@ func (h *TranscodeHandler) getOrCreateWorker(key string, r Runtime, s *StreamSta
 	return w
 }
 
-func (h *TranscodeHandler) stopWorker(_ string, w *streamWorker) {
-	close(w.stop)
-	w.wg.Wait()
-	w.freeCodec()
+func (h *TranscodeHandler) stopWorker(key string, w *streamWorker) {
+	if w == nil {
+		return
+	}
+	select {
+	case <-w.stop:
+	default:
+		close(w.stop)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		w.wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(transcodeWorkerStopTimeout):
+		logging.Errorf("transcode: worker stop timeout key=%s uid=%s", key, streamUID(h.sc, w.r))
+	}
 }
 
 func (w *streamWorker) initCodec() error {

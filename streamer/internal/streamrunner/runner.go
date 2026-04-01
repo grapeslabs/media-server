@@ -363,6 +363,7 @@ readLoop:
 			logging.Warnf("forcing reconnect by request (uid:%s): %s", r.SC.StreamUID, reconnectReason)
 			atomic.StoreInt32(&r.State, StateReconnecting)
 			r.CleanupStreamRunnerResources()
+			maybeTrimAfterReconnect(r.SC.StreamUID, reconnectReason)
 			if hardReconnect {
 				applyHardReconnectReset()
 			}
@@ -431,6 +432,7 @@ readLoop:
 
 			atomic.StoreInt32(&r.State, StateReconnecting)
 			r.CleanupStreamRunnerResources()
+			maybeTrimAfterReconnect(r.SC.StreamUID, "read frame failure")
 			if hardReconnect {
 				applyHardReconnectReset()
 			}
@@ -576,6 +578,7 @@ readLoop:
 			}
 
 			r.CleanupStreamRunnerResources()
+			maybeTrimAfterReconnect(r.SC.StreamUID, "packet processing failure")
 			if hardReconnect {
 				applyHardReconnectReset()
 			}
