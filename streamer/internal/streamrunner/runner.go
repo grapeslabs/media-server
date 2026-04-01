@@ -121,10 +121,7 @@ func (r *StreamRunner) Run() error {
 						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen gstreamOriginal initialize: %w", err)
 					}
-					r.Handler.AddStream(r.SC.MountPath, gstreamOriginal, r.SC.StreamUID)
-					logging.Debugf("RTSP: re-added stream for mount: /%s (uid: %s)", r.SC.MountPath, r.SC.StreamUID)
 					if err := streamio.BindRTPEncoders(newStreams, gstreamOriginal, ifc, r.SC, false); err != nil {
-						r.Handler.RemoveStream(r.SC.MountPath)
 						gstreamOriginal.Close()
 						for _, s := range newStreams {
 							s.Close()
@@ -132,6 +129,8 @@ func (r *StreamRunner) Run() error {
 						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen bind rtp encoders original: %w", err)
 					}
+					r.Handler.AddStream(r.SC.MountPath, gstreamOriginal, r.SC.StreamUID)
+					logging.Debugf("RTSP: re-added stream for mount: /%s (uid: %s)", r.SC.MountPath, r.SC.StreamUID)
 				}
 				if r.SC.TranscodeMountPath != "" && (r.SC.TranscodeVideoCodec != "" || r.SC.TranscodeAudioCodec != "") {
 					desc := streamio.BuildDescription(ifc, r.SC, true)
@@ -141,7 +140,7 @@ func (r *StreamRunner) Run() error {
 					}
 					if err := gstreamTranscode.Initialize(); err != nil {
 						if gstreamOriginal != nil {
-							r.Handler.RemoveStream(r.SC.MountPath)
+							r.Handler.RemoveStreamIfMatch(r.SC.MountPath, gstreamOriginal)
 							gstreamOriginal.Close()
 						}
 						for _, s := range newStreams {
@@ -150,13 +149,10 @@ func (r *StreamRunner) Run() error {
 						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen gstreamTranscode initialize: %w", err)
 					}
-					r.Handler.AddStream(r.SC.TranscodeMountPath, gstreamTranscode, r.SC.StreamUID)
-					logging.Debugf("RTSP: re-added transcode stream for mount: /%s (uid: %s)", r.SC.TranscodeMountPath, r.SC.StreamUID)
 					if err := streamio.BindRTPEncoders(newStreams, gstreamTranscode, ifc, r.SC, true); err != nil {
-						r.Handler.RemoveStream(r.SC.TranscodeMountPath)
 						gstreamTranscode.Close()
 						if gstreamOriginal != nil {
-							r.Handler.RemoveStream(r.SC.MountPath)
+							r.Handler.RemoveStreamIfMatch(r.SC.MountPath, gstreamOriginal)
 							gstreamOriginal.Close()
 						}
 						for _, s := range newStreams {
@@ -165,6 +161,8 @@ func (r *StreamRunner) Run() error {
 						closeFFmpegInput(ifc)
 						return fmt.Errorf("reopen bind rtp encoders transcode: %w", err)
 					}
+					r.Handler.AddStream(r.SC.TranscodeMountPath, gstreamTranscode, r.SC.StreamUID)
+					logging.Debugf("RTSP: re-added transcode stream for mount: /%s (uid: %s)", r.SC.TranscodeMountPath, r.SC.StreamUID)
 				}
 			}
 		}

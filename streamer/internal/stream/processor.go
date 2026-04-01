@@ -19,6 +19,6 @@ func Run(cfg *config.Config) error {
 	}
 
 	startRuntimeDiagnostics(done, factory)
-	factory.StartAll(cfg)
+	go factory.StartAll(cfg)
 	return nil
 }

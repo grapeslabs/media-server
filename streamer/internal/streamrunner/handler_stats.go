@@ -18,3 +18,17 @@ func CountTranscodeWorkers(handlers []StreamHandler) (workers int, queueUsed int
 	}
 	return workers, queueUsed, queueCap
 }
+
+// CountTranscodeStopTimeouts aggregates transcode worker stop timeouts across handlers.
+func CountTranscodeStopTimeouts(handlers []StreamHandler) int64 {
+	var total int64
+	for _, h := range handlers {
+		switch hh := h.(type) {
+		case *TranscodeHandler:
+			total += hh.stopTimeouts()
+		case *CompositeHandler:
+			total += CountTranscodeStopTimeouts(hh.handlers)
+		}
+	}
+	return total
+}

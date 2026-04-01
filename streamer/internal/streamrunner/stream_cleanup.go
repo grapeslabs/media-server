@@ -108,12 +108,12 @@ afterDrain:
 	}
 
 	if r.GStream != nil && r.Handler != nil && r.SC.MountPath != "" {
-		r.Handler.RemoveStream(r.SC.MountPath)
+		r.Handler.RemoveStreamIfMatch(r.SC.MountPath, r.GStream)
 		r.GStream.Close()
 		r.GStream = nil
 	}
 	if r.GStreamTranscode != nil && r.Handler != nil && r.SC.TranscodeMountPath != "" {
-		r.Handler.RemoveStream(r.SC.TranscodeMountPath)
+		r.Handler.RemoveStreamIfMatch(r.SC.TranscodeMountPath, r.GStreamTranscode)
 		r.GStreamTranscode.Close()
 		r.GStreamTranscode = nil
 	}

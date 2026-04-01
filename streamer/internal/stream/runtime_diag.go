@@ -53,11 +53,15 @@ type runtimeDiagSnapshot struct {
 
 	runnerCount      int
 	streamStateCount int
+	rtspMounts       int
+	parallelUIDs     int
+	maxRunnersPerUID int
 	hlsQueueUsed     int
 	hlsQueueCap      int
 	transWorkers     int
 	transQueueUsed   int
 	transQueueCap    int
+	transStopTimeout int64
 
 	stateRunning      int
 	stateReconnecting int
@@ -102,7 +106,7 @@ func startRuntimeDiagnostics(done <-chan struct{}, factory *StreamFactory) {
 					"cgroup_current_mb=%.1f cgroup_anon_mb=%.1f cgroup_file_mb=%.1f cgroup_shmem_mb=%.1f cgroup_slab_mb=%.1f "+
 					"go_heap_alloc_mb=%.1f go_heap_inuse_mb=%.1f go_heap_idle_mb=%.1f go_heap_released_mb=%.1f go_stack_inuse_mb=%.1f go_sys_mb=%.1f "+
 					"go_heap_alloc_delta_mb=%+.1f gc=%d goroutines=%d gor_delta=%+d cgo_calls=%d "+
-					"runners=%d stream_states=%d hls_q=%d/%d trans_workers=%d trans_q=%d/%d states={run:%d rec:%d stop:%d recv:%d other:%d}",
+					"runners=%d stream_states=%d rtsp_mounts=%d uid_parallel=%d max_runners_per_uid=%d hls_q=%d/%d trans_workers=%d trans_q=%d/%d trans_stop_timeouts=%d states={run:%d rec:%d stop:%d recv:%d other:%d}",
 				kbToMB(snap.rssKB),
 				rssDeltaMB,
 				kbToMB(snap.pssAnonKB),
@@ -129,11 +133,15 @@ func startRuntimeDiagnostics(done <-chan struct{}, factory *StreamFactory) {
 				snap.cgoCalls,
 				snap.runnerCount,
 				snap.streamStateCount,
+				snap.rtspMounts,
+				snap.parallelUIDs,
+				snap.maxRunnersPerUID,
 				snap.hlsQueueUsed,
 				snap.hlsQueueCap,
 				snap.transWorkers,
 				snap.transQueueUsed,
 				snap.transQueueCap,
+				snap.transStopTimeout,
 				snap.stateRunning,
 				snap.stateReconnecting,
 				snap.stateStopping,
@@ -211,6 +219,18 @@ func (f *StreamFactory) fillRuntimeDiagSnapshot(snap *runtimeDiagSnapshot) {
 	for _, r := range f.runners {
 		runners = append(runners, r)
 	}
+	if f.handler != nil {
+		snap.rtspMounts = f.handler.StreamCount()
+	}
+	for _, set := range f.allRunners {
+		n := len(set)
+		if n > 1 {
+			snap.parallelUIDs++
+		}
+		if n > snap.maxRunnersPerUID {
+			snap.maxRunnersPerUID = n
+		}
+	}
 	f.mu.Unlock()
 
 	snap.runnerCount = len(runners)
@@ -241,10 +261,15 @@ func (f *StreamFactory) fillRuntimeDiagSnapshot(snap *runtimeDiagSnapshot) {
 		snap.hlsQueueUsed += len(r.HLSChan)
 		snap.hlsQueueCap += cap(r.HLSChan)
 
-		tw, tu, tc := streamrunner.CountTranscodeWorkers(r.Handlers)
+		r.HandlerMu.Lock()
+		handlers := append([]StreamHandler(nil), r.Handlers...)
+		r.HandlerMu.Unlock()
+
+		tw, tu, tc := streamrunner.CountTranscodeWorkers(handlers)
 		snap.transWorkers += tw
 		snap.transQueueUsed += tu
 		snap.transQueueCap += tc
+		snap.transStopTimeout += streamrunner.CountTranscodeStopTimeouts(handlers)
 	}
 }
 
