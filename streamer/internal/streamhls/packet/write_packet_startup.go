@@ -279,6 +279,20 @@ func reportStartSegmentFailure(r Runtime, segState *hlswriter.SegmentState, sc *
 	}
 }
 
+func requestTransitionConsistencyReconnect(r Runtime, segState *hlswriter.SegmentState, waited time.Duration) {
+	if r == nil || segState == nil || r.ReconnectRequested() {
+		return
+	}
+	r.RequestInputReconnectHard(
+		fmt.Sprintf(
+			"audio transition candidate mismatch blocked segment start for %.1fs (pending_video=%d pending_audio=%d)",
+			waited.Seconds(),
+			pendingVideoCount(segState),
+			pendingAudioCount(segState),
+		),
+	)
+}
+
 func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig) bool {
 	if r == nil || segState == nil || segState.Ctx != nil || !segState.WaitingForAudioSync {
 		return false
@@ -333,7 +347,7 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 				return false
 			}
 			if !transitionStartCandidateConsistent(segState, streams, sc) {
-				segState.WaitingAudioSince = time.Now()
+				requestTransitionConsistencyReconnect(r, segState, waited)
 				return false
 			}
 			if err := hlswriter.StartNewSegment(startSec, inStreams, sc, segState); err != nil {
@@ -421,6 +435,9 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 		return false
 	}
 	if !transitionStartCandidateConsistent(segState, streams, sc) {
+		if waited >= waitTimeout || pendingVideoCount(segState) >= maxPendingVideoPackets {
+			requestTransitionConsistencyReconnect(r, segState, waited)
+		}
 		return false
 	}
 

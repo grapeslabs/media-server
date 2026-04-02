@@ -1,6 +1,8 @@
 package packet
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 	"videostream/internal/config"
@@ -500,6 +502,111 @@ func TestTransitionStartCandidateConsistentUsesPendingVideoSignature(t *testing.
 
 	if transitionStartCandidateConsistent(segState, streams, &config.StreamConfig{SegmentDuration: 10}) {
 		t.Fatalf("pending video signature must be used to reject mixed rollback candidate")
+	}
+}
+
+func TestTryStartSegmentWithAudioSyncRequestsReconnectWhenTransitionCandidateInconsistent(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDMp2, timeBase: astiav.NewRational(1, 90000), sampleRate: 44100, channels: 2},
+	})
+	defer fc.Free()
+
+	videoIdx := -1
+	audioIdx := -1
+	for idx, ss := range streams {
+		if ss == nil {
+			continue
+		}
+		switch ss.CachedMediaType {
+		case astiav.MediaTypeVideo:
+			videoIdx = idx
+		case astiav.MediaTypeAudio:
+			audioIdx = idx
+		}
+	}
+	if videoIdx < 0 || audioIdx < 0 {
+		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
+	}
+
+	videoCP := streams[videoIdx].InputStream.CodecParameters()
+	videoCP.SetWidth(1920)
+	videoCP.SetHeight(1080)
+	videoCP.SetProfile(astiav.ProfileH264Main)
+
+	cleanKey := newPacketWithPayload(t, []byte{
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+	})
+	cleanKey.SetPts(900000)
+	cleanKey.SetDts(900000)
+	cleanKey.SetDuration(3600)
+
+	audioPkts := make([]*astiav.Packet, 0, 24)
+	for i := 0; i < 24; i++ {
+		pkt := newPacketWithPayload(t, newValidMP2FramePayload())
+		pts := int64(900000 + i*2160)
+		pkt.SetPts(pts)
+		pkt.SetDts(pts)
+		pkt.SetDuration(2160)
+		audioPkts = append(audioPkts, pkt)
+	}
+
+	segState := &hlswriter.SegmentState{
+		WaitingForAudioSync:          true,
+		PendingKeyPTS:                10.0,
+		WaitingAudioSince:            time.Now().Add(-12 * time.Second),
+		PendingAudioSwitchTransition: true,
+		AudioPacketSeenAt: map[int]time.Time{
+			audioIdx: time.Now(),
+		},
+		AudioTransitionBaseAudioSignature:   fmt.Sprintf("a:%d:%d:%d", astiav.CodecIDAac, 48000, 2),
+		AudioTransitionBaseVideoSignature:   fmt.Sprintf("v:%d:%d:%d:%d", astiav.CodecIDH264, 1920, 1080, astiav.ProfileH264Main),
+		AudioTransitionTargetAudioSignature: fmt.Sprintf("a:%d:%d:%d", astiav.CodecIDMp2, 44100, 2),
+		AudioTransitionTargetVideoSignature: fmt.Sprintf("v:%d:%d:%d:%d", astiav.CodecIDH264, 1280, 720, astiav.ProfileH264High),
+		PendingVideo: map[int][]*astiav.Packet{
+			videoIdx: {cleanKey},
+		},
+		PendingVideoTB: map[int]astiav.Rational{
+			videoIdx: streams[videoIdx].CachedTimeBase,
+		},
+		PendingVideoAt: map[int][]time.Time{
+			videoIdx: {time.Now()},
+		},
+		PendingAudio: map[int][]*astiav.Packet{
+			audioIdx: audioPkts,
+		},
+		PendingAudioTB: map[int]astiav.Rational{
+			audioIdx: streams[audioIdx].CachedTimeBase,
+		},
+	}
+	defer hlswriter.AbortCurrentSegment(segState)
+
+	sc := &config.StreamConfig{
+		StreamUID:       "uid_transition_candidate_inconsistent",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 10,
+	}
+	runner := &testRuntime{
+		running:  true,
+		sc:       sc,
+		segState: segState,
+		streams:  streams,
+	}
+
+	started := tryStartSegmentWithAudioSync(runner, segState, streams, sc)
+	if started {
+		t.Fatalf("segment must not start while transition candidate is inconsistent")
+	}
+	if segState.Ctx != nil {
+		t.Fatalf("segment context must remain closed when transition candidate is inconsistent")
+	}
+	if !runner.hardReconnectRequested {
+		t.Fatalf("expected hard reconnect request when transition candidate blocks startup")
+	}
+	if !strings.Contains(runner.lastReconnectReason, "audio transition candidate mismatch") {
+		t.Fatalf("unexpected reconnect reason: %q", runner.lastReconnectReason)
 	}
 }
 
