@@ -505,7 +505,41 @@ func TestTransitionStartCandidateConsistentUsesPendingVideoSignature(t *testing.
 	}
 }
 
-func TestTryStartSegmentWithAudioSyncRequestsReconnectWhenTransitionCandidateInconsistent(t *testing.T) {
+func TestShouldValidateTransitionAudioPacket(t *testing.T) {
+	if shouldValidateTransitionAudioPacket(nil) {
+		t.Fatalf("nil segment state must not require transition audio validation")
+	}
+
+	if shouldValidateTransitionAudioPacket(&hlswriter.SegmentState{}) {
+		t.Fatalf("plain segment state must not require transition audio validation")
+	}
+
+	if !shouldValidateTransitionAudioPacket(&hlswriter.SegmentState{
+		SegmentTransitionAudioSwitch: true,
+	}) {
+		t.Fatalf("transition-start segment must require transition audio validation")
+	}
+
+	if !shouldValidateTransitionAudioPacket(&hlswriter.SegmentState{
+		SegmentEndedByAudioSwitch: true,
+	}) {
+		t.Fatalf("audio-switch tail segment must require transition audio validation")
+	}
+
+	if !shouldValidateTransitionAudioPacket(&hlswriter.SegmentState{
+		SegmentStartSignatureChanged: true,
+	}) {
+		t.Fatalf("signature-changed segment must require transition audio validation")
+	}
+
+	if !shouldValidateTransitionAudioPacket(&hlswriter.SegmentState{
+		AudioTransitionTargetAudioSignature: "a:86016:44100:2",
+	}) {
+		t.Fatalf("active transition sequence must require transition audio validation")
+	}
+}
+
+func TestTryStartSegmentWithAudioSyncRecoversStaleTransitionCandidate(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
 		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDMp2, timeBase: astiav.NewRational(1, 90000), sampleRate: 44100, channels: 2},
@@ -556,7 +590,7 @@ func TestTryStartSegmentWithAudioSyncRequestsReconnectWhenTransitionCandidateInc
 	segState := &hlswriter.SegmentState{
 		WaitingForAudioSync:          true,
 		PendingKeyPTS:                10.0,
-		WaitingAudioSince:            time.Now().Add(-12 * time.Second),
+		WaitingAudioSince:            time.Now().Add(-2 * time.Second),
 		PendingAudioSwitchTransition: true,
 		AudioPacketSeenAt: map[int]time.Time{
 			audioIdx: time.Now(),
@@ -597,16 +631,162 @@ func TestTryStartSegmentWithAudioSyncRequestsReconnectWhenTransitionCandidateInc
 
 	started := tryStartSegmentWithAudioSync(runner, segState, streams, sc)
 	if started {
-		t.Fatalf("segment must not start while transition candidate is inconsistent")
+		t.Fatalf("segment must stay blocked until timeout/backlog threshold is reached")
 	}
 	if segState.Ctx != nil {
-		t.Fatalf("segment context must remain closed when transition candidate is inconsistent")
+		t.Fatalf("segment context must remain closed before mismatch timeout")
 	}
-	if !runner.hardReconnectRequested {
-		t.Fatalf("expected hard reconnect request when transition candidate blocks startup")
+	if runner.hardReconnectRequested || runner.reconnectRequested {
+		t.Fatalf("reconnect must not be requested while mismatch wait threshold is not reached")
 	}
-	if !strings.Contains(runner.lastReconnectReason, "audio transition candidate mismatch") {
+	if !segState.PendingAudioSwitchTransition {
+		t.Fatalf("pending transition must stay armed before mismatch timeout")
+	}
+
+	segState.WaitingAudioSince = time.Now().Add(-12 * time.Second)
+	started = tryStartSegmentWithAudioSync(runner, segState, streams, sc)
+	if !started {
+		t.Fatalf("segment must start after stale transition candidate recovery")
+	}
+	if segState.Ctx == nil {
+		t.Fatalf("segment context must be opened after stale transition candidate recovery")
+	}
+	if runner.hardReconnectRequested {
+		t.Fatalf("hard reconnect must not be requested during stale transition candidate recovery")
+	}
+	if runner.reconnectRequested {
+		t.Fatalf("soft reconnect must not be requested during stale transition candidate recovery")
+	}
+	if strings.Contains(runner.lastReconnectReason, "audio transition candidate mismatch") {
 		t.Fatalf("unexpected reconnect reason: %q", runner.lastReconnectReason)
+	}
+	if segState.PendingAudioSwitchTransition {
+		t.Fatalf("pending audio transition must be cleared by stale transition recovery")
+	}
+	if segState.AudioTransitionBaseAudioSignature != "" || segState.AudioTransitionBaseVideoSignature != "" {
+		t.Fatalf("base transition signatures must be cleared after stale transition recovery")
+	}
+	if segState.AudioTransitionTargetAudioSignature != "" || segState.AudioTransitionTargetVideoSignature != "" {
+		t.Fatalf("target transition signatures must be cleared after stale transition recovery")
+	}
+	if segState.AudioSyncSuppressedUntil.IsZero() || !segState.AudioSyncSuppressedUntil.After(time.Now()) {
+		t.Fatalf("audio sync suppression must be enabled after stale transition recovery")
+	}
+}
+
+func TestTryStartSegmentWithAudioSyncRecoversMismatchOnBacklogWithoutReconnect(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDMp2, timeBase: astiav.NewRational(1, 90000), sampleRate: 44100, channels: 2},
+	})
+	defer fc.Free()
+
+	videoIdx := -1
+	audioIdx := -1
+	for idx, ss := range streams {
+		if ss == nil {
+			continue
+		}
+		switch ss.CachedMediaType {
+		case astiav.MediaTypeVideo:
+			videoIdx = idx
+		case astiav.MediaTypeAudio:
+			audioIdx = idx
+		}
+	}
+	if videoIdx < 0 || audioIdx < 0 {
+		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
+	}
+
+	videoCP := streams[videoIdx].InputStream.CodecParameters()
+	videoCP.SetWidth(1920)
+	videoCP.SetHeight(1080)
+	videoCP.SetProfile(astiav.ProfileH264Main)
+
+	cleanKey := newPacketWithPayload(t, []byte{
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+	})
+	cleanKey.SetPts(900000)
+	cleanKey.SetDts(900000)
+	cleanKey.SetDuration(3600)
+
+	audioPkts := make([]*astiav.Packet, 0, 24)
+	for i := 0; i < 24; i++ {
+		pkt := newPacketWithPayload(t, newValidMP2FramePayload())
+		pts := int64(900000 + i*2160)
+		pkt.SetPts(pts)
+		pkt.SetDts(pts)
+		pkt.SetDuration(2160)
+		audioPkts = append(audioPkts, pkt)
+	}
+
+	largePendingVideo := make([]*astiav.Packet, maxPendingVideoPackets)
+	largePendingVideo[0] = cleanKey
+	largePendingVideoAt := make([]time.Time, maxPendingVideoPackets)
+	largePendingVideoAt[0] = time.Now()
+
+	segState := &hlswriter.SegmentState{
+		WaitingForAudioSync:          true,
+		PendingKeyPTS:                10.0,
+		WaitingAudioSince:            time.Now().Add(-2 * time.Second),
+		PendingAudioSwitchTransition: true,
+		AudioPacketSeenAt: map[int]time.Time{
+			audioIdx: time.Now(),
+		},
+		AudioTransitionBaseAudioSignature:   fmt.Sprintf("a:%d:%d:%d", astiav.CodecIDAac, 48000, 2),
+		AudioTransitionBaseVideoSignature:   fmt.Sprintf("v:%d:%d:%d:%d", astiav.CodecIDH264, 1920, 1080, astiav.ProfileH264Main),
+		AudioTransitionTargetAudioSignature: fmt.Sprintf("a:%d:%d:%d", astiav.CodecIDMp2, 44100, 2),
+		AudioTransitionTargetVideoSignature: fmt.Sprintf("v:%d:%d:%d:%d", astiav.CodecIDH264, 1280, 720, astiav.ProfileH264High),
+		PendingVideo: map[int][]*astiav.Packet{
+			videoIdx: largePendingVideo,
+		},
+		PendingVideoTB: map[int]astiav.Rational{
+			videoIdx: streams[videoIdx].CachedTimeBase,
+		},
+		PendingVideoAt: map[int][]time.Time{
+			videoIdx: largePendingVideoAt,
+		},
+		PendingAudio: map[int][]*astiav.Packet{
+			audioIdx: audioPkts,
+		},
+		PendingAudioTB: map[int]astiav.Rational{
+			audioIdx: streams[audioIdx].CachedTimeBase,
+		},
+	}
+	defer hlswriter.AbortCurrentSegment(segState)
+
+	sc := &config.StreamConfig{
+		StreamUID:       "uid_transition_candidate_backlog",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 10,
+	}
+	runner := &testRuntime{
+		running:  true,
+		sc:       sc,
+		segState: segState,
+		streams:  streams,
+	}
+
+	started := tryStartSegmentWithAudioSync(runner, segState, streams, sc)
+	if !started {
+		t.Fatalf("segment must start when backlog threshold triggers stale mismatch recovery")
+	}
+	if segState.Ctx == nil {
+		t.Fatalf("segment context must be opened after backlog-triggered mismatch recovery")
+	}
+	if runner.hardReconnectRequested || runner.reconnectRequested {
+		t.Fatalf("backlog-triggered mismatch recovery must not request reconnect")
+	}
+	if segState.PendingAudioSwitchTransition {
+		t.Fatalf("pending transition must be cleared after backlog-triggered recovery")
+	}
+	if segState.AudioTransitionBaseAudioSignature != "" || segState.AudioTransitionBaseVideoSignature != "" {
+		t.Fatalf("base transition signatures must be cleared after backlog-triggered recovery")
+	}
+	if segState.AudioTransitionTargetAudioSignature != "" || segState.AudioTransitionTargetVideoSignature != "" {
+		t.Fatalf("target transition signatures must be cleared after backlog-triggered recovery")
 	}
 }
 

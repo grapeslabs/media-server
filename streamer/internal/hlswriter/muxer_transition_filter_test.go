@@ -81,6 +81,30 @@ func TestShouldDropTransitionSegmentKeepsTimingDiscontinuityWithValidAudio(t *te
 	}
 }
 
+func TestShouldDropTransitionSegmentDropsTooShortTransitionStart(t *testing.T) {
+	state := &SegmentState{
+		SegmentTransitionAudioSwitch:  true,
+		SegmentFirstVideoWritten:      true,
+		SegmentFirstVideoIsKey:        true,
+		SegmentFirstVideoHasParamSets: true,
+		OutStreamMedia: map[int]astiav.MediaType{
+			0: astiav.MediaTypeVideo,
+		},
+		StreamMap: map[int]*astiav.Stream{},
+		SegmentAudioValidPackets: map[int]int64{
+			1: 160,
+		},
+	}
+
+	drop, reason := shouldDropTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, 2.4)
+	if !drop {
+		t.Fatalf("too short transition-start segment must be dropped")
+	}
+	if reason == "" {
+		t.Fatalf("expected non-empty drop reason")
+	}
+}
+
 func TestShouldDropTransitionSegmentDropsTimingDiscontinuityWithoutValidAudio(t *testing.T) {
 	state := &SegmentState{
 		SegmentTransitionAudioSwitch:    true,
@@ -157,6 +181,40 @@ func TestShouldDropTransitionSegmentDropsShortDirtyAudioSwitchTail(t *testing.T)
 	}
 	if reason == "" {
 		t.Fatalf("expected non-empty drop reason")
+	}
+}
+
+func TestShouldDropTransitionSegmentDropsAudioSwitchTailWithInvalidAudioPackets(t *testing.T) {
+	state := &SegmentState{
+		SegmentEndedByAudioSwitch: true,
+		SegmentAudioValidPackets: map[int]int64{
+			1: 48,
+		},
+		SegmentAudioInvalidPackets: map[int]int64{
+			1: 3,
+		},
+	}
+
+	drop, reason := shouldDropTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, 10.0)
+	if !drop {
+		t.Fatalf("audio-switch tail with invalid audio packets must be dropped")
+	}
+	if reason == "" {
+		t.Fatalf("expected non-empty drop reason")
+	}
+}
+
+func TestShouldDropTransitionSegmentKeepsLongAudioSwitchTailWithoutDamageSignals(t *testing.T) {
+	state := &SegmentState{
+		SegmentEndedByAudioSwitch: true,
+		SegmentAudioValidPackets: map[int]int64{
+			1: 256,
+		},
+	}
+
+	drop, reason := shouldDropTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, 14.1)
+	if drop {
+		t.Fatalf("long clean audio-switch tail must be kept, got reason=%q", reason)
 	}
 }
 
@@ -369,6 +427,29 @@ func TestShouldDropTransitionSegmentDropsMixedTransitionSequenceWithoutTransitio
 	drop, _ := shouldDropTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, 10.0)
 	if !drop {
 		t.Fatalf("mixed transition sequence segment must be dropped even without transition flag")
+	}
+}
+
+func TestShouldDropTransitionSegmentDropsTransitionSequenceWithInvalidAudio(t *testing.T) {
+	state := &SegmentState{
+		AudioTransitionBaseAudioSignature:   "a:86017:48000:2",
+		AudioTransitionBaseVideoSignature:   "v:27:1920:1080:77",
+		AudioTransitionTargetAudioSignature: "a:86016:44100:2",
+		AudioTransitionTargetVideoSignature: "v:27:1280:720:100",
+		SegmentAudioValidPackets: map[int]int64{
+			1: 32,
+		},
+		SegmentAudioInvalidPackets: map[int]int64{
+			1: 2,
+		},
+	}
+
+	drop, reason := shouldDropTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, 10.0)
+	if !drop {
+		t.Fatalf("transition sequence segment with invalid audio must be dropped")
+	}
+	if reason == "" {
+		t.Fatalf("expected non-empty drop reason")
 	}
 }
 

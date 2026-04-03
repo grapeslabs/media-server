@@ -146,6 +146,15 @@ func shouldDropTransitionSegment(state *SegmentState, sc *config.StreamConfig, d
 	}
 
 	if transitionStart {
+		if sc != nil && sc.SegmentDuration > 0 {
+			minDur := float64(sc.SegmentDuration) * 0.35
+			if minDur < 3.0 {
+				minDur = 3.0
+			}
+			if dur+segmentPtsEpsilon < minDur {
+				return true, fmt.Sprintf("invalid transition segment (dur=%.3fs min=%.3fs for switch transition)", dur, minDur)
+			}
+		}
 		if state.SegmentActiveVideoFormatChanged {
 			return true, fmt.Sprintf("invalid transition segment (active_video_format_changed=%t)", state.SegmentActiveVideoFormatChanged)
 		}
@@ -178,6 +187,11 @@ func shouldDropTransitionSegment(state *SegmentState, sc *config.StreamConfig, d
 	}
 
 	if audioSwitchTail {
+		validPkts, invalidPkts := segmentTransitionValidationStats(state)
+		if invalidPkts > 0 {
+			return true, fmt.Sprintf("invalid audio-switch tail (dur=%.3fs valid_audio_pkts=%d invalid_audio_pkts=%d)",
+				dur, validPkts, invalidPkts)
+		}
 		if state.SegmentStartSignatureChanged {
 			return true, fmt.Sprintf("invalid audio-switch tail (dur=%.3fs start_sig_changed=%t video_ts_corrections=%d)",
 				dur, state.SegmentStartSignatureChanged, state.SegmentVideoTSCorrections)
@@ -204,6 +218,11 @@ func shouldDropTransitionSegment(state *SegmentState, sc *config.StreamConfig, d
 	}
 
 	if sequenceActive {
+		validPkts, invalidPkts := segmentTransitionValidationStats(state)
+		if invalidPkts > 0 {
+			return true, fmt.Sprintf("invalid transition sequence segment (dur=%.3fs valid_audio_pkts=%d invalid_audio_pkts=%d)",
+				dur, validPkts, invalidPkts)
+		}
 		if drop, reason := segmentViolatesAudioTransitionSequence(state); drop {
 			return true, reason
 		}
