@@ -279,6 +279,37 @@ func reportStartSegmentFailure(r Runtime, segState *hlswriter.SegmentState, sc *
 	}
 }
 
+func recoverTransitionConsistencyStall(segState *hlswriter.SegmentState, sc *config.StreamConfig, waited time.Duration) {
+	if segState == nil {
+		return
+	}
+	suppressFor := audioSyncSuppressionDuration(sc)
+	until := time.Now().Add(suppressFor)
+	if until.After(segState.AudioSyncSuppressedUntil) {
+		segState.AudioSyncSuppressedUntil = until
+	}
+
+	uid := ""
+	if sc != nil {
+		uid = sc.StreamUID
+	}
+	logging.Warnf(
+		"HLS transition mismatch recovery (uid:%s): clearing stale transition sequence after %.1fs (pending_video=%d pending_audio=%d), suppress audio sync for %s",
+		uid,
+		waited.Seconds(),
+		pendingVideoCount(segState),
+		pendingAudioCount(segState),
+		suppressFor,
+	)
+
+	segState.PendingAudioSwitchTransition = false
+	segState.PendingAudioSwitchRollback = false
+	segState.AudioTransitionBaseAudioSignature = ""
+	segState.AudioTransitionBaseVideoSignature = ""
+	segState.AudioTransitionTargetAudioSignature = ""
+	segState.AudioTransitionTargetVideoSignature = ""
+}
+
 func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig) bool {
 	if r == nil || segState == nil || segState.Ctx != nil || !segState.WaitingForAudioSync {
 		return false
@@ -333,8 +364,11 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 				return false
 			}
 			if !transitionStartCandidateConsistent(segState, streams, sc) {
-				segState.WaitingAudioSince = time.Now()
-				return false
+				recoverTransitionConsistencyStall(segState, sc, waited)
+				if !transitionStartCandidateConsistent(segState, streams, sc) {
+					segState.WaitingAudioSince = time.Now()
+					return false
+				}
 			}
 			if err := hlswriter.StartNewSegment(startSec, inStreams, sc, segState); err != nil {
 				segState.StartPTS = startSec
@@ -421,7 +455,13 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 		return false
 	}
 	if !transitionStartCandidateConsistent(segState, streams, sc) {
-		return false
+		if waited < waitTimeout && pendingVideoCount(segState) < maxPendingVideoPackets {
+			return false
+		}
+		recoverTransitionConsistencyStall(segState, sc, waited)
+		if !transitionStartCandidateConsistent(segState, streams, sc) {
+			return false
+		}
 	}
 
 	if err := hlswriter.StartNewSegment(startSec, inStreams, sc, segState); err != nil {

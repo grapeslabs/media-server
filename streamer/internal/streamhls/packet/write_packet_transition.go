@@ -264,6 +264,23 @@ func transitionStartCandidateConsistent(segState *hlswriter.SegmentState, stream
 	return !violates
 }
 
+func shouldValidateTransitionAudioPacket(segState *hlswriter.SegmentState) bool {
+	if segState == nil {
+		return false
+	}
+	if segState.SegmentTransitionAudioSwitch ||
+		segState.SegmentEndedByAudioSwitch ||
+		segState.PendingAudioSwitchTransition ||
+		segState.SegmentStartSignatureChanged ||
+		segState.SegmentActiveVideoFormatChanged {
+		return true
+	}
+	return segState.AudioTransitionBaseAudioSignature != "" ||
+		segState.AudioTransitionBaseVideoSignature != "" ||
+		segState.AudioTransitionTargetAudioSignature != "" ||
+		segState.AudioTransitionTargetVideoSignature != ""
+}
+
 func activeVideoFormatChangeTrackingEnabled(segState *hlswriter.SegmentState, s *StreamState) bool {
 	if segState == nil || s == nil || s.InputStream == nil || s.InputStream.CodecParameters() == nil {
 		return false

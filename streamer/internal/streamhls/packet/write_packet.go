@@ -578,7 +578,7 @@ afterAudioCodecProbe:
 			}
 		}
 	}
-	if !isVideo && segState.SegmentTransitionAudioSwitch {
+	if !isVideo && shouldValidateTransitionAudioPacket(segState) {
 		validTransitionAudio := isTransitionAudioPacketValid(segState, s, pkt)
 		recordTransitionAudioPacketValidation(segState, s.InputStream.Index(), validTransitionAudio)
 		if !validTransitionAudio {
