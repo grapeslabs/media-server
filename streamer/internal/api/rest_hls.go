@@ -7,7 +7,6 @@ import (
 	"strings"
 	"videostream/internal/logging"
 
-	"videostream/internal/apihelper"
 	"videostream/internal/hlshttp"
 )
 
@@ -82,7 +81,12 @@ func handleStreamHLS(w http.ResponseWriter, r *http.Request) {
 		rest = parts[2]
 	}
 
-	sc, found := apihelper.GlobalConfigManager.FindStreamByUID(uid)
+	cm := currentConfigManager()
+	if cm == nil {
+		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "config manager not initialized"})
+		return
+	}
+	sc, found := cm.FindStreamByUID(uid)
 	if !found {
 		logging.Debugf("hls.route stream_not_found stream_uid=%s", uid)
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})

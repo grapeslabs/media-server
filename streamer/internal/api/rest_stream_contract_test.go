@@ -120,6 +120,19 @@ func TestStreamListAndGetContract(t *testing.T) {
 	}
 }
 
+func TestStreamListReturns500WhenConfigManagerUnavailable(t *testing.T) {
+	restore := setConfigManagerProviderForTest(func() configManager { return nil })
+	defer restore()
+
+	mux := http.NewServeMux()
+	registerHandlers(mux)
+
+	rr := performJSONRequest(t, mux, http.MethodGet, "/api/v1/stream/list", nil)
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("list without config manager expected 500, got %d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestStreamAddAndUpdateContract(t *testing.T) {
 	handler, cleanup := setupStreamContractEnv(t)
 	defer cleanup()

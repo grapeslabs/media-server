@@ -16,7 +16,6 @@ import (
 	"time"
 	"videostream/internal/logging"
 
-	"videostream/internal/apihelper"
 	"videostream/internal/config"
 	"videostream/internal/hlsarchive"
 )
@@ -43,7 +42,13 @@ func handleTimeshiftRoot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	sc, found := apihelper.GlobalConfigManager.FindStreamByUID(uid)
+	cm := currentConfigManager()
+	if cm == nil {
+		logging.Warnf("timeshift.config_manager_unavailable path=%s", path)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	sc, found := cm.FindStreamByUID(uid)
 	if !found {
 		logging.Debugf("timeshift.stream_not_found uid=%s path=%s", uid, path)
 		http.NotFound(w, r)
@@ -178,7 +183,7 @@ func handleFilteredManifest(w http.ResponseWriter, r *http.Request, sc *config.S
 // constructs a continuous HLS playlist from archived segments.
 func buildFilteredManifest(sc *config.StreamConfig, baseManifest string, startTs, endTs int64, maxSegs, forceTarget int, isLive bool) string {
 	enableGapTags := true
-	if cm := apihelper.GlobalConfigManager; cm != nil {
+	if cm := currentConfigManager(); cm != nil {
 		enableGapTags = cm.GetConfig().HLSGapTags
 	}
 

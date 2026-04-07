@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"videostream/internal/apihelper"
 	"videostream/internal/cameradiscovery"
 	"videostream/internal/logging"
 )
@@ -37,9 +36,10 @@ func EnsureCameraScanManager() {
 			ScreenshotBase: "/api/v1/camera-scan/screenshot",
 		}
 
-		if apihelper.GlobalConfigManager == nil {
+		cm := currentConfigManager()
+		if cm == nil {
 			logging.Warn("camera_scan.init_warn: GlobalConfigManager is nil, using defaults")
-		} else if cfg := apihelper.GlobalConfigManager.GetConfig(); cfg == nil {
+		} else if cfg := cm.GetConfig(); cfg == nil {
 			logging.Warn("camera_scan.init_warn: GetConfig() returned nil, using defaults")
 		} else {
 			mcfg.Enabled = cfg.CameraScanEnabled
@@ -56,12 +56,12 @@ func EnsureCameraScanManager() {
 			mcfg.CleanupEvery = cfg.CameraScanCleanupEvery()
 		}
 
-		cm := cameradiscovery.NewManager(mcfg)
-		if err := cm.EnsureDirs(); err != nil {
+		mgr := cameradiscovery.NewManager(mcfg)
+		if err := mgr.EnsureDirs(); err != nil {
 			logging.Errorf("camera_scan.init_dirs_err: %v", err)
 		}
-		cm.StartCleanupWorker()
-		GlobalCameraScanManager = cm
+		mgr.StartCleanupWorker()
+		GlobalCameraScanManager = mgr
 		logging.Infof("camera_scan.manager: initialized successfully")
 	})
 }
