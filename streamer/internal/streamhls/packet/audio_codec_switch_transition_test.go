@@ -150,7 +150,9 @@ func TestTransitionAudioPacketValidationMP2RejectsPrefixedFrame(t *testing.T) {
 
 func TestMarkAudioCodecSwitchTransitionSeedsBasePublishedSignature(t *testing.T) {
 	segState := &hlswriter.SegmentState{
-		LastPublishedCodecSignature:         "a:86017:48000:2|v:27:1920:1080:77",
+		SegmentPublicationState: hlswriter.SegmentPublicationState{
+			LastPublishedCodecSignature: "a:86017:48000:2|v:27:1920:1080:77",
+		},
 		AudioTransitionTargetAudioSignature: "a:86016:44100:2",
 		AudioTransitionTargetVideoSignature: "v:27:1280:720:100",
 	}

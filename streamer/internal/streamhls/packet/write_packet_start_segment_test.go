@@ -33,9 +33,11 @@ func TestReportStartSegmentFailureEscalatesToHardReconnect(t *testing.T) {
 
 func TestClearStartSegmentFailure(t *testing.T) {
 	segState := &hlswriter.SegmentState{
-		StartSegmentFailStreak:  4,
-		LastStartSegmentFailLog: mustNow(),
-		LastStartSegmentFail:    mustNow(),
+		SegmentHealthState: hlswriter.SegmentHealthState{
+			StartSegmentFailStreak:  4,
+			LastStartSegmentFailLog: mustNow(),
+			LastStartSegmentFail:    mustNow(),
+		},
 	}
 
 	clearStartSegmentFailure(segState)
