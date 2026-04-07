@@ -29,6 +29,7 @@ Protect API access with network and proxy controls.
 - JSON APIs use `Content-Type: application/json`.
 - Unknown JSON fields are rejected (`400`) for stream-management `POST` endpoints (`add`, `update`, `pause`, `resume`).
 - Exception: `DELETE /api/v1/stream/del` parses JSON body with permissive `json.Unmarshal`, so unknown fields are ignored there.
+- If the configuration manager is not initialized, stream-management and archive-routing entrypoints return `500` (`config manager not initialized`) instead of panicking.
 - Time range parameters support:
   - RFC3339 / RFC3339Nano,
   - local time format `YYYY-MM-DDTHH:MM:SS`.

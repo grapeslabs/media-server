@@ -7,12 +7,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"videostream/internal/logging"
-	"videostream/internal/validation"
 
-	"videostream/internal/apihelper"
 	"videostream/internal/archive"
 	"videostream/internal/config"
+	"videostream/internal/logging"
+	"videostream/internal/validation"
 )
 
 var (
@@ -22,11 +21,12 @@ var (
 
 func EnsureArchiveManager() {
 	archiveInitOnce.Do(func() {
-		if apihelper.GlobalConfigManager == nil {
+		cm := currentConfigManager()
+		if cm == nil {
 			logging.Critical("archive.init_err: GlobalConfigManager is nil")
 			return
 		}
-		cfg := apihelper.GlobalConfigManager.GetConfig()
+		cfg := cm.GetConfig()
 		if cfg == nil {
 			logging.Critical("archive.init_err: GetConfig() returned nil")
 			return

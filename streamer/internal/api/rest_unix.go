@@ -19,7 +19,6 @@ import (
 	"videostream/internal/config"
 	"videostream/internal/hlsbitrate"
 	"videostream/internal/logging"
-	"videostream/internal/stream"
 	"videostream/internal/validation"
 
 	sentryhttp "github.com/getsentry/sentry-go/http"
@@ -83,7 +82,11 @@ func writeJSON(w http.ResponseWriter, status int, payload interface{}) {
 
 // returns a list of all configured streams.
 func handleListStreamsHTTP(w http.ResponseWriter, r *http.Request) {
-	cfg := apihelper.GlobalConfigManager.GetConfig()
+	cm, ok := requireConfigManager(w)
+	if !ok {
+		return
+	}
+	cfg := cm.GetConfig()
 	list := make([]map[string]interface{}, 0, len(cfg.Streams))
 	for _, s := range cfg.Streams {
 		bitrateKbps := int64(0)
@@ -114,12 +117,16 @@ func handleListStreamsHTTP(w http.ResponseWriter, r *http.Request) {
 
 // returns configuration for a single stream by UID.
 func handleGetStreamHTTP(w http.ResponseWriter, r *http.Request) {
+	cm, ok := requireConfigManager(w)
+	if !ok {
+		return
+	}
 	uid := r.URL.Query().Get("stream_uid")
 	if uid == "" {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "stream_uid required"})
 		return
 	}
-	sc, found := apihelper.GlobalConfigManager.FindStreamByUID(uid)
+	sc, found := cm.FindStreamByUID(uid)
 	if !found {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
 		return
@@ -169,6 +176,10 @@ func readJSONBody(r *http.Request, v interface{}) error {
 
 // adds a new stream to the configuration.
 func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
+	cm, ok := requireConfigManager(w)
+	if !ok {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
@@ -231,12 +242,12 @@ func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		TranscodeVideoCodec: input.TranscodeVideoCodec,
 		TranscodeAudioCodec: input.TranscodeAudioCodec,
 	}
-	isNew, stored, err := apihelper.GlobalConfigManager.SaveStream(sc, apihelper.StreamSaveModeAdd)
+	isNew, stored, err := cm.SaveStream(sc, apihelper.StreamSaveModeAdd)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: err.Error()})
 		return
 	}
-	if err := apihelper.GlobalConfigManager.SaveToDisk(); err != nil {
+	if err := cm.SaveToDisk(); err != nil {
 		logging.Errorf("api.stream.add save_config_err uid=%s remote=%s err=%v", uid, r.RemoteAddr, err)
 	}
 	if isNew {
@@ -248,6 +259,10 @@ func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
 
 // stops a running stream.
 func handlePauseStreamHTTP(w http.ResponseWriter, r *http.Request) {
+	cm, ok := requireConfigManager(w)
+	if !ok {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
@@ -263,7 +278,7 @@ func handlePauseStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "stream_uid required"})
 		return
 	}
-	if !apihelper.GlobalConfigManager.IsStreamExists(in.StreamUID) {
+	if !cm.IsStreamExists(in.StreamUID) {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 		return
 	}
@@ -274,6 +289,10 @@ func handlePauseStreamHTTP(w http.ResponseWriter, r *http.Request) {
 
 // starts a paused stream.
 func handleResumeStreamHTTP(w http.ResponseWriter, r *http.Request) {
+	cm, ok := requireConfigManager(w)
+	if !ok {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
@@ -289,11 +308,11 @@ func handleResumeStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "stream_uid required"})
 		return
 	}
-	if !apihelper.GlobalConfigManager.IsStreamExists(in.StreamUID) {
+	if !cm.IsStreamExists(in.StreamUID) {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 		return
 	}
-	stored, found := apihelper.GlobalConfigManager.FindStreamByUID(in.StreamUID)
+	stored, found := cm.FindStreamByUID(in.StreamUID)
 	if !found {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "internal error"})
 		return
@@ -305,6 +324,10 @@ func handleResumeStreamHTTP(w http.ResponseWriter, r *http.Request) {
 
 // updates an existing stream's configuration.
 func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
+	cm, ok := requireConfigManager(w)
+	if !ok {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
@@ -336,11 +359,11 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid stream_uid format"})
 		return
 	}
-	if !apihelper.GlobalConfigManager.IsStreamExists(input.StreamUID) {
+	if !cm.IsStreamExists(input.StreamUID) {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 		return
 	}
-	prev, prevFound := apihelper.GlobalConfigManager.FindStreamByUID(input.StreamUID)
+	prev, prevFound := cm.FindStreamByUID(input.StreamUID)
 	if !prevFound {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 		return
@@ -378,12 +401,12 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		TranscodeAudioCodec: input.TranscodeAudioCodec,
 	}
 
-	_, stored, err := apihelper.GlobalConfigManager.SaveStream(updated, apihelper.StreamSaveModeUpdateReplace)
+	_, stored, err := cm.SaveStream(updated, apihelper.StreamSaveModeUpdateReplace)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: err.Error()})
 		return
 	}
-	if err := apihelper.GlobalConfigManager.SaveToDisk(); err != nil {
+	if err := cm.SaveToDisk(); err != nil {
 		logging.Errorf("api.stream.update save_config_err uid=%s remote=%s err=%v", input.StreamUID, r.RemoteAddr, err)
 	}
 	go apihelper.StartStream(stored)
@@ -396,6 +419,10 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 
 // removes a stream and optionally its archive.
 func handleDeleteStreamHTTP(w http.ResponseWriter, r *http.Request) {
+	cm, ok := requireConfigManager(w)
+	if !ok {
+		return
+	}
 	if r.Method != http.MethodDelete {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
@@ -427,23 +454,23 @@ func handleDeleteStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "stream_uid required"})
 		return
 	}
-	if !apihelper.GlobalConfigManager.IsStreamExists(uid) {
+	if !cm.IsStreamExists(uid) {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
 		return
 	}
-	sc, scFound := apihelper.GlobalConfigManager.FindStreamByUID(uid)
+	sc, scFound := cm.FindStreamByUID(uid)
 	var outDir string
 	if scFound {
 		outDir = sc.OutputDir
 	}
 
-	if stream.GlobalFactory != nil {
-		stream.GlobalFactory.RemoveCompletely(uid)
+	if sf := currentStreamFactory(); sf != nil {
+		sf.RemoveCompletely(uid)
 	}
 	hlsbitrate.DeleteBitrate(uid)
 
-	apihelper.GlobalConfigManager.RemoveStream(uid)
-	if err := apihelper.GlobalConfigManager.SaveToDisk(); err != nil {
+	cm.RemoveStream(uid)
+	if err := cm.SaveToDisk(); err != nil {
 		logging.Errorf("api.stream.del save_config_err uid=%s remote=%s err=%v", uid, r.RemoteAddr, err)
 	}
 
@@ -479,7 +506,7 @@ func removeArchiveDirInBackgroundInternal(uid, outDir string, waitRunnerStop boo
 	for {
 		attempt++
 		// Do not start archive directory deletion while runner is still active.
-		if waitRunnerStop && stream.GlobalFactory != nil && stream.GlobalFactory.IsRunnerActive(uid) {
+		if sf := currentStreamFactory(); waitRunnerStop && sf != nil && sf.IsRunnerActive(uid) {
 			logging.Debugf("archive removal (bg): stream %s is still stopping, delaying delete for %s", uid, outDir)
 			stableChecks = 0
 			time.Sleep(retryDelay)
@@ -488,7 +515,12 @@ func removeArchiveDirInBackgroundInternal(uid, outDir string, waitRunnerStop boo
 
 		wasPresent := pathExists(absPath)
 
-		cfg := apihelper.GlobalConfigManager.GetConfig()
+		cm := currentConfigManager()
+		if cm == nil {
+			logging.Warnf("archive removal (bg): skip for stream %s: config manager not initialized", uid)
+			return
+		}
+		cfg := cm.GetConfig()
 		removed, skipped, err := removeArchiveDirForDeletedStream(uid, outDir, cfg)
 		if skipped {
 			return
