@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"videostream/internal/logging"
+	"videostream/internal/validation"
 
 	"videostream/internal/config"
 	"videostream/internal/hlsarchive"
@@ -23,14 +24,6 @@ func writeJSONError(w http.ResponseWriter, status int, errStr string) {
 func ServeLiveManifest(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig) {
 	path := filepath.Join(sc.OutputDir, "index.m3u8")
 	http.ServeFile(w, r, path)
-}
-
-// handles timezone offsets in RFC3339 strings.
-func fixPlusInOffset(s string) string {
-	if strings.Contains(s, " ") && strings.Count(s, ":") >= 3 {
-		return strings.Replace(s, " ", "+", 1)
-	}
-	return s
 }
 
 // generates and serves an HLS manifest based on a time range.
@@ -57,32 +50,14 @@ func ServeArchiveManifest(w http.ResponseWriter, r *http.Request, sc *config.Str
 		return
 	}
 
-	startStr = fixPlusInOffset(startStr)
-	endStr = fixPlusInOffset(endStr)
-
-	var start, end time.Time
-	var err error
-
-	start, err = time.Parse(time.RFC3339, startStr)
-	if err != nil {
-		start, err = time.Parse(time.RFC3339Nano, startStr)
-	}
-	if err != nil {
-		start, err = time.ParseInLocation("2006-01-02T15:04:05", startStr, time.Local)
-	}
+	start, err := validation.ParseArchiveTime(startStr)
 	if err != nil {
 		logging.Debugf("hls.archive.err invalid_start stream=%s input=%q", sc.StreamUID, startStr)
 		writeJSONError(w, http.StatusBadRequest, "invalid startTime")
 		return
 	}
 
-	end, err = time.Parse(time.RFC3339, endStr)
-	if err != nil {
-		end, err = time.Parse(time.RFC3339Nano, endStr)
-	}
-	if err != nil {
-		end, err = time.ParseInLocation("2006-01-02T15:04:05", endStr, time.Local)
-	}
+	end, err := validation.ParseArchiveTime(endStr)
 	if err != nil {
 		logging.Debugf("hls.archive.err invalid_end stream=%s input=%q", sc.StreamUID, endStr)
 		writeJSONError(w, http.StatusBadRequest, "invalid endTime")

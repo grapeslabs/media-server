@@ -14,60 +14,56 @@ import (
 
 var (
 	GlobalCameraScanManager *cameradiscovery.Manager
-	cameraScanInitMu        sync.Mutex
+	cameraScanInitOnce      sync.Once
 )
 
 func EnsureCameraScanManager() {
-	cameraScanInitMu.Lock()
-	defer cameraScanInitMu.Unlock()
-	if GlobalCameraScanManager != nil {
-		return
-	}
+	cameraScanInitOnce.Do(func() {
+		// Hard defaults: camera-scan API should stay operational even if optional
+		// camera_scan_* fields are absent in config.
+		mcfg := cameradiscovery.ManagerConfig{
+			Enabled:        true,
+			StatusDir:      "/var/www/status",
+			ScreenshotDir:  "/var/www/status/camera_scan/screenshots",
+			MaxHosts:       256,
+			MaxConcurrent:  1,
+			HostWorkers:    64,
+			PortTimeout:    600 * time.Millisecond,
+			ProbeTimeout:   2500 * time.Millisecond,
+			ResultTTL:      24 * time.Hour,
+			PrivateOnly:    false,
+			CommonPorts:    []int{80, 443, 554, 8000, 8080, 34567, 37777, 8554},
+			CleanupEvery:   30 * time.Minute,
+			ScreenshotBase: "/api/v1/camera-scan/screenshot",
+		}
 
-	// Hard defaults: camera-scan API should stay operational even if optional
-	// camera_scan_* fields are absent in config.
-	mcfg := cameradiscovery.ManagerConfig{
-		Enabled:        true,
-		StatusDir:      "/var/www/status",
-		ScreenshotDir:  "/var/www/status/camera_scan/screenshots",
-		MaxHosts:       256,
-		MaxConcurrent:  1,
-		HostWorkers:    64,
-		PortTimeout:    600 * time.Millisecond,
-		ProbeTimeout:   2500 * time.Millisecond,
-		ResultTTL:      24 * time.Hour,
-		PrivateOnly:    false,
-		CommonPorts:    []int{80, 443, 554, 8000, 8080, 34567, 37777, 8554},
-		CleanupEvery:   30 * time.Minute,
-		ScreenshotBase: "/api/v1/camera-scan/screenshot",
-	}
+		if apihelper.GlobalConfigManager == nil {
+			logging.Warn("camera_scan.init_warn: GlobalConfigManager is nil, using defaults")
+		} else if cfg := apihelper.GlobalConfigManager.GetConfig(); cfg == nil {
+			logging.Warn("camera_scan.init_warn: GetConfig() returned nil, using defaults")
+		} else {
+			mcfg.Enabled = cfg.CameraScanEnabled
+			mcfg.StatusDir = cfg.StatusFileDir
+			mcfg.ScreenshotDir = cfg.CameraScanScreenshotDir
+			mcfg.MaxHosts = cfg.CameraScanMaxHosts
+			mcfg.MaxConcurrent = cfg.CameraScanMaxConcurrent
+			mcfg.HostWorkers = cfg.CameraScanHostWorkers
+			mcfg.PortTimeout = cfg.CameraScanPortTimeout()
+			mcfg.ProbeTimeout = cfg.CameraScanProbeTimeout()
+			mcfg.ResultTTL = cfg.CameraScanResultTTL()
+			mcfg.PrivateOnly = cfg.CameraScanPrivateOnly
+			mcfg.CommonPorts = append([]int(nil), cfg.CameraScanCommonPorts...)
+			mcfg.CleanupEvery = cfg.CameraScanCleanupEvery()
+		}
 
-	if apihelper.GlobalConfigManager == nil {
-		logging.Warn("camera_scan.init_warn: GlobalConfigManager is nil, using defaults")
-	} else if cfg := apihelper.GlobalConfigManager.GetConfig(); cfg == nil {
-		logging.Warn("camera_scan.init_warn: GetConfig() returned nil, using defaults")
-	} else {
-		mcfg.Enabled = cfg.CameraScanEnabled
-		mcfg.StatusDir = cfg.StatusFileDir
-		mcfg.ScreenshotDir = cfg.CameraScanScreenshotDir
-		mcfg.MaxHosts = cfg.CameraScanMaxHosts
-		mcfg.MaxConcurrent = cfg.CameraScanMaxConcurrent
-		mcfg.HostWorkers = cfg.CameraScanHostWorkers
-		mcfg.PortTimeout = cfg.CameraScanPortTimeout()
-		mcfg.ProbeTimeout = cfg.CameraScanProbeTimeout()
-		mcfg.ResultTTL = cfg.CameraScanResultTTL()
-		mcfg.PrivateOnly = cfg.CameraScanPrivateOnly
-		mcfg.CommonPorts = append([]int(nil), cfg.CameraScanCommonPorts...)
-		mcfg.CleanupEvery = cfg.CameraScanCleanupEvery()
-	}
-
-	cm := cameradiscovery.NewManager(mcfg)
-	if err := cm.EnsureDirs(); err != nil {
-		logging.Errorf("camera_scan.init_dirs_err: %v", err)
-	}
-	cm.StartCleanupWorker()
-	GlobalCameraScanManager = cm
-	logging.Infof("camera_scan.manager: initialized successfully")
+		cm := cameradiscovery.NewManager(mcfg)
+		if err := cm.EnsureDirs(); err != nil {
+			logging.Errorf("camera_scan.init_dirs_err: %v", err)
+		}
+		cm.StartCleanupWorker()
+		GlobalCameraScanManager = cm
+		logging.Infof("camera_scan.manager: initialized successfully")
+	})
 }
 
 func InitCameraScanManager() {
@@ -75,8 +71,6 @@ func InitCameraScanManager() {
 }
 
 func ShutdownCameraScanManager() {
-	cameraScanInitMu.Lock()
-	defer cameraScanInitMu.Unlock()
 	if GlobalCameraScanManager == nil {
 		return
 	}

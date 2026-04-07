@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io/ioutil"
 	"math"
 	"net/http"
 	"os"
@@ -44,8 +43,8 @@ func handleTimeshiftRoot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	sc := apihelper.GlobalConfigManager.FindStreamByUID(uid)
-	if sc == nil {
+	sc, found := apihelper.GlobalConfigManager.FindStreamByUID(uid)
+	if !found {
 		logging.Debugf("timeshift.stream_not_found uid=%s path=%s", uid, path)
 		http.NotFound(w, r)
 		return
@@ -57,14 +56,14 @@ func handleTimeshiftRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	if m := oldManifestPattern.FindStringSubmatch(path); m != nil {
 		logging.Debugf("timeshift.old_manifest uid=%s type=%s", uid, m[2])
-		handleLiveManifest(w, r, sc)
+		handleLiveManifest(w, r, &sc)
 		return
 	}
 	if m := timeshiftRelPattern.FindStringSubmatch(path); m != nil {
 		parts := strings.Split(strings.TrimPrefix(path, "/"+uid+"/"), "/")
 		sub := parts[0]
 		logging.Debugf("timeshift.timeshift_rel uid=%s sub=%s", uid, sub)
-		handleTimeshiftRel(w, r, sc, sub)
+		handleTimeshiftRel(w, r, &sc, sub)
 		return
 	}
 	if m := filteredPattern.FindStringSubmatch(path); m != nil {
@@ -74,18 +73,18 @@ func handleTimeshiftRoot(w http.ResponseWriter, r *http.Request) {
 		logging.Debugf("timeshift.filtered uid=%s kind=%s ts=%s dur=%s", uid, kind, tsStr, durStr)
 		ts, _ := strconv.ParseInt(tsStr, 10, 64)
 		dur, _ := strconv.Atoi(durStr)
-		handleFilteredManifest(w, r, sc, ts, dur)
+		handleFilteredManifest(w, r, &sc, ts, dur)
 		return
 	}
 	if m := screenshotPattern.FindStringSubmatch(path); m != nil {
 		datePart := m[2]
 		logging.Debugf("timeshift.screenshot uid=%s date=%s", uid, datePart)
-		handleScreenshot(w, r, sc, datePart)
+		handleScreenshot(w, r, &sc, datePart)
 		return
 	}
 	if strings.HasSuffix(rest, ".ts") {
 		logging.Debugf("timeshift.segment uid=%s file=%s", uid, rest)
-		if err := serveSegmentDownload(w, r, sc, rest); err != nil {
+		if err := serveSegmentDownload(w, r, &sc, rest); err != nil {
 			logging.Debugf("timeshift.segment.error uid=%s file=%s err=%v", uid, rest, err)
 			http.NotFound(w, r)
 		}
@@ -109,7 +108,7 @@ func splitUIDAndRest(path string) (uid, rest string) {
 
 // serves the current live HLS manifest for a stream.
 func handleLiveManifest(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig) {
-	data, err := ioutil.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
+	data, err := os.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
 	if err != nil {
 		logging.Debugf("timeshift.live.missing uid=%s err=%v", sc.StreamUID, err)
 		http.Error(w, "Live manifest not found", http.StatusNotFound)
@@ -143,7 +142,10 @@ func handleTimeshiftRel(w http.ResponseWriter, r *http.Request, sc *config.Strea
 		end = start + 60
 	}
 
-	baseData, _ := ioutil.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
+	baseData, err := os.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
+	if err != nil {
+		logging.Debugf("timeshift.timeshift_rel.base_manifest_read uid=%s err=%v", sc.StreamUID, err)
+	}
 	m3u8 := buildFilteredManifest(sc, string(baseData), start, end, 4, 10, true)
 	if m3u8 == "" {
 		logging.Debugf("timeshift.timeshift_rel.no_segments uid=%s offset=%d", sc.StreamUID, offset)
@@ -159,7 +161,7 @@ func handleFilteredManifest(w http.ResponseWriter, r *http.Request, sc *config.S
 		http.Error(w, "archive disabled", http.StatusBadRequest)
 		return
 	}
-	data, err := ioutil.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
+	data, err := os.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
 	base := ""
 	if err == nil {
 		base = string(data)
@@ -541,7 +543,7 @@ func findClosestSegment(outputDir string, target time.Time, radiusSec int) (stri
 	for cur := start; !cur.After(end); cur = cur.Add(time.Hour) {
 		hourRel := cur.Format("2006/01/02/15")
 		hourDir := filepath.Join(outputDir, hourRel)
-		files, err := ioutil.ReadDir(hourDir)
+		files, err := os.ReadDir(hourDir)
 		if err != nil {
 			continue
 		}

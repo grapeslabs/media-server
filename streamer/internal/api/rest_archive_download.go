@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 	"videostream/internal/logging"
+	"videostream/internal/validation"
 
 	"videostream/internal/apihelper"
 	"videostream/internal/archive"
@@ -243,17 +244,7 @@ func parseArchiveRange(r *http.Request) (time.Time, time.Time, error) {
 }
 
 func parseArchiveTime(raw string) (time.Time, error) {
-	raw = strings.TrimSpace(raw)
-	if strings.Contains(raw, " ") && strings.Count(raw, ":") >= 3 {
-		raw = strings.Replace(raw, " ", "+", 1)
-	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		return t, nil
-	}
-	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-		return t, nil
-	}
-	return time.ParseInLocation("2006-01-02T15:04:05", raw, time.Local)
+	return validation.ParseArchiveTime(raw)
 }
 
 func formatExpiresAtValue(ts *time.Time) string {

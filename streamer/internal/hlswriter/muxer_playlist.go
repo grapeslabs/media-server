@@ -2,7 +2,6 @@ package hlswriter
 
 import (
 	"fmt"
-	"io/ioutil"
 	"math"
 	"os"
 	"path/filepath"
@@ -39,7 +38,7 @@ func loadLivePlaylistIfExists(seg *SegmentState, sc *config.StreamConfig) {
 		return
 	}
 	playlistPath := filepath.Join(sc.OutputDir, "index.m3u8")
-	data, err := ioutil.ReadFile(playlistPath)
+	data, err := os.ReadFile(playlistPath)
 	if err != nil {
 		InitLivePlaylist(seg, sc.SegmentDuration)
 		seg.Resumed = false
@@ -302,7 +301,7 @@ func WriteLivePlaylist(seg *SegmentState, sc *config.StreamConfig) {
 	content := strings.Join(seg.LivePlaylist, "\n") + "\n"
 
 	tmp := playlistPath + tmpSuffix
-	if err := ioutil.WriteFile(tmp, []byte(content), 0644); err != nil {
+	if err := os.WriteFile(tmp, []byte(content), 0644); err != nil {
 		logging.Errorf("hls.playlist.write_tmp_err uid=%s path=%s tmp=%s err=%v", sc.StreamUID, playlistPath, tmp, err)
 		_ = os.Remove(tmp)
 		return

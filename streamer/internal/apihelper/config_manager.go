@@ -62,10 +62,11 @@ func (cm *ConfigManager) SaveToDisk() error {
 }
 
 // SaveStream validates and stores a stream config in add/update-replace mode.
-func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode) (bool, *config.StreamConfig, error) {
+// Returns a copy of the stored config, safe to use outside the lock.
+func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode) (bool, config.StreamConfig, error) {
 	sc, err := normalizeForAPI(sc, cm.cfg.BaseArchiveDir)
 	if err != nil {
-		return false, nil, err
+		return false, config.StreamConfig{}, err
 	}
 
 	cm.mu.Lock()
@@ -82,14 +83,14 @@ func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode)
 	switch mode {
 	case StreamSaveModeAdd:
 		if idx >= 0 {
-			return false, nil, errors.New("stream_uid already exists")
+			return false, config.StreamConfig{}, errors.New("stream_uid already exists")
 		}
 	case StreamSaveModeUpdateReplace:
 		if idx < 0 {
-			return false, nil, errors.New("stream not found")
+			return false, config.StreamConfig{}, errors.New("stream not found")
 		}
 	default:
-		return false, nil, errors.New("unsupported save mode")
+		return false, config.StreamConfig{}, errors.New("unsupported save mode")
 	}
 
 	usedMounts := make(map[string]string)
@@ -106,18 +107,18 @@ func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode)
 		}
 	}
 	if err := validation.ValidateMountUniqueness(sc.StreamUID, sc.MountPath, sc.TranscodeMountPath, usedMounts); err != nil {
-		return false, nil, err
+		return false, config.StreamConfig{}, err
 	}
 
 	if idx >= 0 {
 		sc.Init(idx + 1)
 		cm.cfg.Streams[idx] = sc
-		return false, &cm.cfg.Streams[idx], nil
+		return false, cm.cfg.Streams[idx], nil
 	}
 
 	sc.Init(len(cm.cfg.Streams) + 1)
 	cm.cfg.Streams = append(cm.cfg.Streams, sc)
-	return true, &cm.cfg.Streams[len(cm.cfg.Streams)-1], nil
+	return true, cm.cfg.Streams[len(cm.cfg.Streams)-1], nil
 }
 
 func normalizeForAPI(sc config.StreamConfig, baseArchiveDir string) (config.StreamConfig, error) {
@@ -229,16 +230,17 @@ func (cm *ConfigManager) IsStreamExists(uid string) bool {
 	return false
 }
 
-// FindStreamByUID returns the stream configuration for a given UID.
-func (cm *ConfigManager) FindStreamByUID(uid string) *config.StreamConfig {
+// FindStreamByUID returns a copy of the stream configuration for a given UID.
+// Returns the config and true if found, zero value and false otherwise.
+func (cm *ConfigManager) FindStreamByUID(uid string) (config.StreamConfig, bool) {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
 	for i := range cm.cfg.Streams {
 		if cm.cfg.Streams[i].StreamUID == uid {
-			return &cm.cfg.Streams[i]
+			return cm.cfg.Streams[i], true
 		}
 	}
-	return nil
+	return config.StreamConfig{}, false
 }
 
 // FindIndexByUID returns the index of a stream for a given UID.
