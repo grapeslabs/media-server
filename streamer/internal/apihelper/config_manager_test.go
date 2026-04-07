@@ -33,8 +33,8 @@ func TestSaveStreamAddAndUpdateReplace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveStream(add) failed: %v", err)
 	}
-	if !isNew || stored == nil {
-		t.Fatalf("expected new stream, got isNew=%v stored=%v", isNew, stored)
+	if !isNew {
+		t.Fatalf("expected new stream, got isNew=%v", isNew)
 	}
 	if stored.MountPath != "cam/one" {
 		t.Fatalf("expected normalized mount path cam/one, got %s", stored.MountPath)
@@ -51,8 +51,8 @@ func TestSaveStreamAddAndUpdateReplace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveStream(update) failed: %v", err)
 	}
-	if isNew || stored == nil {
-		t.Fatalf("expected replace existing stream, got isNew=%v stored=%v", isNew, stored)
+	if isNew {
+		t.Fatalf("expected replace existing stream, got isNew=%v", isNew)
 	}
 	if stored.MountPath != "cam/one-upd" {
 		t.Fatalf("expected updated mount path cam/one-upd, got %s", stored.MountPath)
@@ -209,8 +209,8 @@ func TestRemoveFindHelpers(t *testing.T) {
 	if idx := cm.FindIndexByUID("stream1"); idx != 0 {
 		t.Fatalf("expected index 0, got %d", idx)
 	}
-	found := cm.FindStreamByUID("stream1")
-	if found == nil || !strings.EqualFold(found.StreamUID, "stream1") {
+	found, ok := cm.FindStreamByUID("stream1")
+	if !ok || !strings.EqualFold(found.StreamUID, "stream1") {
 		t.Fatalf("expected FindStreamByUID to return stream1, got %#v", found)
 	}
 	if !cm.IsStreamExists("stream1") {

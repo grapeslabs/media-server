@@ -119,8 +119,8 @@ func handleGetStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "stream_uid required"})
 		return
 	}
-	sc := apihelper.GlobalConfigManager.FindStreamByUID(uid)
-	if sc == nil {
+	sc, found := apihelper.GlobalConfigManager.FindStreamByUID(uid)
+	if !found {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
 		return
 	}
@@ -239,7 +239,7 @@ func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := apihelper.GlobalConfigManager.SaveToDisk(); err != nil {
 		logging.Errorf("api.stream.add save_config_err uid=%s remote=%s err=%v", uid, r.RemoteAddr, err)
 	}
-	if isNew && stored != nil {
+	if isNew {
 		go apihelper.StartStream(stored)
 	}
 	logging.Infof("api.stream.add ok uid=%s remote=%s", uid, r.RemoteAddr)
@@ -293,8 +293,8 @@ func handleResumeStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 		return
 	}
-	stored := apihelper.GlobalConfigManager.FindStreamByUID(in.StreamUID)
-	if stored == nil {
+	stored, found := apihelper.GlobalConfigManager.FindStreamByUID(in.StreamUID)
+	if !found {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "internal error"})
 		return
 	}
@@ -340,8 +340,8 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 		return
 	}
-	prev := apihelper.GlobalConfigManager.FindStreamByUID(input.StreamUID)
-	if prev == nil {
+	prev, prevFound := apihelper.GlobalConfigManager.FindStreamByUID(input.StreamUID)
+	if !prevFound {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 		return
 	}
@@ -386,10 +386,8 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := apihelper.GlobalConfigManager.SaveToDisk(); err != nil {
 		logging.Errorf("api.stream.update save_config_err uid=%s remote=%s err=%v", input.StreamUID, r.RemoteAddr, err)
 	}
-	if stored != nil {
-		go apihelper.StartStream(stored)
-	}
-	if oldOutputDir != "" && stored != nil && !sameOutputDirPath(oldOutputDir, stored.OutputDir) {
+	go apihelper.StartStream(stored)
+	if oldOutputDir != "" && !sameOutputDirPath(oldOutputDir, stored.OutputDir) {
 		go removeArchiveDirOnOutputChangeInBackground(input.StreamUID, oldOutputDir)
 	}
 	logging.Infof("api.stream.update ok uid=%s remote=%s", input.StreamUID, r.RemoteAddr)
@@ -411,7 +409,10 @@ func handleDeleteStreamHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "stream_uid required"})
 			return
 		}
-		body, _ := io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			logging.Debugf("api.stream.del body_read_err remote=%s err=%v", r.RemoteAddr, err)
+		}
 		if len(bytes.TrimSpace(body)) > 0 {
 			tmpReq := r.Clone(r.Context())
 			tmpReq.Body = io.NopCloser(bytes.NewReader(body))
@@ -430,9 +431,9 @@ func handleDeleteStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
 		return
 	}
-	sc := apihelper.GlobalConfigManager.FindStreamByUID(uid)
+	sc, scFound := apihelper.GlobalConfigManager.FindStreamByUID(uid)
 	var outDir string
-	if sc != nil {
+	if scFound {
 		outDir = sc.OutputDir
 	}
 

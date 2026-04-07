@@ -42,8 +42,8 @@ func handleRTSPArchiveRequest(w http.ResponseWriter, r *http.Request) {
 	ts, _ := strconv.ParseInt(tsStr, 10, 64)
 	dur, _ := strconv.Atoi(durStr)
 
-	sc := apihelper.GlobalConfigManager.FindStreamByUID(uid)
-	if sc == nil {
+	sc, found := apihelper.GlobalConfigManager.FindStreamByUID(uid)
+	if !found {
 		logging.Debugf("rtsp_archive.stream_not_found uid=%s", uid)
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
 		return
@@ -53,7 +53,7 @@ func handleRTSPArchiveRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mountPath, err := stream.StartArchiveStream(sc, ts, dur)
+	mountPath, err := stream.StartArchiveStream(&sc, ts, dur)
 	if err != nil {
 		logging.Errorf("rtsp_archive.start_error uid=%s ts=%d dur=%d err=%v", uid, ts, dur, err)
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: err.Error()})
