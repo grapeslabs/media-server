@@ -244,9 +244,19 @@ func validateAudioSwitchTailSegment(state *SegmentState, sc *config.StreamConfig
 	return false, noDropReason()
 }
 
+func validateSequenceActiveVideoFormat(state *SegmentState) (bool, dropReason) {
+	if state == nil || !audioTransitionSequenceActive(state) || !state.SegmentActiveVideoFormatChanged {
+		return false, noDropReason()
+	}
+	return true, newDropReason(dropVideoFormat, "invalid transition sequence segment (active_video_format_changed=%t)", state.SegmentActiveVideoFormatChanged)
+}
+
 func validateSequenceActiveSegment(state *SegmentState, dur float64) (bool, dropReason) {
 	if state == nil || !audioTransitionSequenceActive(state) {
 		return false, noDropReason()
+	}
+	if state.SegmentActiveVideoFormatChanged {
+		return true, newDropReason(dropVideoFormat, "invalid transition sequence segment (active_video_format_changed=%t)", state.SegmentActiveVideoFormatChanged)
 	}
 
 	validPkts, invalidPkts := segmentTransitionValidationStats(state)
@@ -275,8 +285,7 @@ func shouldDropTransitionSegment(state *SegmentState, sc *config.StreamConfig, d
 		return true, reason.message
 	}
 
-	if sequenceActive && state.SegmentActiveVideoFormatChanged {
-		reason := newDropReason(dropVideoFormat, "invalid transition sequence segment (active_video_format_changed=%t)", state.SegmentActiveVideoFormatChanged)
+	if drop, reason := validateSequenceActiveVideoFormat(state); drop {
 		return true, reason.message
 	}
 

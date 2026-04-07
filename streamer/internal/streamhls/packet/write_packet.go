@@ -47,7 +47,6 @@ func WritePacket(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 	if segState == nil {
 		return nil
 	}
-	phase := hlswriter.RefreshLifecyclePhase(segState)
 	r.LockHLSWrite()
 	defer r.UnlockHLSWrite()
 
@@ -94,7 +93,7 @@ func WritePacket(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 		}
 	}
 
-	phase = hlswriter.RefreshLifecyclePhase(segState)
+	phase := hlswriter.RefreshLifecyclePhase(segState)
 	if isVideo && phase == hlswriter.SegmentPhasePrimingAudio {
 		bufferPendingVideo(segState, s, pkt)
 		if tryStartSegmentWithAudioSync(r, segState, streams, sc) {
