@@ -133,7 +133,8 @@ Notes:
 - if `stream_uid` is omitted, server generates UUID;
 - if `enable_hls=true` and `output_dir` omitted, server uses `base_archive_dir/stream_uid`;
 - if `archive_disabled=true`, archive/timeshift endpoints are unavailable and only live segments are retained; `depthHours` is ignored;
-- at least one of `enable_hls` or `enable_rtsp` must be true.
+- at least one of `enable_hls` or `enable_rtsp` must be true;
+- stream start is asynchronous; if stream config is changed or removed before async start executes, outdated start is skipped.
 
 Response `200`:
 
@@ -152,7 +153,8 @@ Replaces existing stream settings (full update model).
 
 - `stream_uid` is required;
 - stream must already exist;
-- omitted optional fields reset to defaults/empty according to normalization rules.
+- omitted optional fields reset to defaults/empty according to normalization rules;
+- restart is asynchronous; only the latest saved config snapshot is allowed to start.
 
 Request body example:
 

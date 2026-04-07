@@ -251,7 +251,7 @@ func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		logging.Errorf("api.stream.add save_config_err uid=%s remote=%s err=%v", uid, r.RemoteAddr, err)
 	}
 	if isNew {
-		go apihelper.StartStream(stored)
+		go apihelper.StartStreamWithSnapshot(cm, stored)
 	}
 	logging.Infof("api.stream.add ok uid=%s remote=%s", uid, r.RemoteAddr)
 	writeJSON(w, http.StatusOK, apiResponse{Status: "ok", Data: map[string]string{"stream_uid": uid}})
@@ -317,7 +317,7 @@ func handleResumeStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "internal error"})
 		return
 	}
-	go apihelper.StartStream(stored)
+	go apihelper.StartStreamWithSnapshot(cm, stored)
 	logging.Infof("api.stream.resume ok uid=%s remote=%s", in.StreamUID, r.RemoteAddr)
 	writeJSON(w, http.StatusOK, apiResponse{Status: "ok"})
 }
@@ -409,7 +409,7 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := cm.SaveToDisk(); err != nil {
 		logging.Errorf("api.stream.update save_config_err uid=%s remote=%s err=%v", input.StreamUID, r.RemoteAddr, err)
 	}
-	go apihelper.StartStream(stored)
+	go apihelper.StartStreamWithSnapshot(cm, stored)
 	if oldOutputDir != "" && !sameOutputDirPath(oldOutputDir, stored.OutputDir) {
 		go removeArchiveDirOnOutputChangeInBackground(input.StreamUID, oldOutputDir)
 	}
