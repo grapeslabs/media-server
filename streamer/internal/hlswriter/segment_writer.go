@@ -309,6 +309,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 	state.LastStartupWarn = time.Time{}
 	state.MuxWriteErrStreak = 0
 	state.LastMuxWriteErrLog = time.Time{}
+	RefreshLifecyclePhase(state)
 
 	logging.Debugf("startNewSegment: start=%.3f hour=%s tmp=%s", state.StartPTS, state.CurrentHourRel, tmpPath)
 	return nil

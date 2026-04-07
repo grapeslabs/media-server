@@ -25,6 +25,16 @@ const (
 	audioSyncSuppressMax         = 2 * time.Minute
 )
 
+type SegmentLifecyclePhase int
+
+const (
+	SegmentPhaseClosed SegmentLifecyclePhase = iota
+	SegmentPhasePrimingKeyframe
+	SegmentPhasePrimingAudio
+	SegmentPhaseWriting
+	SegmentPhaseRotating
+)
+
 // runtime state of the current HLS muxer and writer.
 type SegmentState struct {
 	Ctx                        *astiav.FormatContext
@@ -60,6 +70,7 @@ type SegmentState struct {
 	WaitingForAudioSync        bool
 	WaitingAudioSince          time.Time
 	AudioSyncSuppressedUntil   time.Time
+	LifecyclePhase             SegmentLifecyclePhase
 	PendingKeyPTS              float64
 	VideoTimeShiftSec          float64
 	LastVideoSec               float64
