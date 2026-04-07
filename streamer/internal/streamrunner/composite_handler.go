@@ -1,6 +1,10 @@
 package streamrunner
 
 import (
+	"runtime/debug"
+	"strings"
+	"videostream/internal/logging"
+
 	"github.com/asticode/go-astiav"
 )
 
@@ -21,7 +25,7 @@ func NewCompositeHandler(h []StreamHandler) *CompositeHandler {
 func (c *CompositeHandler) HandlePacket(pkt *astiav.Packet, s *StreamState, r *StreamRunner) {
 	for _, hh := range c.handlers {
 		func(h StreamHandler) {
-			defer func() { _ = recover() }()
+			defer recoverCompositePanic("HandlePacket", h)
 			h.HandlePacket(pkt, s, r)
 		}(hh)
 	}
@@ -31,8 +35,17 @@ func (c *CompositeHandler) HandlePacket(pkt *astiav.Packet, s *StreamState, r *S
 func (c *CompositeHandler) Flush(r *StreamRunner) {
 	for _, hh := range c.handlers {
 		func(h StreamHandler) {
-			defer func() { _ = recover() }()
+			defer recoverCompositePanic("Flush", h)
 			h.Flush(r)
 		}(hh)
 	}
+}
+
+func recoverCompositePanic(op string, h StreamHandler) {
+	rec := recover()
+	if rec == nil {
+		return
+	}
+	stack := strings.TrimSpace(string(debug.Stack()))
+	logging.Errorf("streamrunner.composite panic recovered op=%s handler=%T panic=%v stack=%s", op, h, rec, stack)
 }
