@@ -1,6 +1,10 @@
 package hlswriter
 
-import "github.com/asticode/go-astiav"
+import (
+	"time"
+
+	"github.com/asticode/go-astiav"
+)
 
 func freePacketLists(lists map[int][]*astiav.Packet) {
 	for _, list := range lists {
@@ -41,4 +45,73 @@ func ClearPacketFreshnessState(state *SegmentState) {
 	state.NoTSVideoLastWall = nil
 	state.NoTSVideoLastBase = nil
 	state.NoTSVideoLastLog = nil
+}
+
+func resetMuxerIOState(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.Ctx = nil
+	state.Pb = nil
+	state.File = nil
+	state.StreamMap = nil
+	state.OutStreamMedia = nil
+	state.StartPTS = 0
+	state.FirstPTS = 0
+	state.LastPTS = 0
+	state.LastPtsUnits = nil
+	state.LastMuxerDts = nil
+	state.LastMuxerPts = nil
+}
+
+func resetSegmentTimingState(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.LastVideoSec = 0
+	state.LastAudioSec = 0
+}
+
+func resetSegmentWaitState(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.WaitingForAudioSync = false
+	state.WaitingAudioSince = time.Time{}
+	state.WaitingForKeyframe = false
+	state.WaitingKeyframeSince = time.Time{}
+	state.PendingKeyPTS = 0
+	state.VideoTimeShiftSec = 0
+	state.VideoConfigWaitSince = time.Time{}
+}
+
+func resetSegmentStartupState(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.StartupWaitSince = time.Time{}
+	state.LastStartupWarn = time.Time{}
+	state.MuxWriteErrStreak = 0
+	state.LastMuxWriteErrLog = time.Time{}
+}
+
+func resetSegmentCounters(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.SegmentVideoPkts = 0
+	state.SegmentAudioPkts = 0
+	state.SegmentFirstVideo = 0
+	state.SegmentLastVideo = 0
+	state.SegmentFirstAudio = 0
+	state.SegmentLastAudio = 0
+}
+
+func resetSegmentVideoStartFlags(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.SegmentFirstVideoWritten = false
+	state.SegmentFirstVideoHasParamSets = false
+	state.SegmentFirstVideoIsKey = false
 }

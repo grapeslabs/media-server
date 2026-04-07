@@ -404,38 +404,12 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 			sc.StreamUID, state.TmpPath, dur, dropReason)
 		_ = os.Remove(state.TmpPath)
 		state.Ctx.Free()
-		state.Ctx = nil
-		state.File = nil
-		state.StreamMap = nil
-		state.OutStreamMedia = nil
-		state.StartPTS = 0
-		state.FirstPTS = 0
-		state.LastPTS = 0
-		state.LastPtsUnits = nil
-		state.LastMuxerDts = nil
-		state.LastMuxerPts = nil
-		state.LastVideoSec = 0
-		state.LastAudioSec = 0
-		state.WaitingForAudioSync = false
-		state.WaitingAudioSince = time.Time{}
-		state.WaitingForKeyframe = false
-		state.WaitingKeyframeSince = time.Time{}
-		state.PendingKeyPTS = 0
-		state.VideoTimeShiftSec = 0
-		state.VideoConfigWaitSince = time.Time{}
-		state.StartupWaitSince = time.Time{}
-		state.LastStartupWarn = time.Time{}
-		state.MuxWriteErrStreak = 0
-		state.LastMuxWriteErrLog = time.Time{}
-		state.SegmentVideoPkts = 0
-		state.SegmentAudioPkts = 0
-		state.SegmentFirstVideo = 0
-		state.SegmentLastVideo = 0
-		state.SegmentFirstAudio = 0
-		state.SegmentLastAudio = 0
-		state.SegmentFirstVideoWritten = false
-		state.SegmentFirstVideoHasParamSets = false
-		state.SegmentFirstVideoIsKey = false
+		resetMuxerIOState(state)
+		resetSegmentTimingState(state)
+		resetSegmentWaitState(state)
+		resetSegmentStartupState(state)
+		resetSegmentCounters(state)
+		resetSegmentVideoStartFlags(state)
 		state.PendingDiscontinuity = true
 		state.PendingAudioSwitchTransition = true
 		state.PendingAudioSwitchRollback = false
@@ -453,35 +427,11 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		logging.Debugf("CloseCurrentSegment: skipping tiny/empty segment %s dur=%.3f bytes=%d (will NOT write)", state.TmpPath, dur, dataSize)
 		_ = os.Remove(state.TmpPath)
 		state.Ctx.Free()
-		state.Ctx = nil
-		state.File = nil
-		state.StreamMap = nil
-		state.OutStreamMedia = nil
-		state.StartPTS = 0
-		state.FirstPTS = 0
-		state.LastPTS = 0
-		state.LastPtsUnits = nil
-		state.LastMuxerDts = nil
-		state.LastMuxerPts = nil
-		state.LastVideoSec = 0
-		state.LastAudioSec = 0
-		state.WaitingForAudioSync = false
-		state.WaitingAudioSince = time.Time{}
-		state.WaitingForKeyframe = false
-		state.WaitingKeyframeSince = time.Time{}
-		state.PendingKeyPTS = 0
-		state.VideoTimeShiftSec = 0
-		state.VideoConfigWaitSince = time.Time{}
-		state.StartupWaitSince = time.Time{}
-		state.LastStartupWarn = time.Time{}
-		state.MuxWriteErrStreak = 0
-		state.LastMuxWriteErrLog = time.Time{}
-		state.SegmentVideoPkts = 0
-		state.SegmentAudioPkts = 0
-		state.SegmentFirstVideo = 0
-		state.SegmentLastVideo = 0
-		state.SegmentFirstAudio = 0
-		state.SegmentLastAudio = 0
+		resetMuxerIOState(state)
+		resetSegmentTimingState(state)
+		resetSegmentWaitState(state)
+		resetSegmentStartupState(state)
+		resetSegmentCounters(state)
 		return
 	}
 
@@ -489,35 +439,11 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		logging.Debugf("CloseCurrentSegment: skipping short segment %s dur=%.3f bytes=%d (will NOT write)", state.TmpPath, dur, dataSize)
 		_ = os.Remove(state.TmpPath)
 		state.Ctx.Free()
-		state.Ctx = nil
-		state.File = nil
-		state.StreamMap = nil
-		state.OutStreamMedia = nil
-		state.StartPTS = 0
-		state.FirstPTS = 0
-		state.LastPTS = 0
-		state.LastPtsUnits = nil
-		state.LastMuxerDts = nil
-		state.LastMuxerPts = nil
-		state.LastVideoSec = 0
-		state.LastAudioSec = 0
-		state.WaitingForAudioSync = false
-		state.WaitingAudioSince = time.Time{}
-		state.WaitingForKeyframe = false
-		state.WaitingKeyframeSince = time.Time{}
-		state.PendingKeyPTS = 0
-		state.VideoTimeShiftSec = 0
-		state.VideoConfigWaitSince = time.Time{}
-		state.StartupWaitSince = time.Time{}
-		state.LastStartupWarn = time.Time{}
-		state.MuxWriteErrStreak = 0
-		state.LastMuxWriteErrLog = time.Time{}
-		state.SegmentVideoPkts = 0
-		state.SegmentAudioPkts = 0
-		state.SegmentFirstVideo = 0
-		state.SegmentLastVideo = 0
-		state.SegmentFirstAudio = 0
-		state.SegmentLastAudio = 0
+		resetMuxerIOState(state)
+		resetSegmentTimingState(state)
+		resetSegmentWaitState(state)
+		resetSegmentStartupState(state)
+		resetSegmentCounters(state)
 		return
 	}
 
