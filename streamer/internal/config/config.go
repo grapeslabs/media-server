@@ -37,6 +37,7 @@ type StreamConfig struct {
 // overall application configuration.
 type Config struct {
 	RTSPAddress                string         `toml:"rtsp_address"`
+	RTSPWriteQueueSize         int            `toml:"rtsp_write_queue_size"`
 	Streams                    []StreamConfig `toml:"streams"`
 	APIType                    string         `toml:"api_type"`
 	LogLevel                   string         `toml:"log_level"`
@@ -70,6 +71,7 @@ type Config struct {
 
 type rawConfig struct {
 	RTSPAddress                string           `toml:"rtsp_address"`
+	RTSPWriteQueueSize         *int             `toml:"rtsp_write_queue_size"`
 	Streams                    []toml.Primitive `toml:"streams"`
 	APIType                    string           `toml:"api_type"`
 	LogLevel                   string           `toml:"log_level"`
@@ -209,6 +211,7 @@ func writeConfigFile(path string, cfg *Config) error {
 func defaultConfig() *Config {
 	return &Config{
 		RTSPAddress:                ":8554",
+		RTSPWriteQueueSize:         16384,
 		Streams:                    []StreamConfig{},
 		APIType:                    "unix",
 		LogLevel:                   "info",
@@ -244,6 +247,9 @@ func defaultConfig() *Config {
 func mergeServerConfig(dst *Config, src rawConfig) {
 	if strings.TrimSpace(src.RTSPAddress) != "" {
 		dst.RTSPAddress = strings.TrimSpace(src.RTSPAddress)
+	}
+	if src.RTSPWriteQueueSize != nil {
+		dst.RTSPWriteQueueSize = *src.RTSPWriteQueueSize
 	}
 	if strings.TrimSpace(src.APIType) != "" {
 		dst.APIType = strings.ToLower(strings.TrimSpace(src.APIType))
@@ -363,6 +369,12 @@ func validateServerConfig(cfg *Config) error {
 	}
 	if strings.TrimSpace(cfg.RTSPAddress) == "" {
 		return fmt.Errorf("rtsp_address is required")
+	}
+	if cfg.RTSPWriteQueueSize <= 0 {
+		return fmt.Errorf("rtsp_write_queue_size must be > 0")
+	}
+	if (cfg.RTSPWriteQueueSize & (cfg.RTSPWriteQueueSize - 1)) != 0 {
+		return fmt.Errorf("rtsp_write_queue_size must be a power of two")
 	}
 	baseArchiveDir, err := validation.ValidateOutputDir(cfg.BaseArchiveDir)
 	if err != nil {

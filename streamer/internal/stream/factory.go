@@ -15,11 +15,6 @@ import (
 
 var GlobalFactory *StreamFactory
 
-const (
-	// Large queue sizes can retain substantial RTP payload memory under slow readers.
-	rtspWriteQueueSize = 16384
-)
-
 // manages the lifecycle of StreamRunners and the RTSP server.
 type StreamFactory struct {
 	server     *gortsplib.Server
@@ -41,10 +36,11 @@ type streamUIDLock struct {
 // initializes and starts the global stream factory.
 func NewStreamFactory(cfg *config.Config, done chan struct{}, handlers []StreamHandler) (*StreamFactory, error) {
 	handler := &rtsp.ServerHandler{}
+	writeQueueSize := cfg.RTSPWriteQueueSize
 	server := &gortsplib.Server{
 		Handler:        handler,
 		RTSPAddress:    cfg.RTSPAddress,
-		WriteQueueSize: rtspWriteQueueSize,
+		WriteQueueSize: writeQueueSize,
 	}
 
 	if err := server.Start(); err != nil {
