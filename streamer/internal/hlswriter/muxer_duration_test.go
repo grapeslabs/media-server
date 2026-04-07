@@ -159,8 +159,10 @@ func TestDeriveSegmentDurationSkipsWallOverrideOnPendingDiscontinuity(t *testing
 
 func TestShouldForceDiscontinuityByCodecSignature(t *testing.T) {
 	state := &SegmentState{
-		LastPublishedCodecSignature:    "a:86017:48000:2|v:27:1920:1080",
-		HasLastPublishedCodecSignature: true,
+		SegmentPublicationState: SegmentPublicationState{
+			LastPublishedCodecSignature:    "a:86017:48000:2|v:27:1920:1080",
+			HasLastPublishedCodecSignature: true,
+		},
 	}
 
 	if !shouldForceDiscontinuityByCodecSignature(state, "a:86016:44100:2|v:27:1280:720") {

@@ -25,7 +25,9 @@ func TestWritePacketAudioCodecSwitchSequenceSetsTransitionAndRollback(t *testing
 	}
 
 	segState := &hlswriter.SegmentState{
-		LastPublishedCodecSignature: "a:86018:48000:2",
+		SegmentPublicationState: hlswriter.SegmentPublicationState{
+			LastPublishedCodecSignature: "a:86018:48000:2",
+		},
 	}
 	rt := &testRuntime{
 		running: true,

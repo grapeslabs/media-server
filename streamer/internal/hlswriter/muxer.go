@@ -35,6 +35,33 @@ const (
 	SegmentPhaseRotating
 )
 
+type SegmentHealthState struct {
+	StartSegmentFailStreak  int
+	LastStartSegmentFail    time.Time
+	LastStartSegmentFailLog time.Time
+
+	InvalidAVDropStreak    int
+	LastInvalidAVDrop      time.Time
+	NeedInputReconnect     bool
+	NeedInputReconnectInfo string
+
+	CorruptInputStreak     int
+	LastCorruptInputAt     time.Time
+	LastCorruptInputLog    time.Time
+	LastCorruptInputMedia  astiav.MediaType
+	LastCorruptInputStream int
+
+	MuxWriteErrStreak  int
+	LastMuxWriteErrLog time.Time
+}
+
+type SegmentPublicationState struct {
+	CompletedSegments              int64
+	LastCompletedAt                time.Time
+	LastPublishedCodecSignature    string
+	HasLastPublishedCodecSignature bool
+}
+
 // runtime state of the current HLS muxer and writer.
 type SegmentState struct {
 	Ctx                        *astiav.FormatContext
@@ -127,29 +154,9 @@ type SegmentState struct {
 	SegmentActiveVideoFormatChanged bool
 	SegmentVideoTSCorrections       int64
 	SegmentAudioTSCorrections       int64
-	CompletedSegments               int64
-	LastCompletedAt                 time.Time
 
-	StartSegmentFailStreak  int
-	LastStartSegmentFail    time.Time
-	LastStartSegmentFailLog time.Time
-
-	InvalidAVDropStreak    int
-	LastInvalidAVDrop      time.Time
-	NeedInputReconnect     bool
-	NeedInputReconnectInfo string
-
-	CorruptInputStreak     int
-	LastCorruptInputAt     time.Time
-	LastCorruptInputLog    time.Time
-	LastCorruptInputMedia  astiav.MediaType
-	LastCorruptInputStream int
-
-	MuxWriteErrStreak  int
-	LastMuxWriteErrLog time.Time
-
-	LastPublishedCodecSignature    string
-	HasLastPublishedCodecSignature bool
+	SegmentHealthState
+	SegmentPublicationState
 }
 
 type TimelineState struct {

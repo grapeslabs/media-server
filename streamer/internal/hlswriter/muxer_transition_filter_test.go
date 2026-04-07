@@ -455,8 +455,10 @@ func TestShouldDropTransitionSegmentDropsTransitionSequenceWithInvalidAudio(t *t
 
 func TestSuppressReconnectForTransitionDrop(t *testing.T) {
 	state := &SegmentState{
-		NeedInputReconnect:     true,
-		NeedInputReconnectInfo: "unstable switch transition",
+		SegmentHealthState: SegmentHealthState{
+			NeedInputReconnect:     true,
+			NeedInputReconnectInfo: "unstable switch transition",
+		},
 	}
 
 	suppressReconnectForTransitionDrop(state)

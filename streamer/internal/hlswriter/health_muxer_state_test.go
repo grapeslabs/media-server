@@ -89,8 +89,10 @@ func TestMarkInvalidAVSegmentTriggersReconnect(t *testing.T) {
 
 func TestMarkInvalidAVSegmentResetsWindow(t *testing.T) {
 	state := &SegmentState{
-		InvalidAVDropStreak: 5,
-		LastInvalidAVDrop:   time.Now().Add(-(invalidAVDropWindow + 5*time.Second)),
+		SegmentHealthState: SegmentHealthState{
+			InvalidAVDropStreak: 5,
+			LastInvalidAVDrop:   time.Now().Add(-(invalidAVDropWindow + 5*time.Second)),
+		},
 	}
 
 	markInvalidAVSegment(state, "new invalid segment")
@@ -101,10 +103,12 @@ func TestMarkInvalidAVSegmentResetsWindow(t *testing.T) {
 
 func TestClearInvalidAVSegmentStateResetsFlags(t *testing.T) {
 	state := &SegmentState{
-		InvalidAVDropStreak:    2,
-		LastInvalidAVDrop:      time.Now(),
-		NeedInputReconnect:     true,
-		NeedInputReconnectInfo: "some reason",
+		SegmentHealthState: SegmentHealthState{
+			InvalidAVDropStreak:    2,
+			LastInvalidAVDrop:      time.Now(),
+			NeedInputReconnect:     true,
+			NeedInputReconnectInfo: "some reason",
+		},
 	}
 
 	clearInvalidAVSegmentState(state)
@@ -142,9 +146,11 @@ func TestMarkCorruptInputPacketTriggersReconnect(t *testing.T) {
 
 func TestMarkCorruptInputPacketResetsWindow(t *testing.T) {
 	state := &SegmentState{
-		CorruptInputStreak:  5,
-		LastCorruptInputAt:  time.Now().Add(-(corruptInputWindow + time.Second)),
-		LastCorruptInputLog: time.Now(),
+		SegmentHealthState: SegmentHealthState{
+			CorruptInputStreak:  5,
+			LastCorruptInputAt:  time.Now().Add(-(corruptInputWindow + time.Second)),
+			LastCorruptInputLog: time.Now(),
+		},
 	}
 
 	MarkCorruptInputPacket(state, &config.StreamConfig{}, astiav.MediaTypeAudio, 1)
@@ -161,11 +167,13 @@ func TestMarkCorruptInputPacketResetsWindow(t *testing.T) {
 
 func TestClearCorruptInputPacketStateResetsCounters(t *testing.T) {
 	state := &SegmentState{
-		CorruptInputStreak:     3,
-		LastCorruptInputAt:     time.Now(),
-		LastCorruptInputLog:    time.Now(),
-		LastCorruptInputMedia:  astiav.MediaTypeVideo,
-		LastCorruptInputStream: 7,
+		SegmentHealthState: SegmentHealthState{
+			CorruptInputStreak:     3,
+			LastCorruptInputAt:     time.Now(),
+			LastCorruptInputLog:    time.Now(),
+			LastCorruptInputMedia:  astiav.MediaTypeVideo,
+			LastCorruptInputStream: 7,
+		},
 	}
 
 	clearCorruptInputPacketState(state)
