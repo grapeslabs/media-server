@@ -47,6 +47,7 @@ func WritePacket(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 	if segState == nil {
 		return nil
 	}
+	phase := hlswriter.RefreshLifecyclePhase(segState)
 	r.LockHLSWrite()
 	defer r.UnlockHLSWrite()
 
@@ -93,7 +94,8 @@ func WritePacket(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 		}
 	}
 
-	if isVideo && segState.WaitingForAudioSync {
+	phase = hlswriter.RefreshLifecyclePhase(segState)
+	if isVideo && phase == hlswriter.SegmentPhasePrimingAudio {
 		bufferPendingVideo(segState, s, pkt)
 		if tryStartSegmentWithAudioSync(r, segState, streams, sc) {
 			return nil
@@ -108,6 +110,7 @@ func WritePacket(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 		segState.WaitingAudioSince = time.Time{}
 		segState.PendingKeyPTS = 0
 		segState.AudioSyncSuppressedUntil = now.Add(audioSyncSuppressionDuration(sc))
+		phase = hlswriter.RefreshLifecyclePhase(segState)
 		uid := ""
 		if sc != nil {
 			uid = sc.StreamUID
@@ -117,14 +120,15 @@ func WritePacket(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 	}
 
 	if !isVideo && hasVideo {
-		if segState.WaitingForAudioSync {
+		phase = hlswriter.RefreshLifecyclePhase(segState)
+		if phase == hlswriter.SegmentPhasePrimingAudio {
 			bufferPendingAudio(segState, s, pkt)
 			if !tryStartSegmentWithAudioSync(r, segState, streams, sc) {
 				maybeLogStartupBlocked(segState, sc, now, "waiting for audio while syncing", startupWaited, false, hasAudio)
 			}
 			return nil
 		}
-		if segState.WaitingForKeyframe || segState.Ctx == nil ||
+		if phase == hlswriter.SegmentPhasePrimingKeyframe || phase == hlswriter.SegmentPhaseClosed || segState.Ctx == nil ||
 			segState.LastVideoSec <= 0 || (segState.StartPTS > 0 && segState.LastVideoSec < segState.StartPTS-1e-3) {
 			bufferPendingAudio(segState, s, pkt)
 			if !forceStartup {
@@ -193,13 +197,15 @@ afterAudioCodecProbe:
 			if projectedSec, ok := projectedPacketSecForSegmentStart(segState, s.InputStream.Index(), base, expectedDelta, num, den, false); ok {
 				keyPtsSec = projectedSec
 			}
-			if !segState.WaitingForAudioSync {
+			phase = hlswriter.RefreshLifecyclePhase(segState)
+			if phase != hlswriter.SegmentPhasePrimingAudio {
 				segState.PendingKeyPTS = keyPtsSec
 				segState.WaitingForAudioSync = true
 				segState.WaitingAudioSince = time.Now()
 				segState.VideoTimeShiftSec = 0
 				segState.WaitingForKeyframe = false
 				segState.WaitingKeyframeSince = time.Time{}
+				phase = hlswriter.RefreshLifecyclePhase(segState)
 			}
 			bufferPendingVideo(segState, s, pkt)
 			tryStartSegmentWithAudioSync(r, segState, streams, sc)
@@ -598,11 +604,13 @@ afterAudioCodecProbe:
 		if segState.WaitingKeyframeSince.IsZero() {
 			segState.WaitingKeyframeSince = time.Now()
 		}
+		phase = hlswriter.RefreshLifecyclePhase(segState)
 	}
 	if needDiscontinuity && hasVideo && !isVideo && !(audioCodecChange || timingDiscontinuity) {
 		needDiscontinuity = false
 	}
-	if segState.WaitingForKeyframe && hasVideo {
+	phase = hlswriter.RefreshLifecyclePhase(segState)
+	if phase == hlswriter.SegmentPhasePrimingKeyframe && hasVideo {
 		if !isVideo || !isVideoBoundaryStartPacket(pkt, s) {
 			if !isVideo {
 				bufferPendingAudio(segState, s, pkt)
@@ -614,6 +622,7 @@ afterAudioCodecProbe:
 		}
 		segState.WaitingForKeyframe = false
 		segState.WaitingKeyframeSince = time.Time{}
+		phase = hlswriter.RefreshLifecyclePhase(segState)
 	}
 	if segState.Ctx == nil && hasVideo {
 		if !isVideo || !isKey {
@@ -719,12 +728,14 @@ afterAudioCodecProbe:
 					segState.VideoTimeShiftSec = 0
 					segState.WaitingForKeyframe = false
 					segState.WaitingKeyframeSince = time.Time{}
+					phase = hlswriter.RefreshLifecyclePhase(segState)
 				}
 			} else if hasVideo {
 				segState.WaitingForKeyframe = true
 				if segState.WaitingKeyframeSince.IsZero() {
 					segState.WaitingKeyframeSince = time.Now()
 				}
+				phase = hlswriter.RefreshLifecyclePhase(segState)
 			}
 		} else {
 			bufferPendingAudio(segState, s, pkt)
@@ -759,6 +770,7 @@ afterAudioCodecProbe:
 		segState.WaitingForKeyframe = false
 		segState.WaitingKeyframeSince = time.Time{}
 		segState.PendingKeyPTS = 0
+		phase = hlswriter.RefreshLifecyclePhase(segState)
 
 		err := hlswriter.StartNewSegment(segStart, inStreams, sc, segState)
 		if err != nil {
@@ -788,27 +800,32 @@ afterAudioCodecProbe:
 	}
 	segState.LastPtsUnits[s.InputStream.Index()] = units
 
-	if !segState.RotationReq && sc != nil && isVideo && pts-segState.StartPTS >= float64(sc.SegmentDuration) {
+	phase = hlswriter.RefreshLifecyclePhase(segState)
+	if phase != hlswriter.SegmentPhaseRotating && sc != nil && isVideo && pts-segState.StartPTS >= float64(sc.SegmentDuration) {
 		segState.RotationReq = true
+		phase = hlswriter.RefreshLifecyclePhase(segState)
 	}
 
-	if segState.RotationReq && isVideo && isKey {
+	if phase == hlswriter.SegmentPhaseRotating && isVideo && isKey {
 		newStart := segmentStartForPacket(pts, sc, hasVideo, isVideo, isKey)
 
 		if newStart > segState.StartPTS {
 			hlswriter.CloseCurrentSegment(segState, sc, newStart)
 			if shouldDeferImmediateSegmentRestart(segState) {
 				segState.RotationReq = false
+				phase = hlswriter.RefreshLifecyclePhase(segState)
 				return nil
 			}
 
 			inStreams := buildSegmentInputStreams(segState, streams, sc)
 			if len(inStreams) == 0 {
 				segState.RotationReq = false
+				phase = hlswriter.RefreshLifecyclePhase(segState)
 				return nil
 			}
 			if !transitionStartCandidateConsistent(segState, streams, sc) {
 				segState.RotationReq = false
+				phase = hlswriter.RefreshLifecyclePhase(segState)
 				return nil
 			}
 
@@ -818,10 +835,12 @@ afterAudioCodecProbe:
 			segState.WaitingForKeyframe = false
 			segState.WaitingKeyframeSince = time.Time{}
 			segState.PendingKeyPTS = 0
+			phase = hlswriter.RefreshLifecyclePhase(segState)
 
 			if err := hlswriter.StartNewSegment(newStart, inStreams, sc, segState); err != nil {
 				segState.StartPTS = newStart
 				segState.RotationReq = false
+				phase = hlswriter.RefreshLifecyclePhase(segState)
 				osRemoveSafe(segState.TmpPath)
 				reportStartSegmentFailure(r, segState, sc, newStart, "rotation", err)
 				return nil
@@ -835,6 +854,7 @@ afterAudioCodecProbe:
 			segState.MuxWriteErrStreak = 0
 			segState.LastMuxWriteErrLog = time.Time{}
 			segState.RotationReq = false
+			phase = hlswriter.RefreshLifecyclePhase(segState)
 		}
 	}
 
