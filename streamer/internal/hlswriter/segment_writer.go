@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"videostream/internal/config"
-	"videostream/internal/hlsarchive"
 	"videostream/internal/hlsbitrate"
 	"videostream/internal/logging"
 	"videostream/internal/mediaaudio"
@@ -403,48 +402,19 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		suppressReconnectForTransitionDrop(state)
 		logging.Warnf("CloseCurrentSegment: dropping transition segment uid=%s path=%s dur=%.3fs reason=%s",
 			sc.StreamUID, state.TmpPath, dur, dropReason)
-		_ = os.Remove(state.TmpPath)
-		state.Ctx.Free()
-		resetMuxerIOState(state)
-		resetSegmentTimingState(state)
-		resetSegmentWaitState(state)
-		resetSegmentStartupState(state)
-		resetSegmentCounters(state)
-		resetSegmentVideoStartFlags(state)
-		state.PendingDiscontinuity = true
-		state.PendingAudioSwitchTransition = true
-		state.PendingAudioSwitchRollback = false
-		state.DiscontinuityResetDone = false
-		state.WaitingForKeyframe = waitForVideoBoundary
-		if waitForVideoBoundary {
-			state.WaitingKeyframeSince = time.Now()
-		} else {
-			state.WaitingKeyframeSince = time.Time{}
-		}
+		finalizeTransitionDrop(state, waitForVideoBoundary)
 		return
 	}
 
 	if dataSize == 0 {
 		logging.Debugf("CloseCurrentSegment: skipping tiny/empty segment %s dur=%.3f bytes=%d (will NOT write)", state.TmpPath, dur, dataSize)
-		_ = os.Remove(state.TmpPath)
-		state.Ctx.Free()
-		resetMuxerIOState(state)
-		resetSegmentTimingState(state)
-		resetSegmentWaitState(state)
-		resetSegmentStartupState(state)
-		resetSegmentCounters(state)
+		discardCurrentSegment(state, true, false, false)
 		return
 	}
 
 	if dur < minSegmentDurationSec {
 		logging.Debugf("CloseCurrentSegment: skipping short segment %s dur=%.3f bytes=%d (will NOT write)", state.TmpPath, dur, dataSize)
-		_ = os.Remove(state.TmpPath)
-		state.Ctx.Free()
-		resetMuxerIOState(state)
-		resetSegmentTimingState(state)
-		resetSegmentWaitState(state)
-		resetSegmentStartupState(state)
-		resetSegmentCounters(state)
+		discardCurrentSegment(state, true, false, false)
 		return
 	}
 
@@ -458,38 +428,7 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 			markInvalidAVSegment(state, reason)
 			logging.Warnf("CloseCurrentSegment: dropping segment with insane duration uid=%s path=%s dur=%.3fs target=%ds",
 				sc.StreamUID, state.TmpPath, dur, sc.SegmentDuration)
-			_ = os.Remove(state.TmpPath)
-			state.Ctx.Free()
-			state.Ctx = nil
-			state.File = nil
-			state.StreamMap = nil
-			state.OutStreamMedia = nil
-			state.StartPTS = 0
-			state.FirstPTS = 0
-			state.LastPTS = 0
-			state.LastPtsUnits = nil
-			state.LastMuxerDts = nil
-			state.LastMuxerPts = nil
-			state.LastVideoSec = 0
-			state.LastAudioSec = 0
-			state.WaitingForAudioSync = false
-			state.WaitingAudioSince = time.Time{}
-			state.WaitingForKeyframe = false
-			state.WaitingKeyframeSince = time.Time{}
-			state.PendingKeyPTS = 0
-			state.VideoTimeShiftSec = 0
-			state.StartupWaitSince = time.Time{}
-			state.LastStartupWarn = time.Time{}
-			state.MuxWriteErrStreak = 0
-			state.LastMuxWriteErrLog = time.Time{}
-			state.SegmentVideoPkts = 0
-			state.SegmentAudioPkts = 0
-			state.SegmentFirstVideo = 0
-			state.SegmentLastVideo = 0
-			state.SegmentFirstAudio = 0
-			state.SegmentLastAudio = 0
-			state.PendingDiscontinuity = true
-			state.DiscontinuityResetDone = false
+			discardCurrentSegment(state, true, false, true)
 			return
 		}
 	}
@@ -521,37 +460,7 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 					markInvalidAVSegment(state, reason)
 					logging.Warnf("CloseCurrentSegment: dropping invalid A/V segment %s video_pkts=%d audio_pkts=%d",
 						state.TmpPath, state.SegmentVideoPkts, state.SegmentAudioPkts)
-					_ = os.Remove(state.TmpPath)
-					state.Ctx.Free()
-					state.Ctx = nil
-					state.File = nil
-					state.StreamMap = nil
-					state.OutStreamMedia = nil
-					state.FirstPTS = 0
-					state.LastPTS = 0
-					state.LastPtsUnits = nil
-					state.LastMuxerDts = nil
-					state.LastMuxerPts = nil
-					state.LastVideoSec = 0
-					state.LastAudioSec = 0
-					state.WaitingForAudioSync = false
-					state.WaitingAudioSince = time.Time{}
-					state.WaitingForKeyframe = false
-					state.WaitingKeyframeSince = time.Time{}
-					state.PendingKeyPTS = 0
-					state.VideoTimeShiftSec = 0
-					state.StartupWaitSince = time.Time{}
-					state.LastStartupWarn = time.Time{}
-					state.MuxWriteErrStreak = 0
-					state.LastMuxWriteErrLog = time.Time{}
-					state.SegmentVideoPkts = 0
-					state.SegmentAudioPkts = 0
-					state.SegmentFirstVideo = 0
-					state.SegmentLastVideo = 0
-					state.SegmentFirstAudio = 0
-					state.SegmentLastAudio = 0
-					state.PendingDiscontinuity = true
-					state.DiscontinuityResetDone = false
+					discardCurrentSegment(state, false, false, true)
 					return
 				}
 			}
@@ -569,37 +478,7 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 					markInvalidAVSegment(state, reason)
 					logging.Warnf("CloseCurrentSegment: dropping segment with A/V desync uid=%s path=%s start_skew=%.3fs end_skew=%.3fs",
 						sc.StreamUID, state.TmpPath, startSkew, endSkew)
-					_ = os.Remove(state.TmpPath)
-					state.Ctx.Free()
-					state.Ctx = nil
-					state.File = nil
-					state.StreamMap = nil
-					state.OutStreamMedia = nil
-					state.FirstPTS = 0
-					state.LastPTS = 0
-					state.LastPtsUnits = nil
-					state.LastMuxerDts = nil
-					state.LastMuxerPts = nil
-					state.LastVideoSec = 0
-					state.LastAudioSec = 0
-					state.WaitingForAudioSync = false
-					state.WaitingAudioSince = time.Time{}
-					state.WaitingForKeyframe = false
-					state.WaitingKeyframeSince = time.Time{}
-					state.PendingKeyPTS = 0
-					state.VideoTimeShiftSec = 0
-					state.StartupWaitSince = time.Time{}
-					state.LastStartupWarn = time.Time{}
-					state.MuxWriteErrStreak = 0
-					state.LastMuxWriteErrLog = time.Time{}
-					state.SegmentVideoPkts = 0
-					state.SegmentAudioPkts = 0
-					state.SegmentFirstVideo = 0
-					state.SegmentLastVideo = 0
-					state.SegmentFirstAudio = 0
-					state.SegmentLastAudio = 0
-					state.PendingDiscontinuity = true
-					state.DiscontinuityResetDone = false
+					discardCurrentSegment(state, false, false, true)
 					return
 				}
 			}
@@ -621,90 +500,11 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		_ = os.Remove(state.TmpPath)
 		if utils.IsNoSpaceErr(err) {
 		}
-	} else {
-		relPath := filepath.ToSlash(filepath.Join(hourRel, filepath.Base(finalPath)))
-		clearInvalidAVSegmentState(state)
-		logging.Debugf("wrote %s (%d bytes) dur=%.3f", finalPath, dataSize, dur)
-		state.CompletedSegments++
-		state.LastCompletedAt = time.Now()
-		hlsbitrate.AddBitrateSampleAt(sc.StreamUID, dataSize, dur, time.Now())
-
-		currentSignature := segmentCodecSignatureFromState(state)
-		signatureChanged := shouldForceDiscontinuityByCodecSignature(state, currentSignature)
-		if signatureChanged {
-			logging.Warnf("CloseCurrentSegment: forcing discontinuity due published codec signature change uid=%s path=%s prev=%s current=%s",
-				sc.StreamUID, finalPath, state.LastPublishedCodecSignature, currentSignature)
-		}
-
-		wasPending := state.PendingDiscontinuity || signatureChanged
-		if wasPending {
-			state.LivePlaylist = append(state.LivePlaylist, "#EXT-X-DISCONTINUITY")
-			state.PendingDiscontinuity = false
-		}
-		state.DiscontinuityResetDone = false
-		state.LivePlaylist = append(state.LivePlaylist, fmt.Sprintf("#EXTINF:%.3f,", dur), relPath)
-		beforeTrim := append([]string(nil), state.LivePlaylist...)
-		state.LivePlaylist = trimLivePlaylist(state, sc.SegmentDuration)
-		if sc.ArchiveDisabled {
-			removed := diffPlaylistSegments(beforeTrim, state.LivePlaylist)
-			removeLiveOnlySegments(sc, removed)
-		}
-		WriteLivePlaylist(state, sc)
-
-		if !sc.ArchiveDisabled {
-			newEntry := hlsarchive.ArchiveEntry{
-				Duration:      dur,
-				Filename:      filepath.Base(finalPath),
-				Discontinuity: wasPending,
-			}
-			if err := hlsarchive.AppendHourArchive(fullDir, newEntry); err != nil {
-				logging.Warnf("append hour archive failed: %v", err)
-			}
-		}
-		if currentSignature != "" {
-			state.LastPublishedCodecSignature = currentSignature
-			state.HasLastPublishedCodecSignature = true
-		}
-		if !state.SegmentTransitionAudioSwitch && !state.SegmentEndedByAudioSwitch {
-			clearAudioTransitionSequence(state)
-		}
-		state.StartPTS = 0
+		resetFinalizedSegmentState(state, false)
+		return
 	}
 
-	state.Ctx.Free()
-	state.Ctx = nil
-	state.File = nil
-	state.StreamMap = nil
-	state.OutStreamMedia = nil
-	state.FirstPTS = 0
-	state.LastPTS = 0
-	state.LastPtsUnits = nil
-	state.LastMuxerDts = nil
-	state.LastMuxerPts = nil
-	state.LastVideoSec = 0
-	state.LastAudioSec = 0
-	state.AVSyncOffsetSec = 0
-	state.AVSyncReady = false
-	state.WaitingForAudioSync = false
-	state.WaitingAudioSince = time.Time{}
-	state.WaitingForKeyframe = false
-	state.WaitingKeyframeSince = time.Time{}
-	state.PendingKeyPTS = 0
-	state.VideoTimeShiftSec = 0
-	state.VideoConfigWaitSince = time.Time{}
-	state.StartupWaitSince = time.Time{}
-	state.LastStartupWarn = time.Time{}
-	state.MuxWriteErrStreak = 0
-	state.LastMuxWriteErrLog = time.Time{}
-	state.SegmentVideoPkts = 0
-	state.SegmentAudioPkts = 0
-	state.SegmentFirstVideo = 0
-	state.SegmentLastVideo = 0
-	state.SegmentFirstAudio = 0
-	state.SegmentLastAudio = 0
-	state.SegmentFirstVideoWritten = false
-	state.SegmentFirstVideoHasParamSets = false
-	state.SegmentFirstVideoIsKey = false
+	finalizePublishedSegment(state, sc, hourRel, fullDir, finalPath, dur, dataSize)
 }
 
 // stops the current segment without adding it to the playlist.
@@ -733,47 +533,5 @@ func AbortCurrentSegment(state *SegmentState) {
 		state.File = nil
 	}
 
-	if state.TmpPath != "" {
-		logging.Warnf("AbortCurrentSegment: removing aborted segment %s", state.TmpPath)
-		_ = os.Remove(state.TmpPath)
-		state.TmpPath = ""
-	}
-
-	state.StreamMap = nil
-	state.OutStreamMedia = nil
-	state.FirstPTS = 0
-	state.LastPTS = 0
-	state.LastPtsUnits = nil
-	state.LastMuxerDts = nil
-	state.LastMuxerPts = nil
-	state.LastParamHash = nil
-	MarkTimelineDiscontinuity(state)
-	state.LastVideoSec = 0
-	state.LastAudioSec = 0
-	state.AVSyncOffsetSec = 0
-	state.AVSyncReady = false
-	state.WaitingForAudioSync = false
-	state.WaitingAudioSince = time.Time{}
-	state.WaitingForKeyframe = false
-	state.WaitingKeyframeSince = time.Time{}
-	state.PendingKeyPTS = 0
-	state.VideoTimeShiftSec = 0
-	state.VideoConfigWaitSince = time.Time{}
-	state.StartupWaitSince = time.Time{}
-	state.LastStartupWarn = time.Time{}
-	state.MuxWriteErrStreak = 0
-	state.LastMuxWriteErrLog = time.Time{}
-	state.SegmentVideoPkts = 0
-	state.SegmentAudioPkts = 0
-	state.SegmentFirstVideo = 0
-	state.SegmentLastVideo = 0
-	state.SegmentFirstAudio = 0
-	state.SegmentLastAudio = 0
-	ReleasePendingBuffers(state)
-	ClearPacketFreshnessState(state)
-	clearAudioTransitionSequence(state)
-
-	clearInvalidAVSegmentState(state)
-	MarkTimelineDiscontinuity(state)
-	state.PendingDiscontinuity = true
+	finalizeAbortedSegment(state)
 }

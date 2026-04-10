@@ -1,0 +1,493 @@
+package hlswriter
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"videostream/internal/config"
+	"videostream/internal/hlsarchive"
+
+	"github.com/asticode/go-astiav"
+)
+
+func newLifecycleTestPacket(t *testing.T, payload []byte) *astiav.Packet {
+	t.Helper()
+
+	pkt := astiav.AllocPacket()
+	if pkt == nil {
+		t.Fatalf("AllocPacket() returned nil")
+	}
+	if len(payload) > 0 {
+		if err := pkt.FromData(payload); err != nil {
+			pkt.Free()
+			t.Fatalf("FromData() failed: %v", err)
+		}
+	}
+	return pkt
+}
+
+func newLifecycleTestConfig(t *testing.T, name string, archiveDisabled bool) *config.StreamConfig {
+	t.Helper()
+
+	return &config.StreamConfig{
+		StreamUID:       strings.ReplaceAll(name, "/", "_"),
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 4,
+		ArchiveDisabled: archiveDisabled,
+	}
+}
+
+func newLifecycleInputStreams(t *testing.T, includeAudio bool) (map[int]*astiav.Stream, int, int) {
+	t.Helper()
+
+	ctx := astiav.AllocFormatContext()
+	if ctx == nil {
+		t.Fatalf("AllocFormatContext() returned nil")
+	}
+	t.Cleanup(func() {
+		ctx.Free()
+	})
+
+	videoInputIdx := 9
+	video := newCodecSignatureTestStream(t, ctx, astiav.MediaTypeVideo, astiav.CodecIDH264)
+	video.SetTimeBase(astiav.NewRational(1, 90000))
+	video.CodecParameters().SetWidth(1920)
+	video.CodecParameters().SetHeight(1080)
+	video.CodecParameters().SetProfile(astiav.ProfileH264Main)
+
+	streams := map[int]*astiav.Stream{
+		videoInputIdx: video,
+	}
+	audioInputIdx := -1
+	if includeAudio {
+		audioInputIdx = 3
+		audio := newCodecSignatureTestStream(t, ctx, astiav.MediaTypeAudio, astiav.CodecIDMp2)
+		audio.SetTimeBase(astiav.NewRational(1, 90000))
+		audio.CodecParameters().SetSampleRate(48000)
+		audio.CodecParameters().SetChannelLayout(astiav.ChannelLayoutStereo)
+		streams[audioInputIdx] = audio
+	}
+
+	return streams, videoInputIdx, audioInputIdx
+}
+
+func startLifecycleTestSegment(t *testing.T, sc *config.StreamConfig, includeAudio bool, startPts float64) (*SegmentState, int, int) {
+	t.Helper()
+
+	inStreams, videoInputIdx, audioInputIdx := newLifecycleInputStreams(t, includeAudio)
+	state := &SegmentState{}
+	if err := StartNewSegment(startPts, inStreams, sc, state); err != nil {
+		t.Fatalf("StartNewSegment() failed: %v", err)
+	}
+
+	return state, videoInputIdx, audioInputIdx
+}
+
+func writeLifecycleSegmentPayload(t *testing.T, state *SegmentState) {
+	t.Helper()
+
+	if state.File == nil {
+		t.Fatalf("segment file is nil")
+	}
+	payload := []byte(strings.Repeat("x", 188))
+	if _, err := state.File.Write(payload); err != nil {
+		t.Fatalf("Write() failed: %v", err)
+	}
+	state.BytesWritten += int64(len(payload))
+}
+
+func seedSegmentForSuccessfulClose(state *SegmentState, dur float64, includeAudio bool) {
+	now := time.Now()
+	state.LastPTS = state.StartPTS + dur
+	state.SegmentStartTime = now.Add(-time.Duration(dur * float64(time.Second)))
+	state.LastWriteTime = now
+	state.LastVideoSec = state.LastPTS
+	state.LastAudioSec = state.LastPTS
+	state.AVSyncOffsetSec = 0.25
+	state.AVSyncReady = true
+	state.WaitingForAudioSync = true
+	state.WaitingAudioSince = now.Add(-time.Second)
+	state.WaitingForKeyframe = true
+	state.WaitingKeyframeSince = now.Add(-time.Second)
+	state.PendingKeyPTS = state.StartPTS + 0.5
+	state.VideoTimeShiftSec = 0.3
+	state.VideoConfigWaitSince = now.Add(-time.Second)
+	state.StartupWaitSince = now.Add(-time.Second)
+	state.LastStartupWarn = now.Add(-time.Second)
+	state.MuxWriteErrStreak = 2
+	state.LastMuxWriteErrLog = now.Add(-time.Second)
+	state.SegmentVideoPkts = 1
+	state.SegmentFirstVideo = state.StartPTS
+	state.SegmentLastVideo = state.LastPTS
+	state.SegmentFirstVideoWritten = true
+	state.SegmentFirstVideoHasParamSets = true
+	state.SegmentFirstVideoIsKey = true
+	if includeAudio {
+		state.SegmentAudioPkts = 1
+		state.SegmentFirstAudio = state.StartPTS
+		state.SegmentLastAudio = state.LastPTS
+	}
+}
+
+func loadArchiveEntries(t *testing.T, state *SegmentState, sc *config.StreamConfig) []hlsarchive.ArchiveEntry {
+	t.Helper()
+
+	fullDir := filepath.Join(sc.OutputDir, state.CurrentHourRel)
+	entries, err := hlsarchive.LoadHourArchive(fullDir)
+	if err != nil {
+		t.Fatalf("LoadHourArchive(%q) failed: %v", fullDir, err)
+	}
+	return entries
+}
+
+func TestStartNewSegmentInitializesLifecycleState(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	inStreams, videoInputIdx, audioInputIdx := newLifecycleInputStreams(t, true)
+	state := &SegmentState{
+		PendingAudioSwitchTransition: true,
+		PendingAudioSwitchRollback:   true,
+	}
+
+	if err := StartNewSegment(135.233, inStreams, sc, state); err != nil {
+		t.Fatalf("StartNewSegment() failed: %v", err)
+	}
+	defer AbortCurrentSegment(state)
+
+	if state.Ctx == nil || state.File == nil {
+		t.Fatalf("expected opened segment resources")
+	}
+	if state.TmpPath == "" {
+		t.Fatalf("TmpPath must be initialized")
+	}
+	if state.StreamMap[videoInputIdx] == nil || state.StreamMap[audioInputIdx] == nil {
+		t.Fatalf("expected video and audio output streams to be created")
+	}
+	if state.StreamMap[videoInputIdx].Index() >= state.StreamMap[audioInputIdx].Index() {
+		t.Fatalf("video output stream index=%d must be ordered before audio index=%d",
+			state.StreamMap[videoInputIdx].Index(), state.StreamMap[audioInputIdx].Index())
+	}
+	if got := state.OutStreamMedia[state.StreamMap[videoInputIdx].Index()]; got != astiav.MediaTypeVideo {
+		t.Fatalf("video output media = %v, want %v", got, astiav.MediaTypeVideo)
+	}
+	if got := state.OutStreamMedia[state.StreamMap[audioInputIdx].Index()]; got != astiav.MediaTypeAudio {
+		t.Fatalf("audio output media = %v, want %v", got, astiav.MediaTypeAudio)
+	}
+	if state.StartPTS != 135.233 || state.FirstPTS != 135.233 || state.LastPTS != 135.233 {
+		t.Fatalf("segment pts state = start %.3f first %.3f last %.3f, want 135.233",
+			state.StartPTS, state.FirstPTS, state.LastPTS)
+	}
+	if state.LastPtsUnits == nil || state.LastMuxerDts == nil {
+		t.Fatalf("segment muxer caches must be initialized")
+	}
+	if state.SegmentStartTime.IsZero() || state.LastWriteTime != (time.Time{}) {
+		t.Fatalf("segment runtime timestamps not initialized as expected")
+	}
+	if state.SegmentVideoPkts != 0 || state.SegmentAudioPkts != 0 {
+		t.Fatalf("segment packet counters must start at zero")
+	}
+	if !state.SegmentTransitionAudioSwitch || !state.SegmentTransitionRollback {
+		t.Fatalf("pending transition flags must move to active segment state")
+	}
+	if state.PendingAudioSwitchTransition || state.PendingAudioSwitchRollback {
+		t.Fatalf("pending transition flags must clear after segment start")
+	}
+	if state.LifecyclePhase != SegmentPhaseWriting {
+		t.Fatalf("LifecyclePhase = %v, want %v", state.LifecyclePhase, SegmentPhaseWriting)
+	}
+}
+
+func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
+	t.Run("pending discontinuity publishes live playlist and archive", func(t *testing.T) {
+		sc := newLifecycleTestConfig(t, t.Name(), false)
+		state, _, _ := startLifecycleTestSegment(t, sc, false, 10.0)
+		tmpPath := state.TmpPath
+		writeLifecycleSegmentPayload(t, state)
+		seedSegmentForSuccessfulClose(state, 4.0, false)
+		state.PendingDiscontinuity = true
+
+		CloseCurrentSegment(state, sc, 14.0)
+
+		finalPath := strings.TrimSuffix(tmpPath, tmpSuffix)
+		if _, err := os.Stat(finalPath); err != nil {
+			t.Fatalf("expected finalized segment at %q: %v", finalPath, err)
+		}
+		if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+			t.Fatalf("temporary segment must be renamed away, err=%v", err)
+		}
+		if state.CompletedSegments != 1 {
+			t.Fatalf("CompletedSegments = %d, want 1", state.CompletedSegments)
+		}
+		if state.LastCompletedAt.IsZero() {
+			t.Fatalf("LastCompletedAt must be updated after publish")
+		}
+		if state.PendingDiscontinuity {
+			t.Fatalf("pending discontinuity must clear after publish")
+		}
+		if state.Ctx != nil || state.File != nil || state.StreamMap != nil || state.OutStreamMedia != nil {
+			t.Fatalf("segment resources must be reset after publish")
+		}
+		if state.WaitingForAudioSync || !state.WaitingAudioSince.IsZero() || state.WaitingForKeyframe || !state.WaitingKeyframeSince.IsZero() {
+			t.Fatalf("segment wait state must reset after publish")
+		}
+		if state.SegmentVideoPkts != 0 || state.SegmentAudioPkts != 0 || state.SegmentFirstVideoWritten {
+			t.Fatalf("segment counters and start flags must reset after publish")
+		}
+
+		playlistPath := filepath.Join(sc.OutputDir, "index.m3u8")
+		playlistData, err := os.ReadFile(playlistPath)
+		if err != nil {
+			t.Fatalf("ReadFile(%q) failed: %v", playlistPath, err)
+		}
+		playlist := string(playlistData)
+		if !strings.Contains(playlist, "#EXT-X-DISCONTINUITY\n#EXTINF:4.000,") {
+			t.Fatalf("playlist must include discontinuity before published segment, got:\n%s", playlist)
+		}
+		relPath := filepath.ToSlash(filepath.Join(state.CurrentHourRel, filepath.Base(finalPath)))
+		if !strings.Contains(playlist, relPath) {
+			t.Fatalf("playlist must reference %q, got:\n%s", relPath, playlist)
+		}
+
+		entries := loadArchiveEntries(t, state, sc)
+		if len(entries) != 1 {
+			t.Fatalf("archive entries = %d, want 1", len(entries))
+		}
+		if !entries[0].Discontinuity {
+			t.Fatalf("archive entry must keep discontinuity flag")
+		}
+		if entries[0].Filename != filepath.Base(finalPath) {
+			t.Fatalf("archive filename = %q, want %q", entries[0].Filename, filepath.Base(finalPath))
+		}
+	})
+
+	t.Run("signature change forces discontinuity without pending flag", func(t *testing.T) {
+		sc := newLifecycleTestConfig(t, t.Name(), false)
+		state, _, _ := startLifecycleTestSegment(t, sc, false, 20.0)
+		tmpPath := state.TmpPath
+		writeLifecycleSegmentPayload(t, state)
+		seedSegmentForSuccessfulClose(state, 4.0, false)
+		state.LastPublishedCodecSignature = "v:27:1280:720:100"
+		state.HasLastPublishedCodecSignature = true
+
+		CloseCurrentSegment(state, sc, 24.0)
+
+		finalPath := strings.TrimSuffix(tmpPath, tmpSuffix)
+		playlistData, err := os.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
+		if err != nil {
+			t.Fatalf("ReadFile(index.m3u8) failed: %v", err)
+		}
+		if !strings.Contains(string(playlistData), "#EXT-X-DISCONTINUITY") {
+			t.Fatalf("codec signature change must force discontinuity, got:\n%s", string(playlistData))
+		}
+
+		entries := loadArchiveEntries(t, state, sc)
+		if len(entries) != 1 || !entries[0].Discontinuity {
+			t.Fatalf("archive entry must persist forced discontinuity, entries=%v", entries)
+		}
+		if entries[0].Filename != filepath.Base(finalPath) {
+			t.Fatalf("archive filename = %q, want %q", entries[0].Filename, filepath.Base(finalPath))
+		}
+	})
+
+	t.Run("clean publish keeps playlist without discontinuity marker", func(t *testing.T) {
+		sc := newLifecycleTestConfig(t, t.Name(), false)
+		state, _, _ := startLifecycleTestSegment(t, sc, false, 30.0)
+		tmpPath := state.TmpPath
+		writeLifecycleSegmentPayload(t, state)
+		seedSegmentForSuccessfulClose(state, 4.0, false)
+		state.LastPublishedCodecSignature = segmentCodecSignatureFromState(state)
+		state.HasLastPublishedCodecSignature = true
+
+		CloseCurrentSegment(state, sc, 34.0)
+
+		finalPath := strings.TrimSuffix(tmpPath, tmpSuffix)
+		playlistData, err := os.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
+		if err != nil {
+			t.Fatalf("ReadFile(index.m3u8) failed: %v", err)
+		}
+		playlist := string(playlistData)
+		if strings.Contains(playlist, "#EXT-X-DISCONTINUITY") {
+			t.Fatalf("clean publish must not add discontinuity marker, got:\n%s", playlist)
+		}
+		if !strings.Contains(playlist, filepath.ToSlash(filepath.Join(state.CurrentHourRel, filepath.Base(finalPath)))) {
+			t.Fatalf("playlist must reference published segment, got:\n%s", playlist)
+		}
+
+		entries := loadArchiveEntries(t, state, sc)
+		if len(entries) != 1 {
+			t.Fatalf("archive entries = %d, want 1", len(entries))
+		}
+		if entries[0].Discontinuity {
+			t.Fatalf("clean publish must not mark archive discontinuity")
+		}
+	})
+}
+
+func TestCloseCurrentSegmentDropsTransitionSegmentWithoutReconnect(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 40.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	state.SegmentTransitionAudioSwitch = true
+	state.NeedInputReconnect = true
+	state.NeedInputReconnectInfo = "transition flap"
+	state.SegmentFirstVideoHasParamSets = false
+
+	CloseCurrentSegment(state, sc, 44.0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("dropped transition segment must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("dropped transition segment must not publish final file, err=%v", err)
+	}
+	if state.NeedInputReconnect || state.NeedInputReconnectInfo != "" {
+		t.Fatalf("transition drop must suppress reconnect escalation, got reconnect=%t info=%q",
+			state.NeedInputReconnect, state.NeedInputReconnectInfo)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("transition drop must arm discontinuity for the next segment")
+	}
+	if !state.PendingAudioSwitchTransition || state.PendingAudioSwitchRollback {
+		t.Fatalf("transition drop must re-arm transition start only")
+	}
+	if !state.WaitingForKeyframe || state.WaitingKeyframeSince.IsZero() {
+		t.Fatalf("transition drop must wait for a fresh video boundary")
+	}
+	if state.WaitingForAudioSync || !state.WaitingAudioSince.IsZero() {
+		t.Fatalf("transition drop must clear audio sync wait state")
+	}
+	if state.Ctx != nil || state.File != nil {
+		t.Fatalf("segment resources must be closed after drop")
+	}
+	if state.StartPTS != 0 || state.FirstPTS != 0 || state.LastPTS != 0 {
+		t.Fatalf("segment timing state must reset after drop")
+	}
+	if state.SegmentVideoPkts != 0 || state.SegmentAudioPkts != 0 || state.SegmentFirstVideoWritten {
+		t.Fatalf("segment counters and video start flags must reset after drop")
+	}
+	for _, line := range state.LivePlaylist {
+		if strings.HasPrefix(line, "#EXTINF:") {
+			t.Fatalf("dropped transition segment must not publish playlist entries, got %v", state.LivePlaylist)
+		}
+	}
+}
+
+func TestAbortCurrentSegmentClearsPendingBuffersAndMarksDiscontinuity(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 50.0)
+	tmpPath := state.TmpPath
+
+	state.PendingAudio = map[int][]*astiav.Packet{
+		1: {newLifecycleTestPacket(t, []byte{0x01})},
+	}
+	state.PendingAudioTB = map[int]astiav.Rational{
+		1: astiav.NewRational(1, 90000),
+	}
+	state.PendingVideo = map[int][]*astiav.Packet{
+		1: {newLifecycleTestPacket(t, []byte{0x02})},
+	}
+	state.PendingVideoTB = map[int]astiav.Rational{
+		1: astiav.NewRational(1, 90000),
+	}
+	state.PendingVideoAt = map[int][]time.Time{
+		1: {time.Now()},
+	}
+	state.PendingVideoSignature = map[int][]string{
+		1: {"v:27:1920:1080:77"},
+	}
+	state.AudioPacketSeenAt = map[int]time.Time{1: time.Now()}
+	state.NoTSVideoLastWall = map[int]time.Time{1: time.Now()}
+	state.NoTSVideoLastBase = map[int]int64{1: 90}
+	state.NoTSVideoLastLog = map[int]time.Time{1: time.Now()}
+	state.LastParamHash = map[int]uint64{1: 123}
+	state.LastVideoSec = 52
+	state.LastAudioSec = 51
+	state.AVSyncOffsetSec = 0.5
+	state.AVSyncReady = true
+	state.WaitingForAudioSync = true
+	state.WaitingAudioSince = time.Now()
+	state.WaitingForKeyframe = true
+	state.WaitingKeyframeSince = time.Now()
+	state.PendingKeyPTS = 50.5
+	state.VideoTimeShiftSec = 0.7
+	state.VideoConfigWaitSince = time.Now()
+	state.StartupWaitSince = time.Now()
+	state.LastStartupWarn = time.Now()
+	state.SegmentVideoPkts = 3
+	state.SegmentAudioPkts = 2
+	state.SegmentFirstVideo = 50
+	state.SegmentLastVideo = 52
+	state.SegmentFirstAudio = 50
+	state.SegmentLastAudio = 51
+	state.AudioTransitionBaseAudioSignature = "a:base"
+	state.AudioTransitionBaseVideoSignature = "v:base"
+	state.AudioTransitionTargetAudioSignature = "a:target"
+	state.AudioTransitionTargetVideoSignature = "v:target"
+	state.NeedInputReconnect = true
+	state.NeedInputReconnectInfo = "stale invalid av"
+	state.Timeline = map[int]*TimelineState{
+		0: {
+			Init: true,
+		},
+	}
+
+	AbortCurrentSegment(state)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("aborted segment temp file must be removed, err=%v", err)
+	}
+	if state.Ctx != nil || state.File != nil {
+		t.Fatalf("segment resources must be closed after abort")
+	}
+	if state.PendingAudio != nil || state.PendingVideo != nil {
+		t.Fatalf("pending packet buffers must be released")
+	}
+	if state.PendingAudioTB != nil || state.PendingVideoTB != nil || state.PendingVideoAt != nil || state.PendingVideoSignature != nil {
+		t.Fatalf("pending packet metadata must be cleared")
+	}
+	if state.AudioPacketSeenAt != nil || state.NoTSVideoLastWall != nil || state.NoTSVideoLastBase != nil || state.NoTSVideoLastLog != nil {
+		t.Fatalf("packet freshness state must be cleared")
+	}
+	if state.LastParamHash != nil {
+		t.Fatalf("last parameter hash cache must be cleared")
+	}
+	if state.StreamMap != nil || state.OutStreamMedia != nil {
+		t.Fatalf("stream maps must be cleared after abort")
+	}
+	if state.FirstPTS != 0 || state.LastPTS != 0 || state.LastPtsUnits != nil || state.LastMuxerDts != nil || state.LastMuxerPts != nil {
+		t.Fatalf("muxer timing state must be cleared after abort")
+	}
+	if state.LastVideoSec != 0 || state.LastAudioSec != 0 || state.AVSyncOffsetSec != 0 || state.AVSyncReady {
+		t.Fatalf("A/V runtime state must reset after abort")
+	}
+	if state.WaitingForAudioSync || !state.WaitingAudioSince.IsZero() || state.WaitingForKeyframe || !state.WaitingKeyframeSince.IsZero() {
+		t.Fatalf("wait state must reset after abort")
+	}
+	if state.PendingKeyPTS != 0 || state.VideoTimeShiftSec != 0 || !state.VideoConfigWaitSince.IsZero() {
+		t.Fatalf("segment start wait fields must reset after abort")
+	}
+	if !state.StartupWaitSince.IsZero() || !state.LastStartupWarn.IsZero() || state.MuxWriteErrStreak != 0 || !state.LastMuxWriteErrLog.IsZero() {
+		t.Fatalf("startup and mux error state must reset after abort")
+	}
+	if state.SegmentVideoPkts != 0 || state.SegmentAudioPkts != 0 || state.SegmentFirstVideo != 0 || state.SegmentLastVideo != 0 || state.SegmentFirstAudio != 0 || state.SegmentLastAudio != 0 {
+		t.Fatalf("segment counters must reset after abort")
+	}
+	if state.AudioTransitionBaseAudioSignature != "" || state.AudioTransitionBaseVideoSignature != "" || state.AudioTransitionTargetAudioSignature != "" || state.AudioTransitionTargetVideoSignature != "" {
+		t.Fatalf("audio transition sequence must clear after abort")
+	}
+	if state.NeedInputReconnect || state.NeedInputReconnectInfo != "" {
+		t.Fatalf("invalid A/V reconnect request must clear after abort")
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("abort must arm discontinuity for the next segment")
+	}
+	if tl := state.Timeline[0]; tl == nil || !tl.DiscActive || tl.LastOutDelta != 1 {
+		t.Fatalf("timeline discontinuity must be marked, got %+v", tl)
+	}
+	if _, err := os.Stat(filepath.Join(sc.OutputDir, "index.m3u8")); !os.IsNotExist(err) {
+		t.Fatalf("abort must not publish playlist file, err=%v", err)
+	}
+}
