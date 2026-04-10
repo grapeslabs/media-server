@@ -3,7 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"videostream/internal/archivestorage"
 	"videostream/internal/logging"
 
 	"videostream/internal/config"
@@ -205,37 +208,25 @@ func buildFilteredManifest(sc *config.StreamConfig, baseManifest string, startTs
 		Dur           float64
 		Path          string
 		Discontinuity bool
-		Filename      string
 	}
 	var realSegments []segEntry
 
-	currentHour := startTimeLocal.Truncate(time.Hour)
-	for !currentHour.After(endTimeLocal) {
-		hourRel := currentHour.Format("2006/01/02/15")
-		hourDir := filepath.Join(sc.OutputDir, hourRel)
-
-		list, err := hlsarchive.LoadHourArchive(hourDir)
-		if err == nil {
-			for _, e := range list {
-				t, err := hlsarchive.ParseSegmentTime(e.Filename)
-				if err != nil {
-					continue
-				}
-				ts := t.Unix()
-				// Only include segments that fall within or overlap the requested range
-				segEndTs := ts + int64(math.Ceil(e.Duration))
-				if ts < endTs && segEndTs > startTs {
-					realSegments = append(realSegments, segEntry{
-						Ts:            ts,
-						Dur:           float64(e.Duration),
-						Path:          filepath.ToSlash(filepath.Join(hourRel, e.Filename)),
-						Discontinuity: e.Discontinuity,
-						Filename:      e.Filename,
-					})
-				}
-			}
+	indexSegments, err := hlsarchive.QuerySegmentsInRange(sc, startTimeLocal, endTimeLocal)
+	if err != nil {
+		logging.Warnf("timeshift.filtered.index_query_err uid=%s err=%v", sc.StreamUID, err)
+	}
+	for _, seg := range indexSegments {
+		ts := seg.StartTime.Unix()
+		segEndTs := seg.EndTime.Unix()
+		// Only include segments that fall within or overlap the requested range
+		if ts < endTs && segEndTs > startTs {
+			realSegments = append(realSegments, segEntry{
+				Ts:            ts,
+				Dur:           float64(seg.DurationMS) / 1000.0,
+				Path:          filepath.ToSlash(seg.RelativePath),
+				Discontinuity: seg.Discontinuity,
+			})
 		}
-		currentHour = currentHour.Add(time.Hour)
 	}
 
 	sort.Slice(realSegments, func(i, j int) bool { return realSegments[i].Ts < realSegments[j].Ts })
@@ -513,17 +504,17 @@ func handleScreenshot(w http.ResponseWriter, r *http.Request, sc *config.StreamC
 
 	targetLocal := target.In(time.Local)
 
-	tsPath, bestDiff, err := findClosestSegment(sc.OutputDir, targetLocal, 60)
+	segRelPath, bestDiff, err := findClosestSegment(sc, targetLocal, 60)
 	if err != nil {
 		logging.Debugf("timeshift.screenshot.no_segment uid=%s date=%s utc=%s local=%s err=%v", sc.StreamUID, datePart, target.UTC().Format(time.RFC3339), targetLocal.Format(time.RFC3339), err)
 		http.Error(w, "Screenshot not found", http.StatusNotFound)
 		return
 	}
-	logging.Debugf("timeshift.screenshot.found uid=%s date=%s utc=%s local=%s seg=%s diff=%.1f", sc.StreamUID, datePart, target.UTC().Format(time.RFC3339), targetLocal.Format(time.RFC3339), tsPath, bestDiff)
+	logging.Debugf("timeshift.screenshot.found uid=%s date=%s utc=%s local=%s seg=%s diff=%.1f", sc.StreamUID, datePart, target.UTC().Format(time.RFC3339), targetLocal.Format(time.RFC3339), segRelPath, bestDiff)
 
-	jpegData, err := generateScreenshotFromTS(tsPath)
+	jpegData, err := generateScreenshotFromSegment(sc, segRelPath)
 	if err != nil {
-		logging.Errorf("timeshift.screenshot.generate_error uid=%s seg=%s err=%v", sc.StreamUID, tsPath, err)
+		logging.Errorf("timeshift.screenshot.generate_error uid=%s seg=%s err=%v", sc.StreamUID, segRelPath, err)
 		http.Error(w, "Failed to generate screenshot", http.StatusInternalServerError)
 		return
 	}
@@ -538,51 +529,47 @@ func handleScreenshot(w http.ResponseWriter, r *http.Request, sc *config.StreamC
 }
 
 // searches the archive for the segment nearest to the target time.
-func findClosestSegment(outputDir string, target time.Time, radiusSec int) (string, float64, error) {
-	start := target.Add(-1 * time.Hour).Truncate(time.Hour)
-	end := target.Add(1 * time.Hour).Truncate(time.Hour)
-
-	best := ""
-	bestDiff := math.MaxFloat64
-
-	for cur := start; !cur.After(end); cur = cur.Add(time.Hour) {
-		hourRel := cur.Format("2006/01/02/15")
-		hourDir := filepath.Join(outputDir, hourRel)
-		files, err := os.ReadDir(hourDir)
-		if err != nil {
-			continue
-		}
-		for _, f := range files {
-			if f.IsDir() || !strings.HasSuffix(f.Name(), ".ts") {
-				continue
-			}
-			t, err := hlsarchive.ParseSegmentTime(f.Name())
-			if err != nil {
-				continue
-			}
-			diff := math.Abs(target.Sub(t).Seconds())
-			if diff < bestDiff {
-				bestDiff = diff
-				best = filepath.Join(hourDir, f.Name())
-			}
-		}
+func findClosestSegment(sc *config.StreamConfig, target time.Time, radiusSec int) (string, float64, error) {
+	if sc == nil {
+		return "", 0, fmt.Errorf("stream config is nil")
 	}
-	if best == "" || bestDiff > float64(radiusSec) {
+	closest, err := hlsarchive.FindClosestSegment(sc, target, time.Duration(radiusSec)*time.Second)
+	if err != nil {
+		return "", 0, err
+	}
+	if closest == nil {
 		return "", 0, fmt.Errorf("no segment within radius")
 	}
-	return best, bestDiff, nil
+
+	bestDiff := math.Abs(target.Sub(closest.StartTime.In(target.Location())).Seconds())
+	if bestDiff > float64(radiusSec) {
+		return "", 0, fmt.Errorf("no segment within radius")
+	}
+	return filepath.ToSlash(closest.RelativePath), bestDiff, nil
+}
+
+func generateScreenshotFromSegment(sc *config.StreamConfig, relPath string) ([]byte, error) {
+	obj, err := archivestorage.DefaultResolver.OpenSegment(sc, relPath)
+	if err != nil {
+		if errors.Is(err, archivestorage.ErrNotFound) {
+			return nil, fmt.Errorf("segment not found")
+		}
+		return nil, err
+	}
+	defer obj.Reader.Close()
+
+	data, err := io.ReadAll(obj.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) < 1024 {
+		return nil, fmt.Errorf("file too small")
+	}
+	return generateScreenshotFromTSBytes(data)
 }
 
 // uses FFmpeg to extract a video frame as a JPEG image.
-func generateScreenshotFromTS(tsPath string) ([]byte, error) {
-	stat, err := os.Stat(tsPath)
-	if err != nil {
-		return nil, fmt.Errorf("stat error: %w", err)
-	}
-	if stat.Size() < 1024 {
-		return nil, fmt.Errorf("file too small")
-	}
-
+func generateScreenshotFromTSBytes(tsData []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 
@@ -591,7 +578,8 @@ func generateScreenshotFromTS(tsPath string) ([]byte, error) {
 		"-hide_banner",
 		"-loglevel", "error",
 		"-fflags", "+genpts",
-		"-i", tsPath,
+		"-f", "mpegts",
+		"-i", "pipe:0",
 		"-frames:v", "1",
 		"-vf", vf,
 		"-q:v", "3",
@@ -600,6 +588,7 @@ func generateScreenshotFromTS(tsPath string) ([]byte, error) {
 
 	var out bytes.Buffer
 	var stderr bytes.Buffer
+	cmd.Stdin = bytes.NewReader(tsData)
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
 
@@ -640,35 +629,27 @@ func isNumeric(s string) bool {
 
 // sends a single HLS .ts segment file as an attachment.
 func serveSegmentDownload(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, rest string) error {
-	rel := filepath.FromSlash(rest)
-	fullPath := filepath.Join(sc.OutputDir, rel)
-
-	absBase, err := filepath.Abs(sc.OutputDir)
+	obj, err := archivestorage.DefaultResolver.OpenSegment(sc, rest)
 	if err != nil {
+		if errors.Is(err, archivestorage.ErrNotFound) {
+			return fmt.Errorf("segment not found")
+		}
 		return err
 	}
-	absFull, err := filepath.Abs(fullPath)
-	if err != nil {
-		return err
-	}
-	if absFull != absBase && !strings.HasPrefix(absFull, absBase+string(os.PathSeparator)) {
-		return fmt.Errorf("access outside of output dir")
-	}
+	defer obj.Reader.Close()
 
-	fi, err := os.Stat(absFull)
-	if err != nil {
-		return err
-	}
-	if fi.IsDir() {
-		return fmt.Errorf("is directory")
-	}
-
-	filename := filepath.Base(absFull)
+	filename := obj.Name
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
-	w.Header().Set("Content-Type", "video/MP2T")
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", fi.Size()))
+	if obj.ContentType != "" {
+		w.Header().Set("Content-Type", obj.ContentType)
+	} else {
+		w.Header().Set("Content-Type", "video/MP2T")
+	}
+	if obj.Size >= 0 {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.Size))
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	http.ServeFile(w, r, absFull)
+	http.ServeContent(w, r, obj.Name, obj.ModTime, obj.Reader)
 	return nil
 }

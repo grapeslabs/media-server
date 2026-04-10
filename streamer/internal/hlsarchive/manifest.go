@@ -1,224 +1,116 @@
 package hlsarchive
 
 import (
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"videostream/internal/archiveindex"
 	"videostream/internal/config"
 	"videostream/internal/logging"
 )
 
-type FoundItem struct {
-	Entry   ArchiveEntry
-	Time    time.Time
-	HourRel string
+type SegmentRecord struct {
+	ID            int64
+	StartTime     time.Time
+	EndTime       time.Time
+	DurationMS    int64
+	Discontinuity bool
+	RelativePath  string
+	SizeBytes     int64
+	StorageState  string
 }
 
-func ParseSegmentTime(filename string) (time.Time, error) {
-	base := strings.TrimSuffix(filename, ".ts")
-
-	if len(base) > 4 {
-		lastDash := strings.LastIndex(base, "-")
-		if lastDash != -1 {
-			suffix := base[lastDash+1:]
-			if len(suffix) == 3 && isAllDigits(suffix) {
-				base = base[:lastDash]
-			}
-		}
+func QuerySegmentsInRange(sc *config.StreamConfig, start, end time.Time) ([]SegmentRecord, error) {
+	if sc == nil {
+		return nil, fmt.Errorf("nil stream config")
 	}
-
-	return time.ParseInLocation("segment_2006-01-02_15-04-05", base, time.Local)
-}
-
-func isAllDigits(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
+	if strings.TrimSpace(sc.OutputDir) == "" {
+		logging.Errorf("hls.query_segments.err empty_output_dir stream=%s", sc.StreamUID)
+		return nil, fmt.Errorf("empty output dir")
 	}
-	return true
-}
-
-func FindSegmentsInRange(sc *config.StreamConfig, start, end time.Time) ([]FoundItem, error) {
-	var entries []FoundItem
-	hoursScanned := 0
-	archivesFound := 0
-	totalArchiveEntries := 0
-	foundEntries := 0
-
-	if sc.OutputDir == "" {
-		logging.Errorf("hls.find_segments.err empty_output_dir stream=%s", sc.StreamUID)
-	}
-
-	err := filepath.Walk(sc.OutputDir, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if info == nil || !info.IsDir() {
-			return nil
-		}
-
-		rel, relErr := filepath.Rel(sc.OutputDir, path)
-		if relErr != nil {
-			return nil
-		}
-		parts := strings.Split(rel, string(filepath.Separator))
-		if len(parts) != 4 {
-			return nil
-		}
-
-		hoursScanned++
-		hourTime, parseErr := time.ParseInLocation("2006/01/02/15", rel, time.Local)
-		if parseErr != nil {
-			return nil
-		}
-		if hourTime.Add(time.Hour).Before(start) || hourTime.After(end) {
-			return nil
-		}
-
-		archivePath := filepath.Join(path, "archive.bin")
-		if _, statErr := os.Stat(archivePath); statErr != nil {
-			if !os.IsNotExist(statErr) {
-				logging.Warnf("hls.find_segments.err stat_archive stream=%s archive=%s err=%v", sc.StreamUID, archivePath, statErr)
-			}
-			return nil
-		}
-
-		archivesFound++
-		list, loadErr := LoadHourArchive(path)
-		if loadErr != nil {
-			if !os.IsNotExist(loadErr) {
-				logging.Warnf("hls.find_segments.err load_archive stream=%s archive=%s err=%v", sc.StreamUID, archivePath, loadErr)
-			}
-			return nil
-		}
-		totalArchiveEntries += len(list)
-
-		for _, e := range list {
-			t, segErr := ParseSegmentTime(e.Filename)
-			if segErr != nil {
-				continue
-			}
-			inRange := (t.Equal(start) || t.After(start)) && (t.Equal(end) || t.Before(end))
-			if inRange {
-				entries = append(entries, FoundItem{Entry: e, Time: t, HourRel: rel})
-				foundEntries++
-			}
-		}
-		return nil
-	})
+	idx, release, err := acquireIndex(sc.OutputDir)
 	if err != nil {
-		logging.Errorf("hls.find_segments.err walk_failed stream=%s err=%v", sc.StreamUID, err)
+		logging.Errorf("hls.query_segments.err open_index stream=%s err=%v", sc.StreamUID, err)
 		return nil, err
 	}
+	defer release()
 
-	logging.Debugf("hls.find_segments.summary stream=%s hours_scanned=%d archives_found=%d total_archive_entries=%d matched_entries=%d",
-		sc.StreamUID, hoursScanned, archivesFound, totalArchiveEntries, foundEntries)
-
-	if len(entries) == 0 {
-		return nil, errors.New("no segments in range")
+	items, err := idx.QuerySegmentsOverlap(nil, start, end)
+	if err != nil {
+		logging.Errorf("hls.query_segments.err query stream=%s err=%v", sc.StreamUID, err)
+		return nil, err
 	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Time.Before(entries[j].Time)
+	out := make([]SegmentRecord, 0, len(items))
+	for _, seg := range items {
+		out = append(out, SegmentRecord{
+			ID:            seg.ID,
+			StartTime:     seg.StartTime,
+			EndTime:       seg.EndTime,
+			DurationMS:    seg.DurationMS,
+			Discontinuity: seg.Discontinuity,
+			RelativePath:  filepath.ToSlash(seg.RelativePath),
+			SizeBytes:     seg.SizeBytes,
+			StorageState:  seg.StorageState,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].StartTime.Equal(out[j].StartTime) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].StartTime.Before(out[j].StartTime)
 	})
+	return out, nil
+}
 
-	return entries, nil
+func FindClosestSegment(sc *config.StreamConfig, target time.Time, radius time.Duration) (*SegmentRecord, error) {
+	if sc == nil {
+		return nil, fmt.Errorf("nil stream config")
+	}
+	if strings.TrimSpace(sc.OutputDir) == "" {
+		return nil, fmt.Errorf("empty output dir")
+	}
+	idx, release, err := acquireIndex(sc.OutputDir)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	rec, err := idx.FindClosestByStartTime(nil, target, radius)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, nil
+	}
+	return &SegmentRecord{
+		ID:            rec.ID,
+		StartTime:     rec.StartTime,
+		EndTime:       rec.EndTime,
+		DurationMS:    rec.DurationMS,
+		Discontinuity: rec.Discontinuity,
+		RelativePath:  filepath.ToSlash(rec.RelativePath),
+		SizeBytes:     rec.SizeBytes,
+		StorageState:  rec.StorageState,
+	}, nil
 }
 
 func GenerateArchiveManifest(sc *config.StreamConfig, start, end time.Time) (string, error) {
-	var entries []FoundItem
-	hoursScanned := 0
-	archivesFound := 0
-	totalArchiveEntries := 0
-	foundEntries := 0
-
-	if sc.OutputDir == "" {
-		logging.Errorf("hls.generate.err empty_output_dir stream=%s", sc.StreamUID)
-	}
-
-	err := filepath.Walk(sc.OutputDir, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if info == nil || !info.IsDir() {
-			return nil
-		}
-
-		rel, relErr := filepath.Rel(sc.OutputDir, path)
-		if relErr != nil {
-			return nil
-		}
-		parts := strings.Split(rel, string(filepath.Separator))
-		if len(parts) != 4 {
-			return nil
-		}
-
-		hoursScanned++
-		hourTime, parseErr := time.ParseInLocation("2006/01/02/15", rel, time.Local)
-		if parseErr != nil {
-			return nil
-		}
-		if hourTime.Add(time.Hour).Before(start) || hourTime.After(end) {
-			return nil
-		}
-
-		archivePath := filepath.Join(path, "archive.bin")
-		if _, statErr := os.Stat(archivePath); statErr != nil {
-			if !os.IsNotExist(statErr) {
-				logging.Warnf("hls.generate.err stat_archive stream=%s archive=%s err=%v", sc.StreamUID, archivePath, statErr)
-			}
-			return nil
-		}
-
-		archivesFound++
-		list, loadErr := LoadHourArchive(path)
-		if loadErr != nil {
-			if !os.IsNotExist(loadErr) {
-				logging.Warnf("hls.generate.err load_archive stream=%s archive=%s err=%v", sc.StreamUID, archivePath, loadErr)
-			}
-			return nil
-		}
-		totalArchiveEntries += len(list)
-
-		for _, e := range list {
-			t, parseErr := ParseSegmentTime(e.Filename)
-			if parseErr != nil {
-				continue
-			}
-			inRange := (t.Equal(start) || t.After(start)) && (t.Equal(end) || t.Before(end))
-			if inRange {
-				entries = append(entries, FoundItem{Entry: e, Time: t, HourRel: rel})
-				foundEntries++
-			}
-		}
-		return nil
-	})
+	segments, err := QuerySegmentsInRange(sc, start, end)
 	if err != nil {
-		logging.Errorf("hls.generate.err walk_failed stream=%s err=%v", sc.StreamUID, err)
 		return "", err
 	}
-
-	logging.Debugf("hls.generate.summary stream=%s hours_scanned=%d archives_found=%d total_archive_entries=%d matched_entries=%d",
-		sc.StreamUID, hoursScanned, archivesFound, totalArchiveEntries, foundEntries)
-
-	if len(entries) == 0 {
+	if len(segments) == 0 {
 		return "", fmt.Errorf("no segments in range")
 	}
 
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].Time.Before(entries[j].Time)
-	})
-
 	maxDur := sc.SegmentDuration
-	for _, e := range entries {
-		if int(e.Entry.Duration+0.5) > maxDur {
-			maxDur = int(e.Entry.Duration + 0.5)
+	for _, seg := range segments {
+		d := int((float64(seg.DurationMS) / 1000.0) + 0.5)
+		if d > maxDur {
+			maxDur = d
 		}
 	}
 
@@ -230,17 +122,29 @@ func GenerateArchiveManifest(sc *config.StreamConfig, start, end time.Time) (str
 	}
 
 	prevDiscontinuity := false
-	for _, e := range entries {
-		if e.Entry.Discontinuity && !prevDiscontinuity {
+	for _, seg := range segments {
+		if seg.Discontinuity && !prevDiscontinuity {
 			lines = append(lines, "#EXT-X-DISCONTINUITY")
 		}
 		lines = append(lines,
-			fmt.Sprintf("#EXTINF:%.3f,", e.Entry.Duration),
-			filepath.ToSlash(filepath.Join(e.HourRel, e.Entry.Filename)),
+			fmt.Sprintf("#EXTINF:%.3f,", float64(seg.DurationMS)/1000.0),
+			filepath.ToSlash(seg.RelativePath),
 		)
-		prevDiscontinuity = e.Entry.Discontinuity
+		prevDiscontinuity = seg.Discontinuity
 	}
 	lines = append(lines, "#EXT-X-ENDLIST")
-
 	return strings.Join(lines, "\n") + "\n", nil
+}
+
+func acquireIndex(outputDir string) (*archiveindex.Store, func(), error) {
+	idx, err := archiveindex.Acquire(outputDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	release := func() {
+		if relErr := archiveindex.Release(outputDir); relErr != nil {
+			logging.Warnf("hls.archiveindex.release_err output_dir=%s err=%v", outputDir, relErr)
+		}
+	}
+	return idx, release, nil
 }

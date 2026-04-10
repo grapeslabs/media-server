@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"videostream/internal/archiveindex"
 	"videostream/internal/config"
-	"videostream/internal/hlsarchive"
 )
 
 func TestArchiveFFmpegHelperProcess(t *testing.T) {
@@ -77,13 +77,27 @@ func createArchiveSegmentFixture(t *testing.T, sc *config.StreamConfig, ts time.
 		t.Fatalf("write segment failed: %v", err)
 	}
 
-	if err := hlsarchive.AppendHourArchive(hourDir, hlsarchive.ArchiveEntry{
-		Duration:      10.0,
-		Filename:      filename,
-		Discontinuity: false,
-	}); err != nil {
-		t.Fatalf("append hour archive failed: %v", err)
+	idx, err := archiveindex.Acquire(sc.OutputDir)
+	if err != nil {
+		t.Fatalf("archiveindex acquire failed: %v", err)
 	}
+	t.Cleanup(func() {
+		_ = archiveindex.Release(sc.OutputDir)
+	})
+
+	_, err = idx.InsertSegmentLocal(nil, archiveindex.SegmentInsert{
+		StartTime:     ts,
+		EndTime:       ts.Add(10 * time.Second),
+		DurationMS:    10_000,
+		Discontinuity: false,
+		RelativePath:  filepath.ToSlash(filepath.Join(hourRel, filename)),
+		SizeBytes:     int64(len("ts-segment")),
+		StorageState:  "local",
+	})
+	if err != nil {
+		t.Fatalf("insert segment into archive index failed: %v", err)
+	}
+
 	return filename
 }
 

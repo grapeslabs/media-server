@@ -2,7 +2,6 @@ package streamarchive
 
 import (
 	"fmt"
-	"math"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -136,34 +135,23 @@ func collectSegments(sc *config.StreamConfig, startTs, duration int64) ([]archiv
 	startTimeLocal := time.Unix(startTs, 0).In(time.Local)
 	endTimeLocal := time.Unix(endTs, 0).In(time.Local)
 
-	var segments []archiveSegment
-	currentHour := startTimeLocal.Truncate(time.Hour)
-
-	for !currentHour.After(endTimeLocal) {
-		hourRel := currentHour.Format("2006/01/02/15")
-		hourDir := filepath.Join(sc.OutputDir, hourRel)
-
-		list, err := hlsarchive.LoadHourArchive(hourDir)
-		if err == nil {
-			for _, e := range list {
-				t, err := hlsarchive.ParseSegmentTime(e.Filename)
-				if err != nil {
-					continue
-				}
-				ts := t.Unix()
-				segEndTs := ts + int64(math.Ceil(e.Duration))
-				if ts < endTs && segEndTs > startTs {
-					segments = append(segments, archiveSegment{
-						Ts:   ts,
-						Dur:  e.Duration,
-						Path: filepath.ToSlash(filepath.Join(hourRel, e.Filename)),
-					})
-				}
-			}
-		}
-		currentHour = currentHour.Add(time.Hour)
+	records, err := hlsarchive.QuerySegmentsInRange(sc, startTimeLocal, endTimeLocal)
+	if err != nil {
+		return nil, err
 	}
 
+	segments := make([]archiveSegment, 0, len(records))
+	for _, rec := range records {
+		ts := rec.StartTime.Unix()
+		segEndTs := rec.EndTime.Unix()
+		if ts < endTs && segEndTs > startTs {
+			segments = append(segments, archiveSegment{
+				Ts:   ts,
+				Dur:  float64(rec.DurationMS) / 1000.0,
+				Path: filepath.ToSlash(rec.RelativePath),
+			})
+		}
+	}
 	sort.Slice(segments, func(i, j int) bool { return segments[i].Ts < segments[j].Ts })
 	return segments, nil
 }

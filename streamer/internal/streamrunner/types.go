@@ -4,6 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"videostream/internal/archiveindex"
 	"videostream/internal/config"
 	"videostream/internal/hlswriter"
 	"videostream/internal/rtsp"
@@ -38,6 +39,7 @@ type StreamRunner struct {
 	Done                chan struct{}
 	Finished            chan struct{}
 	SC                  *config.StreamConfig
+	ArchiveIndex        *archiveindex.Store
 	Handler             *rtsp.ServerHandler
 	Handlers            []StreamHandler
 	HandlerMu           sync.Mutex

@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"videostream/internal/archiveindex"
 	"videostream/internal/config"
 	"videostream/internal/hlsarchive"
 	"videostream/internal/hlswriter"
@@ -73,6 +74,17 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 		}
 	}
 
+	var idx *archiveindex.Store
+	if sc.EnableHLS && !sc.ArchiveDisabled {
+		idx, err = archiveindex.Acquire(sc.OutputDir)
+		if err != nil {
+			return nil, fmt.Errorf("open archive index for stream %s: %w", sc.StreamUID, err)
+		}
+		if segState != nil {
+			segState.ArchiveIndex = idx
+		}
+	}
+
 	runner := &StreamRunner{
 		IFC:                    ifc,
 		Streams:                streams,
@@ -84,6 +96,7 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 		SegState:               segState,
 		Done:                   done,
 		SC:                     sc,
+		ArchiveIndex:           idx,
 		Handler:                handler,
 		Finished:               make(chan struct{}),
 		Handlers:               nil,

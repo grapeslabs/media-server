@@ -2,238 +2,175 @@ package hlsarchive
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
+	"videostream/internal/archiveindex"
 	"videostream/internal/logging"
 )
 
-// returns true if the given directory contains no files or subdirectories.
-func dirIsEmpty(path string) (bool, error) {
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return false, err
-	}
-	return len(entries) == 0, nil
-}
+const cleanupBatchSize = 512
 
-// CleanupArchive removes old media segments and empty directories based on depthHours.
+// CleanupArchive removes old archive segments based on index policy and prunes old hour directories.
 func CleanupArchive(outputDir string, depthHours int) {
-	if depthHours <= 0 {
+	if depthHours <= 0 || strings.TrimSpace(outputDir) == "" {
 		return
 	}
 
 	now := time.Now().Local()
-	currentHourStart := now.Truncate(time.Hour)
-	minKeepHourEnd := currentHourStart.Add(-time.Duration(depthHours) * time.Hour)
+	threshold := now.Truncate(time.Hour).Add(-time.Duration(depthHours) * time.Hour)
 
-	logging.Debugf("CleanupArchive: starting for %s, min_keep_hour_end=%s, depth_hours=%d",
-		outputDir, minKeepHourEnd.Format("2006-01-02 15:04:05"), depthHours)
+	removedByIndex := cleanupIndexedSegments(outputDir, threshold)
+	removedDirs := cleanupHourDirs(outputDir, threshold)
 
-	currentYear := now.Year()
-	currentMonth := int(now.Month())
-	currentDay := now.Day()
+	if removedByIndex > 0 || removedDirs > 0 {
+		logging.Infof("CleanupArchive: output=%s removed_segments=%d removed_dirs=%d threshold=%s",
+			outputDir, removedByIndex, removedDirs, threshold.Format(time.RFC3339))
+	}
+}
 
-	years, err := os.ReadDir(outputDir)
+func cleanupIndexedSegments(outputDir string, threshold time.Time) int {
+	idx, err := archiveindex.Acquire(outputDir)
 	if err != nil {
-		logging.Warnf("CleanupArchive: failed to read %s: %v", outputDir, err)
-		return
+		logging.Warnf("CleanupArchive: open index failed for %s: %v", outputDir, err)
+		return 0
 	}
-
-	for _, ye := range years {
-		if !ye.IsDir() {
-			continue
+	defer func() {
+		if relErr := archiveindex.Release(outputDir); relErr != nil {
+			logging.Warnf("CleanupArchive: release index failed for %s: %v", outputDir, relErr)
 		}
-		yearStr := ye.Name()
-		year, err := strconv.Atoi(yearStr)
-		if err != nil || year < 1970 || year > currentYear+1 {
-			continue
-		}
-		yearPath := filepath.Join(outputDir, yearStr)
+	}()
 
-		months, err := os.ReadDir(yearPath)
+	removed := 0
+	for {
+		candidates, err := idx.QueryCleanupCandidates(nil, threshold, cleanupBatchSize)
 		if err != nil {
-			continue
+			logging.Warnf("CleanupArchive: query cleanup candidates failed for %s: %v", outputDir, err)
+			return removed
 		}
-		for _, me := range months {
-			if !me.IsDir() {
+		if len(candidates) == 0 {
+			return removed
+		}
+
+		for _, seg := range candidates {
+			fullPath, ok := resolveUnderOutput(outputDir, seg.RelativePath)
+			if ok {
+				if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
+					logging.Warnf("CleanupArchive: remove segment failed path=%s id=%d err=%v", fullPath, seg.ID, err)
+				} else {
+					removeEmptyParents(filepath.Dir(fullPath), outputDir)
+				}
+			}
+
+			if err := idx.DeleteSegmentByID(nil, seg.ID); err != nil {
+				logging.Warnf("CleanupArchive: delete index row failed id=%d rel=%s err=%v", seg.ID, seg.RelativePath, err)
 				continue
 			}
-			monthStr := me.Name()
-			month, err := strconv.Atoi(monthStr)
-			if err != nil || month < 1 || month > 12 {
-				continue
-			}
-			monthPath := filepath.Join(yearPath, monthStr)
+			removed++
+		}
 
-			days, err := os.ReadDir(monthPath)
-			if err != nil {
-				continue
-			}
-			for _, de := range days {
-				if !de.IsDir() {
-					continue
-				}
-				dayStr := de.Name()
-				day, err := strconv.Atoi(dayStr)
-				if err != nil || day < 1 || day > 31 {
-					continue
-				}
-				dayPath := filepath.Join(monthPath, dayStr)
-
-				hours, err := os.ReadDir(dayPath)
-				if err != nil {
-					continue
-				}
-				for _, he := range hours {
-					if !he.IsDir() {
-						continue
-					}
-					hourStr := he.Name()
-					hour, err := strconv.Atoi(hourStr)
-					if err != nil || hour < 0 || hour > 23 {
-						continue
-					}
-					hourPath := filepath.Join(dayPath, hourStr)
-
-					dirTime := time.Date(year, time.Month(month), day, hour, 0, 0, 0, now.Location())
-					hourEnd := dirTime.Add(time.Hour)
-					if hourEnd.After(now) {
-						continue
-					}
-
-					if hourEnd.Unix() <= minKeepHourEnd.Unix() {
-						cmd := exec.Command("ionice", "-c3", "rm", "-rf", hourPath)
-						if err := cmd.Run(); err != nil {
-							logging.Warnf("CleanupArchive: failed to delete hour directory %s: %v", hourPath, err)
-						} else {
-							logging.Debugf("CleanupArchive: deleted hour directory %s", hourPath)
-						}
-					}
-				}
-			}
+		if len(candidates) < cleanupBatchSize {
+			return removed
 		}
 	}
+}
 
-	for _, ye := range years {
-		if !ye.IsDir() {
-			continue
-		}
-		yearStr := ye.Name()
-		year, err := strconv.Atoi(yearStr)
-		if err != nil || year < 1970 || year > currentYear+1 {
-			continue
-		}
-		yearPath := filepath.Join(outputDir, yearStr)
-
-		months, err := os.ReadDir(yearPath)
-		if err != nil {
-			continue
-		}
-		for _, me := range months {
-			if !me.IsDir() {
-				continue
-			}
-			monthStr := me.Name()
-			month, err := strconv.Atoi(monthStr)
-			if err != nil || month < 1 || month > 12 {
-				continue
-			}
-			monthPath := filepath.Join(yearPath, monthStr)
-
-			days, err := os.ReadDir(monthPath)
-			if err != nil {
-				continue
-			}
-			for _, de := range days {
-				if !de.IsDir() {
-					continue
-				}
-				dayStr := de.Name()
-				day, err := strconv.Atoi(dayStr)
-				if err != nil || day < 1 || day > 31 {
-					continue
-				}
-				dayPath := filepath.Join(monthPath, dayStr)
-
-				if year == currentYear && month == currentMonth && day == currentDay {
-					continue
-				}
-
-				dayTime := time.Date(year, time.Month(month), day, 0, 0, 0, 0, now.Location())
-				if dayTime.Unix() >= minKeepHourEnd.Unix() {
-					continue
-				}
-
-				hours, err := os.ReadDir(dayPath)
-				if err != nil {
-					continue
-				}
-				for _, he := range hours {
-					if !he.IsDir() {
-						continue
-					}
-					hourStr := he.Name()
-					hour, err := strconv.Atoi(hourStr)
-					if err != nil || hour < 0 || hour > 23 {
-						continue
-					}
-					hourPath := filepath.Join(dayPath, hourStr)
-
-					hourTime := time.Date(year, time.Month(month), day, hour, 0, 0, 0, now.Location())
-					if hourTime.Add(time.Hour).Unix() > minKeepHourEnd.Unix() || hourTime.After(now) {
-						continue
-					}
-
-					empty, err := dirIsEmpty(hourPath)
-					if err == nil && empty {
-						if err := os.Remove(hourPath); err == nil {
-							logging.Debugf("CleanupArchive: deleted empty hour directory %s", hourPath)
-						} else if !os.IsNotExist(err) {
-							logging.Warnf("CleanupArchive: failed to delete empty hour directory %s: %v", hourPath, err)
-						}
-					}
-				}
-
-				empty, err := dirIsEmpty(dayPath)
-				if err == nil && empty {
-					if err := os.Remove(dayPath); err == nil {
-						logging.Debugf("CleanupArchive: deleted empty day directory %s", dayPath)
-					} else if !os.IsNotExist(err) {
-						logging.Warnf("CleanupArchive: failed to delete empty day directory %s: %v", dayPath, err)
-					}
-				}
-			}
-
-			if !(year == currentYear && month == currentMonth) {
-				monthTime := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, now.Location())
-				if monthTime.AddDate(0, 1, 0).Unix() <= minKeepHourEnd.Unix() {
-					empty, err := dirIsEmpty(monthPath)
-					if err == nil && empty {
-						if err := os.Remove(monthPath); err == nil {
-							logging.Debugf("CleanupArchive: deleted empty month directory %s", monthPath)
-						} else if !os.IsNotExist(err) {
-							logging.Warnf("CleanupArchive: failed to delete empty month directory %s: %v", monthPath, err)
-						}
-					}
-				}
-			}
+func cleanupHourDirs(outputDir string, threshold time.Time) int {
+	absOutput, err := filepath.Abs(filepath.Clean(outputDir))
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	_ = filepath.WalkDir(absOutput, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d == nil || !d.IsDir() || path == absOutput {
+			return nil
 		}
 
-		if year != currentYear {
-			yearTime := time.Date(year, 1, 1, 0, 0, 0, 0, now.Location())
-			if yearTime.AddDate(1, 0, 0).Unix() <= minKeepHourEnd.Unix() {
-				empty, err := dirIsEmpty(yearPath)
-				if err == nil && empty {
-					if err := os.Remove(yearPath); err == nil {
-						logging.Debugf("CleanupArchive: deleted empty year directory %s", yearPath)
-					} else if !os.IsNotExist(err) {
-						logging.Warnf("CleanupArchive: failed to delete empty year directory %s: %v", yearPath, err)
-					}
-				}
-			}
+		hourStart, ok := parseHourStart(absOutput, path, threshold.Location())
+		if !ok {
+			return nil
 		}
+
+		if hourStart.Add(time.Hour).After(threshold) {
+			return nil
+		}
+		if err := os.RemoveAll(path); err != nil && !os.IsNotExist(err) {
+			logging.Warnf("CleanupArchive: remove hour dir failed path=%s err=%v", path, err)
+			return nil
+		}
+		removeEmptyParents(filepath.Dir(path), absOutput)
+		removed++
+		return filepath.SkipDir
+	})
+	return removed
+}
+
+func parseHourStart(outputRoot string, hourPath string, loc *time.Location) (time.Time, bool) {
+	rel, err := filepath.Rel(outputRoot, hourPath)
+	if err != nil {
+		return time.Time{}, false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) != 4 {
+		return time.Time{}, false
+	}
+
+	year, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return time.Time{}, false
+	}
+	month, err := strconv.Atoi(parts[1])
+	if err != nil || month < 1 || month > 12 {
+		return time.Time{}, false
+	}
+	day, err := strconv.Atoi(parts[2])
+	if err != nil || day < 1 || day > 31 {
+		return time.Time{}, false
+	}
+	hour, err := strconv.Atoi(parts[3])
+	if err != nil || hour < 0 || hour > 23 {
+		return time.Time{}, false
+	}
+	return time.Date(year, time.Month(month), day, hour, 0, 0, 0, loc), true
+}
+
+func resolveUnderOutput(outputDir string, relPath string) (string, bool) {
+	absOutput, err := filepath.Abs(filepath.Clean(outputDir))
+	if err != nil {
+		return "", false
+	}
+	rel := filepath.Clean(filepath.FromSlash(strings.TrimSpace(relPath)))
+	if rel == "" || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	full := filepath.Join(absOutput, rel)
+	absFull, err := filepath.Abs(full)
+	if err != nil {
+		return "", false
+	}
+	if absFull != absOutput && !strings.HasPrefix(absFull, absOutput+string(os.PathSeparator)) {
+		return "", false
+	}
+	return absFull, true
+}
+
+func removeEmptyParents(startDir, stopDir string) {
+	current := filepath.Clean(startDir)
+	stop := filepath.Clean(stopDir)
+	for current != "" && current != "." && current != stop {
+		entries, err := os.ReadDir(current)
+		if err != nil || len(entries) > 0 {
+			return
+		}
+		if err := os.Remove(current); err != nil {
+			return
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return
+		}
+		current = parent
 	}
 }
