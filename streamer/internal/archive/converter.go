@@ -1,12 +1,15 @@
 package archive
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+	"videostream/internal/archivestorage"
 	"videostream/internal/logging"
 
 	"videostream/internal/config"
@@ -41,8 +44,12 @@ func (m *Manager) runConversion(task *DownloadTask, sc *config.StreamConfig) {
 		return
 	}
 
-	segments, err := hlsarchive.FindSegmentsInRange(sc, task.StartTime, task.EndTime)
+	segments, err := hlsarchive.QuerySegmentsInRange(sc, task.StartTime, task.EndTime)
 	if err != nil {
+		m.failTaskIfExists(requestID, "No chunks found in the specified time range", outputPath)
+		return
+	}
+	if len(segments) == 0 {
 		m.failTaskIfExists(requestID, "No chunks found in the specified time range", outputPath)
 		return
 	}
@@ -57,17 +64,38 @@ func (m *Manager) runConversion(task *DownloadTask, sc *config.StreamConfig) {
 		_ = concatFile.Close()
 		_ = os.Remove(concatPath)
 	}()
+	stagedDir, err := os.MkdirTemp("", "archive_segments_*")
+	if err != nil {
+		m.failTaskIfExists(requestID, "Failed to write temporary file", outputPath)
+		return
+	}
+	defer func() {
+		_ = os.RemoveAll(stagedDir)
+	}()
 
 	var content strings.Builder
 	validChunkCount := 0
 	for _, seg := range segments {
-		absPath := filepath.Join(sc.OutputDir, filepath.FromSlash(seg.HourRel), seg.Entry.Filename)
-		info, statErr := os.Stat(absPath)
-		if statErr != nil || info.Size() <= 0 || info.IsDir() {
-			continue
+		absPath, resolveErr := archivestorage.ResolveLocalSegmentPath(sc.OutputDir, seg.RelativePath)
+		usePath := ""
+		if resolveErr == nil {
+			info, statErr := os.Stat(absPath)
+			if statErr == nil && !info.IsDir() && info.Size() > 0 {
+				usePath = absPath
+			}
+		}
+		if usePath == "" {
+			stagedPath, stageErr := stageSegmentForConcat(sc, seg.RelativePath, stagedDir, validChunkCount)
+			if stageErr != nil {
+				if !errors.Is(stageErr, archivestorage.ErrNotFound) {
+					logging.Warnf("archive.converter: stage segment failed uid=%s rel=%s err=%v", sc.StreamUID, seg.RelativePath, stageErr)
+				}
+				continue
+			}
+			usePath = stagedPath
 		}
 		validChunkCount++
-		_, _ = fmt.Fprintf(&content, "file '%s'\n", strings.ReplaceAll(absPath, "'", "'\\''"))
+		_, _ = fmt.Fprintf(&content, "file '%s'\n", strings.ReplaceAll(usePath, "'", "'\\''"))
 	}
 
 	if validChunkCount == 0 {
@@ -198,4 +226,42 @@ func checkDirectoryWritable(dir string) error {
 		return writeErr
 	}
 	return closeErr
+}
+
+func stageSegmentForConcat(sc *config.StreamConfig, relPath string, stagedDir string, seq int) (string, error) {
+	obj, err := archivestorage.DefaultResolver.OpenSegment(sc, relPath)
+	if err != nil {
+		return "", err
+	}
+	defer obj.Reader.Close()
+
+	base := filepath.Base(filepath.FromSlash(relPath))
+	if base == "." || base == string(os.PathSeparator) || strings.TrimSpace(base) == "" {
+		base = "segment.ts"
+	}
+	dstPath := filepath.Join(stagedDir, fmt.Sprintf("%06d_%s", seq, base))
+	dst, err := os.Create(dstPath)
+	if err != nil {
+		return "", err
+	}
+	_, copyErr := io.Copy(dst, obj.Reader)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		_ = os.Remove(dstPath)
+		return "", copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dstPath)
+		return "", closeErr
+	}
+	info, err := os.Stat(dstPath)
+	if err != nil {
+		_ = os.Remove(dstPath)
+		return "", err
+	}
+	if info.Size() <= 0 {
+		_ = os.Remove(dstPath)
+		return "", fmt.Errorf("empty segment")
+	}
+	return dstPath, nil
 }

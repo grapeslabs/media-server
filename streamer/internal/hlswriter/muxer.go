@@ -5,6 +5,7 @@ import (
 	"os"
 	"sync"
 	"time"
+	"videostream/internal/archiveindex"
 	"videostream/internal/logging"
 
 	"videostream/internal/config"
@@ -157,6 +158,7 @@ type SegmentState struct {
 
 	SegmentHealthState
 	SegmentPublicationState
+	ArchiveIndex *archiveindex.Store
 }
 
 type TimelineState struct {

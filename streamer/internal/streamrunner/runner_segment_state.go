@@ -114,7 +114,9 @@ func (r *StreamRunner) resetSegmentStateForHardReconnect() {
 	}
 
 	r.HLSWriteMu.Lock()
-	r.SegState = &hlswriter.SegmentState{}
+	r.SegState = &hlswriter.SegmentState{
+		ArchiveIndex: r.ArchiveIndex,
+	}
 	r.HLSWriteMu.Unlock()
 	r.LastReconnectReqNs.Store(0)
 }

@@ -174,6 +174,7 @@ func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
 	go func(uid string, r *StreamRunner) {
 		defer f.wg.Done()
 		_ = r.Run()
+		r.CloseArchiveResources()
 
 		select {
 		case <-r.Finished:

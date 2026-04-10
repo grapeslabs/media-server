@@ -1,12 +1,14 @@
 package hlswriter
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
+	"videostream/internal/archiveindex"
 	"videostream/internal/config"
-	"videostream/internal/hlsarchive"
 	"videostream/internal/hlsbitrate"
 	"videostream/internal/logging"
 )
@@ -73,7 +75,7 @@ func finalizeTransitionDrop(state *SegmentState, waitForVideoBoundary bool) {
 	}
 }
 
-func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hourRel, fullDir, finalPath string, dur float64, dataSize int64) {
+func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hourRel, finalPath string, dur float64, dataSize int64) {
 	if state == nil || sc == nil {
 		return
 	}
@@ -110,13 +112,45 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 	WriteLivePlaylist(state, sc)
 
 	if !sc.ArchiveDisabled {
-		newEntry := hlsarchive.ArchiveEntry{
-			Duration:      dur,
-			Filename:      filepath.Base(finalPath),
-			Discontinuity: wasPending,
+		durationMS := int64(math.Round(dur * 1000.0))
+		if durationMS <= 0 {
+			durationMS = 1
 		}
-		if err := hlsarchive.AppendHourArchive(fullDir, newEntry); err != nil {
-			logging.Warnf("append hour archive failed: %v", err)
+		segmentStart := state.SegmentStartTime
+		if segmentStart.IsZero() {
+			segmentStart = publishedAt.Add(-time.Duration(durationMS) * time.Millisecond)
+		}
+		segmentEnd := segmentStart.Add(time.Duration(durationMS) * time.Millisecond)
+
+		idx := state.ArchiveIndex
+		release := func() {}
+		if idx == nil {
+			var err error
+			idx, err = archiveindex.Acquire(sc.OutputDir)
+			if err != nil {
+				logging.Errorf("archive.index.acquire_err: uid=%s output=%s err=%v", sc.StreamUID, sc.OutputDir, err)
+			} else {
+				release = func() {
+					if relErr := archiveindex.Release(sc.OutputDir); relErr != nil {
+						logging.Warnf("archive.index.release_err: uid=%s err=%v", sc.StreamUID, relErr)
+					}
+				}
+			}
+		}
+		if idx != nil {
+			defer release()
+			_, err := idx.InsertSegmentLocal(context.Background(), archiveindex.SegmentInsert{
+				StartTime:     segmentStart,
+				EndTime:       segmentEnd,
+				DurationMS:    durationMS,
+				Discontinuity: wasPending,
+				RelativePath:  relPath,
+				SizeBytes:     dataSize,
+				StorageState:  "local",
+			})
+			if err != nil {
+				logging.Errorf("archive.index.write_err: uid=%s path=%s err=%v", sc.StreamUID, relPath, err)
+			}
 		}
 	}
 	if currentSignature != "" {

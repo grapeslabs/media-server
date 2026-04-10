@@ -60,10 +60,6 @@ func cleanupLiveOnlyStorage(sc *config.StreamConfig, state *SegmentState) {
 		if name == "index.m3u8" {
 			return nil
 		}
-		if name == "archive.bin" {
-			_ = os.Remove(path)
-			return nil
-		}
 		if !strings.HasSuffix(name, ".ts") {
 			return nil
 		}

@@ -1,11 +1,12 @@
 package hlshttp
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"time"
+	"videostream/internal/archivestorage"
 	"videostream/internal/logging"
 	"videostream/internal/validation"
 
@@ -94,31 +95,23 @@ func ServeArchiveManifest(w http.ResponseWriter, r *http.Request, sc *config.Str
 
 // serves a specific HLS media segment (.ts file).
 func ServeSegment(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, relPath string) {
-	fullPath := filepath.Join(sc.OutputDir, relPath)
-	fullPath = filepath.Clean(fullPath)
-
-	outDirAbs, err := filepath.Abs(filepath.Clean(sc.OutputDir))
+	obj, err := archivestorage.DefaultResolver.OpenSegment(sc, relPath)
 	if err != nil {
-		logging.Errorf("hls.segment.err resolve_outdir stream=%s err=%v", sc.StreamUID, err)
-		writeJSONError(w, http.StatusInternalServerError, "internal server error")
-		return
-	}
-	fullPathAbs, err := filepath.Abs(fullPath)
-	if err != nil {
-		logging.Warnf("hls.segment.err resolve_fullpath stream=%s rel=%s err=%v", sc.StreamUID, relPath, err)
+		if errors.Is(err, archivestorage.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "segment not found")
+			return
+		}
+		logging.Warnf("hls.segment.err open stream=%s rel=%s err=%v", sc.StreamUID, relPath, err)
 		writeJSONError(w, http.StatusBadRequest, "invalid path")
 		return
 	}
+	defer obj.Reader.Close()
 
-	if fullPathAbs != outDirAbs && !strings.HasPrefix(fullPathAbs, outDirAbs+string(filepath.Separator)) {
-		writeJSONError(w, http.StatusForbidden, "forbidden")
-		return
+	if obj.ContentType != "" {
+		w.Header().Set("Content-Type", obj.ContentType)
 	}
-
-	if !strings.HasSuffix(fullPathAbs, ".ts") {
-		writeJSONError(w, http.StatusBadRequest, "only .ts allowed")
-		return
+	if obj.Size >= 0 {
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.Size))
 	}
-
-	http.ServeFile(w, r, fullPathAbs)
+	http.ServeContent(w, r, obj.Name, obj.ModTime, obj.Reader)
 }

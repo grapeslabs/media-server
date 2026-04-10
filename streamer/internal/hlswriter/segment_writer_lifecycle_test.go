@@ -131,13 +131,16 @@ func seedSegmentForSuccessfulClose(state *SegmentState, dur float64, includeAudi
 	}
 }
 
-func loadArchiveEntries(t *testing.T, state *SegmentState, sc *config.StreamConfig) []hlsarchive.ArchiveEntry {
+func loadArchiveEntries(t *testing.T, state *SegmentState, sc *config.StreamConfig) []hlsarchive.SegmentRecord {
 	t.Helper()
 
-	fullDir := filepath.Join(sc.OutputDir, state.CurrentHourRel)
-	entries, err := hlsarchive.LoadHourArchive(fullDir)
+	hourStart, err := time.ParseInLocation("2006/01/02/15", state.CurrentHourRel, time.Local)
 	if err != nil {
-		t.Fatalf("LoadHourArchive(%q) failed: %v", fullDir, err)
+		t.Fatalf("parse current hour failed: %v", err)
+	}
+	entries, err := hlsarchive.QuerySegmentsInRange(sc, hourStart, hourStart.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("QuerySegmentsInRange() failed: %v", err)
 	}
 	return entries
 }
@@ -256,8 +259,8 @@ func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
 		if !entries[0].Discontinuity {
 			t.Fatalf("archive entry must keep discontinuity flag")
 		}
-		if entries[0].Filename != filepath.Base(finalPath) {
-			t.Fatalf("archive filename = %q, want %q", entries[0].Filename, filepath.Base(finalPath))
+		if filepath.Base(entries[0].RelativePath) != filepath.Base(finalPath) {
+			t.Fatalf("archive filename = %q, want %q", filepath.Base(entries[0].RelativePath), filepath.Base(finalPath))
 		}
 	})
 
@@ -285,8 +288,8 @@ func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
 		if len(entries) != 1 || !entries[0].Discontinuity {
 			t.Fatalf("archive entry must persist forced discontinuity, entries=%v", entries)
 		}
-		if entries[0].Filename != filepath.Base(finalPath) {
-			t.Fatalf("archive filename = %q, want %q", entries[0].Filename, filepath.Base(finalPath))
+		if filepath.Base(entries[0].RelativePath) != filepath.Base(finalPath) {
+			t.Fatalf("archive filename = %q, want %q", filepath.Base(entries[0].RelativePath), filepath.Base(finalPath))
 		}
 	})
 

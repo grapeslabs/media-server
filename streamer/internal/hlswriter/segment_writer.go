@@ -504,7 +504,7 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		return
 	}
 
-	finalizePublishedSegment(state, sc, hourRel, fullDir, finalPath, dur, dataSize)
+	finalizePublishedSegment(state, sc, hourRel, finalPath, dur, dataSize)
 }
 
 // stops the current segment without adding it to the playlist.
