@@ -14,6 +14,7 @@ type configManager interface {
 	SaveToDisk() error
 	IsStreamExists(uid string) bool
 	FindStreamByUID(uid string) (config.StreamConfig, bool)
+	CurrentStreamRevision(uid string) uint64
 	RemoveStream(uid string) bool
 }
 

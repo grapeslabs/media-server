@@ -3,15 +3,12 @@ package apihelper
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"strings"
 	"sync"
 
 	"videostream/internal/config"
 	"videostream/internal/validation"
-
-	"github.com/BurntSushi/toml"
 )
 
 type StreamSaveMode int
@@ -22,9 +19,10 @@ const (
 )
 
 type ConfigManager struct {
-	path string
-	mu   sync.RWMutex
-	cfg  *config.Config
+	path            string
+	mu              sync.RWMutex
+	cfg             *config.Config
+	streamRevisions map[string]uint64
 }
 
 var GlobalConfigManager *ConfigManager
@@ -53,12 +51,7 @@ func (cm *ConfigManager) SaveToDisk() error {
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
 
-	f, err := os.Create(cm.path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return toml.NewEncoder(f).Encode(cm.cfg)
+	return writeConfigAtomically(cm.path, cm.cfg)
 }
 
 // SaveStream validates and stores a stream config in add/update-replace mode.
@@ -113,11 +106,13 @@ func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode)
 	if idx >= 0 {
 		sc.Init(idx + 1)
 		cm.cfg.Streams[idx] = sc
+		cm.bumpStreamRevisionLocked(sc.StreamUID)
 		return false, cm.cfg.Streams[idx], nil
 	}
 
 	sc.Init(len(cm.cfg.Streams) + 1)
 	cm.cfg.Streams = append(cm.cfg.Streams, sc)
+	cm.bumpStreamRevisionLocked(sc.StreamUID)
 	return true, cm.cfg.Streams[len(cm.cfg.Streams)-1], nil
 }
 
@@ -212,10 +207,20 @@ func (cm *ConfigManager) RemoveStream(uid string) bool {
 	for i := range cm.cfg.Streams {
 		if cm.cfg.Streams[i].StreamUID == uid {
 			cm.cfg.Streams = append(cm.cfg.Streams[:i], cm.cfg.Streams[i+1:]...)
+			cm.bumpStreamRevisionLocked(uid)
 			return true
 		}
 	}
 	return false
+}
+
+func (cm *ConfigManager) CurrentStreamRevision(uid string) uint64 {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	if cm.streamRevisions == nil {
+		return 0
+	}
+	return cm.streamRevisions[uid]
 }
 
 // IsStreamExists checks if a stream with the given UID exists.
@@ -253,4 +258,15 @@ func (cm *ConfigManager) FindIndexByUID(uid string) int {
 		}
 	}
 	return -1
+}
+
+func (cm *ConfigManager) bumpStreamRevisionLocked(uid string) uint64 {
+	if uid == "" {
+		return 0
+	}
+	if cm.streamRevisions == nil {
+		cm.streamRevisions = make(map[string]uint64)
+	}
+	cm.streamRevisions[uid]++
+	return cm.streamRevisions[uid]
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sort"
 	"testing"
 	"videostream/internal/apihelper"
 	"videostream/internal/config"
@@ -58,7 +59,7 @@ func performJSONRequest(t *testing.T, handler http.Handler, method, path string,
 
 func addTestStream(t *testing.T, handler http.Handler, uid, mount string) {
 	t.Helper()
-	payload := map[string]interface{}{
+	reqPayload := map[string]interface{}{
 		"stream_uid":       uid,
 		"url":              "rtsp://example.com/" + uid,
 		"enable_hls":       false,
@@ -67,13 +68,88 @@ func addTestStream(t *testing.T, handler http.Handler, uid, mount string) {
 		"depthHours":       1,
 		"segment_duration": 10,
 	}
-	data, err := json.Marshal(payload)
+	body, err := json.Marshal(reqPayload)
 	if err != nil {
 		t.Fatalf("marshal add payload failed: %v", err)
 	}
-	rr := performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/add", data)
+	rr := performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/add", body)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("add stream %s failed: status=%d body=%s", uid, rr.Code, rr.Body.String())
+	}
+	respPayload := assertResponseEnvelope(t, rr, "ok", "status", "data")
+	respData := decodeObjectField(t, respPayload, "data")
+	assertStringField(t, respData, "stream_uid", uid)
+}
+
+func assertResponseEnvelope(t *testing.T, rr *httptest.ResponseRecorder, wantStatus string, wantKeys ...string) map[string]json.RawMessage {
+	t.Helper()
+
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal response failed: %v body=%s", err, rr.Body.String())
+	}
+
+	gotKeys := make([]string, 0, len(payload))
+	for key := range payload {
+		gotKeys = append(gotKeys, key)
+	}
+	sort.Strings(gotKeys)
+
+	wantSet := make(map[string]struct{}, len(wantKeys))
+	for _, key := range wantKeys {
+		wantSet[key] = struct{}{}
+	}
+	wantSorted := append([]string(nil), wantKeys...)
+	sort.Strings(wantSorted)
+
+	if len(gotKeys) != len(wantKeys) {
+		t.Fatalf("unexpected response keys: got=%v want=%v body=%s", gotKeys, wantSorted, rr.Body.String())
+	}
+	for _, key := range gotKeys {
+		if _, ok := wantSet[key]; !ok {
+			t.Fatalf("unexpected response key %q in body=%s", key, rr.Body.String())
+		}
+	}
+	for _, key := range wantKeys {
+		if _, ok := payload[key]; !ok {
+			t.Fatalf("missing response key %q in body=%s", key, rr.Body.String())
+		}
+	}
+	assertStringField(t, payload, "status", wantStatus)
+	return payload
+}
+
+func decodeObjectField(t *testing.T, payload map[string]json.RawMessage, key string) map[string]json.RawMessage {
+	t.Helper()
+
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(payload[key], &object); err != nil {
+		t.Fatalf("unmarshal %s failed: %v raw=%s", key, err, string(payload[key]))
+	}
+	return object
+}
+
+func assertStringField(t *testing.T, payload map[string]json.RawMessage, key, want string) {
+	t.Helper()
+
+	var got string
+	if err := json.Unmarshal(payload[key], &got); err != nil {
+		t.Fatalf("unmarshal %s failed: %v raw=%s", key, err, string(payload[key]))
+	}
+	if got != want {
+		t.Fatalf("%s mismatch: got=%q want=%q", key, got, want)
+	}
+}
+
+func assertStringFieldNotEmpty(t *testing.T, payload map[string]json.RawMessage, key string) {
+	t.Helper()
+
+	var got string
+	if err := json.Unmarshal(payload[key], &got); err != nil {
+		t.Fatalf("unmarshal %s failed: %v raw=%s", key, err, string(payload[key]))
+	}
+	if got == "" {
+		t.Fatalf("%s must not be empty", key)
 	}
 }
 
@@ -85,39 +161,45 @@ func TestStreamListAndGetContract(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("list expected 200, got %d body=%s", rr.Code, rr.Body.String())
 	}
-
-	var listResp struct {
-		Status string `json:"status"`
-		Data   struct {
-			Count int `json:"count"`
-		} `json:"data"`
+	listPayload := assertResponseEnvelope(t, rr, "ok", "status", "data")
+	listData := decodeObjectField(t, listPayload, "data")
+	var count int
+	if err := json.Unmarshal(listData["count"], &count); err != nil {
+		t.Fatalf("unmarshal list count failed: %v body=%s", err, rr.Body.String())
 	}
-	if err := json.Unmarshal(rr.Body.Bytes(), &listResp); err != nil {
-		t.Fatalf("unmarshal list response failed: %v body=%s", err, rr.Body.String())
-	}
-	if listResp.Status != "ok" || listResp.Data.Count != 1 {
-		t.Fatalf("unexpected list response: %s", rr.Body.String())
+	if count != 1 {
+		t.Fatalf("unexpected list count: got=%d body=%s", count, rr.Body.String())
 	}
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/list", []byte(`{}`))
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("list method guard expected 405, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	methodGuard := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, methodGuard, "error", "method not allowed")
 
 	rr = performJSONRequest(t, handler, http.MethodGet, "/api/v1/stream/get", nil)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("get without uid expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	getMissingUID := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, getMissingUID, "error", "stream_uid required")
 
 	rr = performJSONRequest(t, handler, http.MethodGet, "/api/v1/stream/get?stream_uid=missing", nil)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("get missing expected 404, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	getMissing := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, getMissing, "error", "stream not found")
 
 	rr = performJSONRequest(t, handler, http.MethodGet, "/api/v1/stream/get?stream_uid=stream_exists", nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("get existing expected 200, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	getExisting := assertResponseEnvelope(t, rr, "ok", "status", "data")
+	streamData := decodeObjectField(t, decodeObjectField(t, getExisting, "data"), "stream")
+	assertStringField(t, streamData, "stream_uid", "stream_exists")
+	assertStringField(t, streamData, "mount_path", "existing")
 }
 
 func TestStreamListReturns500WhenConfigManagerUnavailable(t *testing.T) {
@@ -141,11 +223,15 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("add method guard expected 405, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	addMethodGuard := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, addMethodGuard, "error", "method not allowed")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/add", []byte(`{"stream_uid":"s"`))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("add invalid json expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	addInvalidJSON := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringFieldNotEmpty(t, addInvalidJSON, "error")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/add", []byte(`{
 		"stream_uid":"stream_new",
@@ -158,6 +244,8 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("add unknown field expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	addUnknownField := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringFieldNotEmpty(t, addUnknownField, "error")
 
 	addTestStream(t, handler, "stream_new", "/new")
 
@@ -171,16 +259,22 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("add duplicate expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	addDuplicate := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringFieldNotEmpty(t, addDuplicate, "error")
 
 	rr = performJSONRequest(t, handler, http.MethodGet, "/api/v1/stream/update", nil)
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("update method guard expected 405, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	updateMethodGuard := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, updateMethodGuard, "error", "method not allowed")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/update", []byte(`{"stream_uid":"s"`))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("update invalid json expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	updateInvalidJSON := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringFieldNotEmpty(t, updateInvalidJSON, "error")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/update", []byte(`{
 		"stream_uid":"stream_new",
@@ -193,6 +287,8 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("update unknown field expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	updateUnknownField := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringFieldNotEmpty(t, updateUnknownField, "error")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/update", []byte(`{
 		"url":"rtsp://example.com/new",
@@ -203,6 +299,8 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("update missing uid expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	updateMissingUID := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, updateMissingUID, "error", "stream_uid required")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/update", []byte(`{
 		"stream_uid":"stream_missing",
@@ -214,6 +312,8 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("update missing stream expected 404, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	updateMissing := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, updateMissing, "error", "not found")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/update", []byte(`{
 		"stream_uid":"stream_new",
@@ -225,6 +325,17 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("update existing expected 200, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	assertResponseEnvelope(t, rr, "ok", "status")
+
+	rr = performJSONRequest(t, handler, http.MethodGet, "/api/v1/stream/get?stream_uid=stream_new", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get updated stream expected 200, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	updated := assertResponseEnvelope(t, rr, "ok", "status", "data")
+	updatedStream := decodeObjectField(t, decodeObjectField(t, updated, "data"), "stream")
+	assertStringField(t, updatedStream, "stream_uid", "stream_new")
+	assertStringField(t, updatedStream, "mount_path", "new-updated")
+	assertStringField(t, updatedStream, "url", "rtsp://example.com/new-updated")
 }
 
 func TestStreamPauseResumeDeleteContract(t *testing.T) {
@@ -235,76 +346,104 @@ func TestStreamPauseResumeDeleteContract(t *testing.T) {
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("pause method guard expected 405, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	pauseMethodGuard := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, pauseMethodGuard, "error", "method not allowed")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/pause", []byte(`{"stream_uid":"s"`))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("pause invalid json expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	pauseInvalidJSON := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringFieldNotEmpty(t, pauseInvalidJSON, "error")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/pause", []byte(`{"stream_uid":"stream_exists","unknown":"x"}`))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("pause unknown field expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	pauseUnknown := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringFieldNotEmpty(t, pauseUnknown, "error")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/pause", []byte(`{}`))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("pause missing uid expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	pauseMissingUID := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, pauseMissingUID, "error", "stream_uid required")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/pause", []byte(`{"stream_uid":"stream_missing"}`))
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("pause missing stream expected 404, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	pauseMissing := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, pauseMissing, "error", "not found")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/pause", []byte(`{"stream_uid":"stream_exists"}`))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("pause existing expected 200, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	assertResponseEnvelope(t, rr, "ok", "status")
 
 	rr = performJSONRequest(t, handler, http.MethodGet, "/api/v1/stream/resume", nil)
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("resume method guard expected 405, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	resumeMethodGuard := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, resumeMethodGuard, "error", "method not allowed")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/resume", []byte(`{"stream_uid":"stream_exists","unknown":"x"}`))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("resume unknown field expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	resumeUnknown := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringFieldNotEmpty(t, resumeUnknown, "error")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/resume", []byte(`{"stream_uid":"stream_missing"}`))
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("resume missing stream expected 404, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	resumeMissing := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, resumeMissing, "error", "not found")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/resume", []byte(`{"stream_uid":"stream_exists"}`))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("resume existing expected 200, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	assertResponseEnvelope(t, rr, "ok", "status")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/del", []byte(`{"stream_uid":"stream_exists"}`))
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("delete method guard expected 405, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	deleteMethodGuard := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, deleteMethodGuard, "error", "method not allowed")
 
 	rr = performJSONRequest(t, handler, http.MethodDelete, "/api/v1/stream/del", nil)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("delete missing uid expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	deleteMissingUID := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, deleteMissingUID, "error", "stream_uid required")
 
 	rr = performJSONRequest(t, handler, http.MethodDelete, "/api/v1/stream/del", []byte(`{"stream_uid":"stream_exists"`))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("delete invalid json expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	deleteInvalidJSON := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, deleteInvalidJSON, "error", "invalid json")
 
 	rr = performJSONRequest(t, handler, http.MethodDelete, "/api/v1/stream/del", []byte(`{"stream_uid":"stream_exists","unknown":"x"}`))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("delete unknown field expected 400, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	deleteUnknown := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, deleteUnknown, "error", "invalid json")
 
 	rr = performJSONRequest(t, handler, http.MethodDelete, "/api/v1/stream/del?stream_uid=stream_missing", nil)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("delete missing stream expected 404, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	deleteMissing := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, deleteMissing, "error", "stream not found")
 
 	addTestStream(t, handler, "stream_del", "/to-delete")
 
@@ -312,10 +451,28 @@ func TestStreamPauseResumeDeleteContract(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("delete by query expected 200, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	deleteQuery := assertResponseEnvelope(t, rr, "ok", "status", "data")
+	assertStringField(t, decodeObjectField(t, deleteQuery, "data"), "deleted", "stream_del")
+
+	rr = performJSONRequest(t, handler, http.MethodGet, "/api/v1/stream/get?stream_uid=stream_del", nil)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("get deleted stream expected 404, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	deletedByQuery := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, deletedByQuery, "error", "stream not found")
 
 	addTestStream(t, handler, "stream_del_body", "/to-delete-body")
 	rr = performJSONRequest(t, handler, http.MethodDelete, "/api/v1/stream/del", []byte(`{"stream_uid":"stream_del_body"}`))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("delete by body expected 200, got %d body=%s", rr.Code, rr.Body.String())
 	}
+	deleteBody := assertResponseEnvelope(t, rr, "ok", "status", "data")
+	assertStringField(t, decodeObjectField(t, deleteBody, "data"), "deleted", "stream_del_body")
+
+	rr = performJSONRequest(t, handler, http.MethodGet, "/api/v1/stream/get?stream_uid=stream_del_body", nil)
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("get body-deleted stream expected 404, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	deletedByBody := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, deletedByBody, "error", "stream not found")
 }

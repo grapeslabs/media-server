@@ -17,9 +17,10 @@ var startStreamExecutor = func(sc config.StreamConfig) error {
 
 type streamSnapshotSource interface {
 	FindStreamByUID(uid string) (config.StreamConfig, bool)
+	CurrentStreamRevision(uid string) uint64
 }
 
-func isCurrentStreamSnapshot(source streamSnapshotSource, sc config.StreamConfig) (bool, string) {
+func isCurrentStreamSnapshot(source streamSnapshotSource, sc config.StreamConfig, expectedRevision uint64) (bool, string) {
 	if sc.StreamUID == "" || source == nil {
 		return true, ""
 	}
@@ -30,11 +31,14 @@ func isCurrentStreamSnapshot(source streamSnapshotSource, sc config.StreamConfig
 	if current != sc {
 		return false, "stream config snapshot changed"
 	}
+	if source.CurrentStreamRevision(sc.StreamUID) != expectedRevision {
+		return false, "stream revision changed"
+	}
 	return true, ""
 }
 
-func StartStreamWithSnapshot(source streamSnapshotSource, sc config.StreamConfig) {
-	ok, reason := isCurrentStreamSnapshot(source, sc)
+func StartStreamWithSnapshot(source streamSnapshotSource, sc config.StreamConfig, expectedRevision uint64) {
+	ok, reason := isCurrentStreamSnapshot(source, sc, expectedRevision)
 	if !ok {
 		logging.Infof("skip async start uid=%s: %s", sc.StreamUID, reason)
 		return
