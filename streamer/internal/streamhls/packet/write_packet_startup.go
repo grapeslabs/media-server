@@ -311,8 +311,7 @@ func recoverTransitionConsistencyStall(segState *hlswriter.SegmentState, sc *con
 }
 
 func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig) bool {
-	phase := hlswriter.RefreshLifecyclePhase(segState)
-	if r == nil || segState == nil || segState.Ctx != nil || phase != hlswriter.SegmentPhasePrimingAudio {
+	if r == nil || segState == nil || segState.Ctx != nil || !segState.WaitingForAudioSync {
 		return false
 	}
 	if segState.PendingKeyPTS < 0 {
@@ -390,7 +389,6 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 			segState.WaitingForAudioSync = false
 			segState.WaitingAudioSince = time.Time{}
 			segState.PendingKeyPTS = 0
-			hlswriter.RefreshLifecyclePhase(segState)
 
 			flushPendingVideo(segState, streams, sc)
 			flushPendingAudio(segState, streams, sc)
@@ -424,13 +422,11 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 	videoStartSec, videoReady := preparePendingTransitionVideoForStart(segState, streams)
 	if !videoReady {
 		segState.WaitingForKeyframe = true
-		hlswriter.RefreshLifecyclePhase(segState)
 		maybeReconnectOnKeyframeTimeout(r, segState, sc)
 		return false
 	}
 	segState.WaitingForKeyframe = false
 	segState.WaitingKeyframeSince = time.Time{}
-	hlswriter.RefreshLifecyclePhase(segState)
 	if videoStartSec > startSec {
 		startSec = videoStartSec
 	}
@@ -486,7 +482,6 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 	segState.WaitingForAudioSync = false
 	segState.WaitingAudioSince = time.Time{}
 	segState.PendingKeyPTS = 0
-	hlswriter.RefreshLifecyclePhase(segState)
 
 	flushPendingVideo(segState, streams, sc)
 	flushPendingAudio(segState, streams, sc)
@@ -503,20 +498,17 @@ func applyTransitionKeyframeGateAfterStart(segState *hlswriter.SegmentState, str
 		if segState.WaitingKeyframeSince.IsZero() {
 			segState.WaitingKeyframeSince = time.Now()
 		}
-		hlswriter.RefreshLifecyclePhase(segState)
 		return
 	}
 	segState.WaitingForKeyframe = false
 	segState.WaitingKeyframeSince = time.Time{}
-	hlswriter.RefreshLifecyclePhase(segState)
 }
 
 func shouldDeferImmediateSegmentRestart(segState *hlswriter.SegmentState) bool {
 	if segState == nil {
 		return false
 	}
-	phase := hlswriter.RefreshLifecyclePhase(segState)
 	return segState.PendingDiscontinuity ||
-		phase == hlswriter.SegmentPhasePrimingAudio ||
-		phase == hlswriter.SegmentPhasePrimingKeyframe
+		segState.WaitingForAudioSync ||
+		segState.WaitingForKeyframe
 }
