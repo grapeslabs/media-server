@@ -1,0 +1,132 @@
+package streamrunner
+
+import (
+	"time"
+
+	"videostream/internal/config"
+	"videostream/internal/hlswriter"
+	"videostream/internal/logging"
+)
+
+func resetTransientSegmentState(state *hlswriter.SegmentState) {
+	if state == nil {
+		return
+	}
+
+	state.StreamMap = nil
+	state.OutStreamMedia = nil
+	state.LastPtsUnits = nil
+	state.LastMuxerDts = nil
+	state.LastMuxerPts = nil
+	state.LastVideoSec = 0
+	state.LastAudioSec = 0
+	state.AVSyncOffsetSec = 0
+	state.AVSyncReady = false
+	state.WaitingForAudioSync = false
+	state.WaitingAudioSince = time.Time{}
+	state.WaitingForKeyframe = false
+	state.WaitingKeyframeSince = time.Time{}
+	state.PendingKeyPTS = 0
+	state.VideoTimeShiftSec = 0
+	state.VideoConfigWaitSince = time.Time{}
+	state.StartupWaitSince = time.Time{}
+	state.LastStartupWarn = time.Time{}
+	state.SegmentVideoPkts = 0
+	state.SegmentAudioPkts = 0
+	state.SegmentFirstVideo = 0
+	state.SegmentLastVideo = 0
+	state.SegmentFirstAudio = 0
+	state.SegmentLastAudio = 0
+	state.PendingAudioSwitchTransition = false
+	state.PendingAudioSwitchRollback = false
+	state.SegmentTransitionAudioSwitch = false
+	state.SegmentTransitionRollback = false
+	state.SegmentEndedByAudioSwitch = false
+	state.SegmentAudioTimingDiscontinuity = false
+	state.SegmentAudioValidPackets = nil
+	state.SegmentAudioInvalidPackets = nil
+	state.InvalidAVDropStreak = 0
+	state.LastInvalidAVDrop = time.Time{}
+	state.CorruptInputStreak = 0
+	state.LastCorruptInputAt = time.Time{}
+	state.LastCorruptInputLog = time.Time{}
+	state.LastCorruptInputMedia = 0
+	state.LastCorruptInputStream = 0
+	state.NeedInputReconnect = false
+	state.NeedInputReconnectInfo = ""
+	state.MuxWriteErrStreak = 0
+	state.LastMuxWriteErrLog = time.Time{}
+	hlswriter.ReleasePendingBuffers(state)
+	hlswriter.ClearPacketFreshnessState(state)
+	state.AudioTransitionBaseAudioSignature = ""
+	state.AudioTransitionBaseVideoSignature = ""
+	state.AudioTransitionTargetAudioSignature = ""
+	state.AudioTransitionTargetVideoSignature = ""
+}
+
+func resetSegmentStateForReconnectLocked(state *hlswriter.SegmentState, sc *config.StreamConfig) {
+	if state == nil {
+		return
+	}
+
+	// Force close of current segment to prevent corruption from mixed stream params.
+	hlswriter.CloseCurrentSegment(state, sc, 0)
+	if !state.PendingDiscontinuity {
+		state.BaseWallTime = time.Time{}
+		state.BasePTS = 0
+		state.DiscontinuityResetDone = false
+		state.CodecOverride = nil
+		state.ExtraDataOverride = nil
+		state.LastParamHash = nil
+		if sc != nil {
+			logging.Debugf("HLS wall-clock base reset scheduled after reconnect (uid:%s)", sc.StreamUID)
+		}
+	}
+	state.PendingDiscontinuity = true
+	hlswriter.MarkTimelineDiscontinuity(state)
+	resetTransientSegmentState(state)
+}
+
+func resetSegmentStateForCleanupLocked(state *hlswriter.SegmentState) {
+	if state == nil {
+		return
+	}
+
+	state.LastParamHash = nil
+	hlswriter.MarkTimelineDiscontinuity(state)
+	resetTransientSegmentState(state)
+}
+
+func (r *StreamRunner) resetSegmentStateForReconnect() {
+	if r == nil || r.SegState == nil {
+		return
+	}
+
+	r.HLSWriteMu.Lock()
+	defer r.HLSWriteMu.Unlock()
+
+	resetSegmentStateForReconnectLocked(r.SegState, r.SC)
+}
+
+func (r *StreamRunner) resetSegmentStateForHardReconnect() {
+	if r == nil {
+		return
+	}
+
+	r.HLSWriteMu.Lock()
+	r.SegState = &hlswriter.SegmentState{}
+	r.HLSWriteMu.Unlock()
+	r.LastReconnectReqNs.Store(0)
+}
+
+func (r *StreamRunner) cleanupSegmentStateForTeardown() {
+	if r == nil || r.SegState == nil {
+		return
+	}
+
+	r.HLSWriteMu.Lock()
+	defer r.HLSWriteMu.Unlock()
+
+	closeOrAbortSegment(r.SegState, r.SC)
+	resetSegmentStateForCleanupLocked(r.SegState)
+}

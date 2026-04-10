@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"videostream/internal/hlswriter"
 	"videostream/internal/logging"
 	"videostream/internal/streamhls"
 	"videostream/internal/streamio"
@@ -185,69 +184,7 @@ func (r *StreamRunner) Run() error {
 		r.GStreamTranscode = nil
 		r.GStream = gstreamOriginal
 		r.GStreamTranscode = gstreamTranscode
-		if r.SegState != nil {
-			r.HLSWriteMu.Lock()
-			// Force close of current segment to prevent corruption (mixing old/new stream params)
-			hlswriter.CloseCurrentSegment(r.SegState, r.SC, 0)
-			wasPending := r.SegState.PendingDiscontinuity
-			if !wasPending {
-				r.SegState.BaseWallTime = time.Time{}
-				r.SegState.BasePTS = 0
-				r.SegState.DiscontinuityResetDone = false
-				logging.Debugf("HLS wall-clock base reset scheduled after reconnect (uid:%s)", r.SC.StreamUID)
-				r.SegState.CodecOverride = nil
-				r.SegState.ExtraDataOverride = nil
-				r.SegState.LastParamHash = nil
-			}
-			r.SegState.PendingDiscontinuity = true
-			hlswriter.MarkTimelineDiscontinuity(r.SegState)
-			r.SegState.LastPtsUnits = nil
-			r.SegState.LastMuxerDts = nil
-			r.SegState.LastMuxerPts = nil
-			r.SegState.LastVideoSec = 0
-			r.SegState.LastAudioSec = 0
-			r.SegState.AVSyncOffsetSec = 0
-			r.SegState.AVSyncReady = false
-			r.SegState.OutStreamMedia = nil
-			r.SegState.SegmentVideoPkts = 0
-			r.SegState.SegmentAudioPkts = 0
-			r.SegState.SegmentFirstVideo = 0
-			r.SegState.SegmentLastVideo = 0
-			r.SegState.SegmentFirstAudio = 0
-			r.SegState.SegmentLastAudio = 0
-			r.SegState.PendingAudioSwitchTransition = false
-			r.SegState.PendingAudioSwitchRollback = false
-			r.SegState.SegmentTransitionAudioSwitch = false
-			r.SegState.SegmentTransitionRollback = false
-			r.SegState.SegmentEndedByAudioSwitch = false
-			r.SegState.SegmentAudioTimingDiscontinuity = false
-			r.SegState.SegmentAudioValidPackets = nil
-			r.SegState.SegmentAudioInvalidPackets = nil
-			hlswriter.ClearPacketFreshnessState(r.SegState)
-			r.SegState.InvalidAVDropStreak = 0
-			r.SegState.LastInvalidAVDrop = time.Time{}
-			r.SegState.CorruptInputStreak = 0
-			r.SegState.LastCorruptInputAt = time.Time{}
-			r.SegState.LastCorruptInputLog = time.Time{}
-			r.SegState.LastCorruptInputMedia = 0
-			r.SegState.LastCorruptInputStream = 0
-			r.SegState.NeedInputReconnect = false
-			r.SegState.NeedInputReconnectInfo = ""
-			r.SegState.WaitingForAudioSync = false
-			r.SegState.WaitingAudioSince = time.Time{}
-			r.SegState.WaitingForKeyframe = false
-			r.SegState.WaitingKeyframeSince = time.Time{}
-			r.SegState.PendingKeyPTS = 0
-			r.SegState.VideoTimeShiftSec = 0
-			r.SegState.VideoConfigWaitSince = time.Time{}
-			r.SegState.StartupWaitSince = time.Time{}
-			r.SegState.LastStartupWarn = time.Time{}
-			r.SegState.MuxWriteErrStreak = 0
-			r.SegState.LastMuxWriteErrLog = time.Time{}
-			hlswriter.ReleasePendingBuffers(r.SegState)
-			hlswriter.ClearPacketFreshnessState(r.SegState)
-			r.HLSWriteMu.Unlock()
-		}
+		r.resetSegmentStateForReconnect()
 		inputPacer.reset()
 		return nil
 	}
@@ -289,10 +226,7 @@ func (r *StreamRunner) Run() error {
 	}
 
 	applyHardReconnectReset := func() {
-		r.HLSWriteMu.Lock()
-		r.SegState = &hlswriter.SegmentState{}
-		r.HLSWriteMu.Unlock()
-		r.LastReconnectReqNs.Store(0)
+		r.resetSegmentStateForHardReconnect()
 		if trackRecoveryProgress {
 			lastObservedCompletedSegments = 0
 			awaitingRecoveryProgress = false

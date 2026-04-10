@@ -1,8 +1,6 @@
 package streamrunner
 
 import (
-	"time"
-
 	"videostream/internal/config"
 	"videostream/internal/hlswriter"
 	"videostream/internal/logging"
@@ -42,60 +40,7 @@ afterDrain:
 	}
 
 	if r.SegState != nil {
-		r.HLSWriteMu.Lock()
-		closeOrAbortSegment(r.SegState, r.SC)
-		r.SegState.StreamMap = nil
-		r.SegState.OutStreamMedia = nil
-		r.SegState.LastPtsUnits = nil
-		r.SegState.LastMuxerDts = nil
-		r.SegState.LastMuxerPts = nil
-		r.SegState.LastParamHash = nil
-		hlswriter.MarkTimelineDiscontinuity(r.SegState)
-		r.SegState.LastVideoSec = 0
-		r.SegState.LastAudioSec = 0
-		r.SegState.AVSyncOffsetSec = 0
-		r.SegState.AVSyncReady = false
-		r.SegState.WaitingForAudioSync = false
-		r.SegState.WaitingAudioSince = time.Time{}
-		r.SegState.WaitingForKeyframe = false
-		r.SegState.WaitingKeyframeSince = time.Time{}
-		r.SegState.PendingKeyPTS = 0
-		r.SegState.VideoTimeShiftSec = 0
-		r.SegState.VideoConfigWaitSince = time.Time{}
-		r.SegState.StartupWaitSince = time.Time{}
-		r.SegState.LastStartupWarn = time.Time{}
-		r.SegState.SegmentVideoPkts = 0
-		r.SegState.SegmentAudioPkts = 0
-		r.SegState.SegmentFirstVideo = 0
-		r.SegState.SegmentLastVideo = 0
-		r.SegState.SegmentFirstAudio = 0
-		r.SegState.SegmentLastAudio = 0
-		r.SegState.PendingAudioSwitchTransition = false
-		r.SegState.PendingAudioSwitchRollback = false
-		r.SegState.SegmentTransitionAudioSwitch = false
-		r.SegState.SegmentTransitionRollback = false
-		r.SegState.SegmentEndedByAudioSwitch = false
-		r.SegState.SegmentAudioTimingDiscontinuity = false
-		r.SegState.SegmentAudioValidPackets = nil
-		r.SegState.SegmentAudioInvalidPackets = nil
-		r.SegState.InvalidAVDropStreak = 0
-		r.SegState.LastInvalidAVDrop = time.Time{}
-		r.SegState.CorruptInputStreak = 0
-		r.SegState.LastCorruptInputAt = time.Time{}
-		r.SegState.LastCorruptInputLog = time.Time{}
-		r.SegState.LastCorruptInputMedia = 0
-		r.SegState.LastCorruptInputStream = 0
-		r.SegState.NeedInputReconnect = false
-		r.SegState.NeedInputReconnectInfo = ""
-		r.SegState.MuxWriteErrStreak = 0
-		r.SegState.LastMuxWriteErrLog = time.Time{}
-		hlswriter.ReleasePendingBuffers(r.SegState)
-		hlswriter.ClearPacketFreshnessState(r.SegState)
-		r.SegState.AudioTransitionBaseAudioSignature = ""
-		r.SegState.AudioTransitionBaseVideoSignature = ""
-		r.SegState.AudioTransitionTargetAudioSignature = ""
-		r.SegState.AudioTransitionTargetVideoSignature = ""
-		r.HLSWriteMu.Unlock()
+		r.cleanupSegmentStateForTeardown()
 	}
 
 	for _, h := range r.Handlers {

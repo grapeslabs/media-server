@@ -9,6 +9,8 @@ import (
 	"videostream/internal/hlswriter"
 )
 
+const lockHangThreshold = 45 * time.Second
+
 // WatchdogHost exposes the StreamRunner surface required by the HLS watchdog.
 type WatchdogHost interface {
 	DoneChan() <-chan struct{}
@@ -77,6 +79,118 @@ func shouldForceNoOutputReconnect(now, lastOutputProgress time.Time, running boo
 	return true
 }
 
+func maybeRequestNoOutputRecovery(now time.Time, host WatchdogHost, segState *hlswriter.SegmentState, lastSegmentOutputProgress time.Time) time.Time {
+	if host == nil || segState == nil || segState.Ctx != nil {
+		return lastSegmentOutputProgress
+	}
+	if !shouldForceNoOutputReconnect(
+		now,
+		lastSegmentOutputProgress,
+		host.IsRunning(),
+		host.ReconnectRequested(),
+		outputProgressThreshold(host.StreamConfig()),
+	) {
+		return lastSegmentOutputProgress
+	}
+
+	uid := ""
+	if sc := host.StreamConfig(); sc != nil {
+		uid = sc.StreamUID
+	}
+
+	pendingVideo := 0
+	if segState.PendingVideo != nil {
+		for _, list := range segState.PendingVideo {
+			pendingVideo += len(list)
+		}
+	}
+	pendingAudio := 0
+	if segState.PendingAudio != nil {
+		for _, list := range segState.PendingAudio {
+			pendingAudio += len(list)
+		}
+	}
+
+	startupWaitSec := 0.0
+	if !segState.StartupWaitSince.IsZero() {
+		startupWaitSec = now.Sub(segState.StartupWaitSince).Seconds()
+	}
+
+	lastWriterProgressAt := time.Time{}
+	if lastWriterProgressNs := host.WriterProgressNs(); lastWriterProgressNs > 0 {
+		lastWriterProgressAt = time.Unix(0, lastWriterProgressNs)
+	}
+
+	transWorkers, transQueueUsed, transQueueCap := host.TranscodeWorkerStats()
+	hlsQueueUsed, hlsQueueCap := host.HLSQueueStats()
+	stalledFor := now.Sub(lastSegmentOutputProgress).Seconds()
+	writerIdleFor := 0.0
+	if !lastWriterProgressAt.IsZero() {
+		writerIdleFor = now.Sub(lastWriterProgressAt).Seconds()
+	}
+
+	logging.Errorf(
+		"HLS watchdog: no segment output progress (uid:%s) for %.1fs writer_idle=%.1fs startup_wait=%.1fs wait_audio_sync=%t wait_keyframe=%t pending_video=%d pending_audio=%d (hls_q=%d/%d trans_workers=%d trans_q=%d/%d). Forcing recovery.",
+		uid,
+		stalledFor,
+		writerIdleFor,
+		startupWaitSec,
+		segState.WaitingForAudioSync,
+		segState.WaitingForKeyframe,
+		pendingVideo,
+		pendingAudio,
+		hlsQueueUsed,
+		hlsQueueCap,
+		transWorkers,
+		transQueueUsed,
+		transQueueCap,
+	)
+	host.RequestInputReconnectHard(
+		fmt.Sprintf(
+			"watchdog no segment output progress %.1fs writer_idle=%.1fs startup_wait=%.1fs wait_audio_sync=%t wait_keyframe=%t pending_video=%d pending_audio=%d (hls_q=%d/%d trans_workers=%d trans_q=%d/%d)",
+			stalledFor,
+			writerIdleFor,
+			startupWaitSec,
+			segState.WaitingForAudioSync,
+			segState.WaitingForKeyframe,
+			pendingVideo,
+			pendingAudio,
+			hlsQueueUsed,
+			hlsQueueCap,
+			transWorkers,
+			transQueueUsed,
+			transQueueCap,
+		),
+	)
+	return now
+}
+
+func maybeRequestLockHangRecovery(now time.Time, host WatchdogHost, segState *hlswriter.SegmentState, lastSuccessLock time.Time) time.Time {
+	if host == nil {
+		return lastSuccessLock
+	}
+
+	lastProgressAt := time.Time{}
+	if lastProgressNs := host.WriterProgressNs(); lastProgressNs > 0 {
+		lastProgressAt = time.Unix(0, lastProgressNs)
+	}
+	if !shouldForceWatchdogReconnect(now, lastSuccessLock, lastProgressAt, host.IsRunning(), host.ReconnectRequested(), lockHangThreshold) {
+		return lastSuccessLock
+	}
+
+	uid := ""
+	if sc := host.StreamConfig(); sc != nil {
+		uid = sc.StreamUID
+	}
+	heldFor := now.Sub(lastSuccessLock).Seconds()
+	logging.Criticalf("HLS watchdog detected probable hang (uid:%s) - lock held for %.1fs. Forcing recovery.", uid, heldFor)
+	if segState != nil && segState.File != nil {
+		_ = segState.File.Close()
+	}
+	host.RequestInputReconnectHard(fmt.Sprintf("watchdog lock hang %.1fs", heldFor))
+	return now
+}
+
 // RunWatchdog monitors HLS writer progress and requests recovery when stuck.
 func RunWatchdog(host WatchdogHost) {
 	if host == nil {
@@ -85,9 +199,6 @@ func RunWatchdog(host WatchdogHost) {
 
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-
-	const lockHangThreshold = 45 * time.Second
-	noOutputThreshold := outputProgressThreshold(host.StreamConfig())
 
 	lastSuccLock := time.Now()
 	lastSegmentOutputProgress := time.Now()
@@ -126,11 +237,6 @@ func RunWatchdog(host WatchdogHost) {
 
 			if host.TryLockHLSWrite() {
 				lastSuccLock = time.Now()
-				lastWriterProgressNs := host.WriterProgressNs()
-				lastWriterProgressAt := time.Time{}
-				if lastWriterProgressNs > 0 {
-					lastWriterProgressAt = time.Unix(0, lastWriterProgressNs)
-				}
 				if !segState.LastWriteTime.IsZero() && segState.LastWriteTime.After(lastSegmentOutputProgress) {
 					lastSegmentOutputProgress = segState.LastWriteTime
 				}
@@ -145,88 +251,10 @@ func RunWatchdog(host WatchdogHost) {
 					host.UnlockHLSWrite()
 					continue
 				}
-				if segState.Ctx == nil &&
-					shouldForceNoOutputReconnect(
-						now,
-						lastSegmentOutputProgress,
-						host.IsRunning(),
-						host.ReconnectRequested(),
-						noOutputThreshold,
-					) {
-					pendingVideo := 0
-					if segState.PendingVideo != nil {
-						for _, list := range segState.PendingVideo {
-							pendingVideo += len(list)
-						}
-					}
-					pendingAudio := 0
-					if segState.PendingAudio != nil {
-						for _, list := range segState.PendingAudio {
-							pendingAudio += len(list)
-						}
-					}
-					startupWaitSec := 0.0
-					if !segState.StartupWaitSince.IsZero() {
-						startupWaitSec = now.Sub(segState.StartupWaitSince).Seconds()
-					}
-					transWorkers, transQueueUsed, transQueueCap := host.TranscodeWorkerStats()
-					hlsQueueUsed, hlsQueueCap := host.HLSQueueStats()
-					stalledFor := now.Sub(lastSegmentOutputProgress).Seconds()
-					writerIdleFor := 0.0
-					if !lastWriterProgressAt.IsZero() {
-						writerIdleFor = now.Sub(lastWriterProgressAt).Seconds()
-					}
-					logging.Errorf(
-						"HLS watchdog: no segment output progress (uid:%s) for %.1fs writer_idle=%.1fs startup_wait=%.1fs wait_audio_sync=%t wait_keyframe=%t pending_video=%d pending_audio=%d (hls_q=%d/%d trans_workers=%d trans_q=%d/%d). Forcing recovery.",
-						uid,
-						stalledFor,
-						writerIdleFor,
-						startupWaitSec,
-						segState.WaitingForAudioSync,
-						segState.WaitingForKeyframe,
-						pendingVideo,
-						pendingAudio,
-						hlsQueueUsed,
-						hlsQueueCap,
-						transWorkers,
-						transQueueUsed,
-						transQueueCap,
-					)
-					host.RequestInputReconnectHard(
-						fmt.Sprintf(
-							"watchdog no segment output progress %.1fs writer_idle=%.1fs startup_wait=%.1fs wait_audio_sync=%t wait_keyframe=%t pending_video=%d pending_audio=%d (hls_q=%d/%d trans_workers=%d trans_q=%d/%d)",
-							stalledFor,
-							writerIdleFor,
-							startupWaitSec,
-							segState.WaitingForAudioSync,
-							segState.WaitingForKeyframe,
-							pendingVideo,
-							pendingAudio,
-							hlsQueueUsed,
-							hlsQueueCap,
-							transWorkers,
-							transQueueUsed,
-							transQueueCap,
-						),
-					)
-					lastSegmentOutputProgress = now
-				}
+				lastSegmentOutputProgress = maybeRequestNoOutputRecovery(now, host, segState, lastSegmentOutputProgress)
 				host.UnlockHLSWrite()
 			} else {
-				lastProgressNs := host.WriterProgressNs()
-				lastProgressAt := time.Time{}
-				if lastProgressNs > 0 {
-					lastProgressAt = time.Unix(0, lastProgressNs)
-				}
-				if shouldForceWatchdogReconnect(now, lastSuccLock, lastProgressAt, host.IsRunning(), host.ReconnectRequested(), lockHangThreshold) {
-					logging.Criticalf("HLS watchdog detected probable hang (uid:%s) - lock held for %.1fs. Forcing recovery.",
-						uid, time.Since(lastSuccLock).Seconds())
-					if segState.File != nil {
-						_ = segState.File.Close()
-					}
-					host.RequestInputReconnectHard(fmt.Sprintf("watchdog lock hang %.1fs", time.Since(lastSuccLock).Seconds()))
-					lastSuccLock = now
-				}
+				lastSuccLock = maybeRequestLockHangRecovery(now, host, segState, lastSuccLock)
 			}
 		}
 	}
