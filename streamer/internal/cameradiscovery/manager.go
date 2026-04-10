@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"videostream/internal/cameradiscovery/netutil"
 	"videostream/internal/logging"
 
 	"github.com/google/uuid"
@@ -113,7 +114,7 @@ func (m *Manager) StartScan(networkRange string) (*ScanTask, error) {
 	if !m.cfg.Enabled {
 		return nil, ErrScanDisabled
 	}
-	hosts, err := ExpandNetworkRange(networkRange, m.cfg.MaxHosts, m.cfg.PrivateOnly)
+	hosts, err := netutil.ExpandNetworkRange(networkRange, m.cfg.MaxHosts, m.cfg.PrivateOnly)
 	if err != nil {
 		return nil, err
 	}

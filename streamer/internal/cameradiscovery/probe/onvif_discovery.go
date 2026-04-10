@@ -1,4 +1,4 @@
-package cameradiscovery
+package probe
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"videostream/internal/cameradiscovery/devdata"
 	"videostream/internal/logging"
 
 	"github.com/google/uuid"
@@ -127,7 +128,7 @@ func parseONVIFProbeResponse(payload []byte) *ONVIFDevice {
 	return dev
 }
 
-func enrichONVIFDeviceInfo(ctx context.Context, dev *ONVIFDevice, timeout time.Duration) {
+func EnrichONVIFDeviceInfo(ctx context.Context, dev *ONVIFDevice, timeout time.Duration) {
 	if dev == nil || len(dev.XAddrs) == 0 {
 		return
 	}
@@ -182,7 +183,7 @@ func tryONVIFGetDeviceInfoWithDefaults(ctx context.Context, dev *ONVIFDevice, en
 	if dev == nil {
 		return false
 	}
-	creds := defaultCredentialsForVendor(dev.Vendor)
+	creds := devdata.DefaultCredentialsForVendor(dev.Vendor)
 	if len(creds) == 0 {
 		return false
 	}
@@ -233,7 +234,7 @@ func tryONVIFGetDeviceInfoWithDefaults(ctx context.Context, dev *ONVIFDevice, en
 	return false
 }
 
-func discoverONVIFRTSPURLs(ctx context.Context, dev *ONVIFDevice, timeout time.Duration) []string {
+func DiscoverONVIFRTSPURLs(ctx context.Context, dev *ONVIFDevice, timeout time.Duration) []string {
 	if dev == nil || len(dev.XAddrs) == 0 {
 		return nil
 	}
@@ -404,7 +405,7 @@ func onvifSOAPRequest(ctx context.Context, endpoint string, xmlBody string, time
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		creds := defaultCredentialsForVendor(vendorHint)
+		creds := devdata.DefaultCredentialsForVendor(vendorHint)
 		if len(creds) > 8 {
 			creds = creds[:8]
 		}

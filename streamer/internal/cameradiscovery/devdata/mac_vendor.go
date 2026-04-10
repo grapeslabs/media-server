@@ -1,4 +1,4 @@
-package cameradiscovery
+package devdata
 
 import (
 	"bufio"
@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"videostream/internal/cameradiscovery/netutil"
 )
 
 var macRe = regexp.MustCompile(`(?i)\b([0-9a-f]{2}[:-]){5}([0-9a-f]{2})\b`)
@@ -57,7 +59,7 @@ var (
 	ouiFromFile map[string]string
 )
 
-func lookupMACByIP(ctx context.Context, ip string) string {
+func LookupMACByIP(ctx context.Context, ip string) string {
 	if ip == "" {
 		return ""
 	}
@@ -74,37 +76,7 @@ func macFromProcArp(ip string) string {
 	if ip == "" {
 		return ""
 	}
-	return readProcARPTable()[ip]
-}
-
-func readProcARPTable() map[string]string {
-	out := make(map[string]string)
-	f, err := os.Open("/proc/net/arp")
-	if err != nil {
-		return out
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(strings.ToLower(line), "ip address") {
-			continue
-		}
-		parts := strings.Fields(line)
-		if len(parts) < 4 {
-			continue
-		}
-		ip := strings.TrimSpace(parts[0])
-		if ip == "" {
-			continue
-		}
-		mac := normalizeMAC(parts[3])
-		if mac == "" {
-			continue
-		}
-		out[ip] = mac
-	}
-	return out
+	return netutil.ReadProcARPTable()[ip]
 }
 
 func macFromIPNeigh(ctx context.Context, ip string) string {
@@ -116,11 +88,11 @@ func macFromIPNeigh(ctx context.Context, ip string) string {
 		return ""
 	}
 	m := macRe.FindString(string(out))
-	return normalizeMAC(m)
+	return netutil.NormalizeMAC(m)
 }
 
-func vendorFromMAC(mac string) string {
-	m := normalizeMAC(mac)
+func VendorFromMAC(mac string) string {
+	m := netutil.NormalizeMAC(mac)
 	if m == "" {
 		return ""
 	}
@@ -138,27 +110,6 @@ func vendorFromMAC(mac string) string {
 	return ""
 }
 
-func normalizeMAC(raw string) string {
-	s := strings.TrimSpace(strings.ToLower(raw))
-	if s == "" {
-		return ""
-	}
-	s = strings.ReplaceAll(s, "-", ":")
-	if !macRe.MatchString(s) {
-		return ""
-	}
-	parts := strings.Split(s, ":")
-	if len(parts) != 6 {
-		return ""
-	}
-	for i := range parts {
-		if len(parts[i]) == 1 {
-			parts[i] = "0" + parts[i]
-		}
-	}
-	return strings.Join(parts, ":")
-}
-
 func loadOUIVendor(prefix string) string {
 	ouiFileOnce.Do(func() {
 		ouiFromFile = readSystemOUI()
@@ -166,7 +117,7 @@ func loadOUIVendor(prefix string) string {
 	if len(ouiFromFile) == 0 {
 		return ""
 	}
-	return normalizeVendorName(ouiFromFile[prefix])
+	return NormalizeVendorName(ouiFromFile[prefix])
 }
 
 func readSystemOUI() map[string]string {
@@ -220,7 +171,7 @@ func parseOUIFile(path string, out map[string]string) {
 	}
 }
 
-func normalizeVendorName(raw string) string {
+func NormalizeVendorName(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
 		return ""

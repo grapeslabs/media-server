@@ -1,4 +1,4 @@
-package cameradiscovery
+package probe
 
 import "testing"
 

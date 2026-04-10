@@ -1,4 +1,4 @@
-package cameradiscovery
+package probe
 
 import (
 	"context"
@@ -9,6 +9,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"videostream/internal/cameradiscovery/devdata"
+	"videostream/internal/cameradiscovery/netutil"
 )
 
 type HTTPProbeResult struct {
@@ -72,7 +75,7 @@ type pathFingerprintPattern struct {
 	Vendor string
 }
 
-func probeHTTP(ctx context.Context, ip string, port int, timeout time.Duration, vendorHint string) HTTPProbeResult {
+func ProbeHTTP(ctx context.Context, ip string, port int, timeout time.Duration, vendorHint string) HTTPProbeResult {
 	if port <= 0 {
 		return HTTPProbeResult{}
 	}
@@ -90,7 +93,7 @@ func probeHTTP(ctx context.Context, ip string, port int, timeout time.Duration, 
 			return HTTPProbeResult{}
 		default:
 		}
-		rawURL := scheme + "://" + formatAddr(ip, port) + "/"
+		rawURL := scheme + "://" + netutil.FormatAddr(ip, port) + "/"
 		res, ok := doHTTPProbe(ctx, rawURL, timeout, vendorHint)
 		if !ok {
 			continue
@@ -179,7 +182,7 @@ func tryHTTPDefaultCredentials(
 		return "", "", nil, false
 	}
 	vendor = strings.ToLower(strings.TrimSpace(vendor))
-	creds := defaultCredentialsForVendor(vendor)
+	creds := devdata.DefaultCredentialsForVendor(vendor)
 	if len(creds) == 0 {
 		return "", "", nil, false
 	}
@@ -196,7 +199,7 @@ func tryHTTPDefaultCredentials(
 		uri = "/"
 	}
 
-	digestChallenge, hasDigest := parseDigestChallenge(authHeader)
+	digestChallenge, hasDigest := devdata.ParseDigestChallenge(authHeader)
 	for _, cred := range creds {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
@@ -205,7 +208,7 @@ func tryHTTPDefaultCredentials(
 		req.Header.Set("User-Agent", "MediaServerCameraScan/1.0")
 		req.SetBasicAuth(cred.Username, cred.Password)
 		if hasDigest {
-			req.Header.Set("Authorization", buildDigestAuthHeader(http.MethodGet, uri, cred, digestChallenge))
+			req.Header.Set("Authorization", devdata.BuildDigestAuthHeader(http.MethodGet, uri, cred, digestChallenge))
 		}
 
 		resp, err := client.Do(req)

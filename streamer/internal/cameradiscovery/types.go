@@ -3,6 +3,8 @@ package cameradiscovery
 import (
 	"errors"
 	"time"
+
+	"videostream/internal/cameradiscovery/netutil"
 )
 
 type ScanStatus string
@@ -17,7 +19,7 @@ const (
 var (
 	ErrScanDisabled   = errors.New("camera scan is disabled")
 	ErrTooManyScans   = errors.New("too many concurrent scans")
-	ErrInvalidRange   = errors.New("invalid network range")
+	ErrInvalidRange   = netutil.ErrInvalidRange
 	ErrScanNotFound   = errors.New("scan not found")
 	ErrScanNotRunning = errors.New("scan is not running")
 )
@@ -73,4 +75,3 @@ type ManagerConfig struct {
 	CleanupEvery   time.Duration
 	ScreenshotBase string
 }
-

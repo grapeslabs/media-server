@@ -1,4 +1,4 @@
-package cameradiscovery
+package probe
 
 import (
 	"context"
@@ -34,7 +34,7 @@ func TestProbeHTTPDetectsVendorFromServerHeader(t *testing.T) {
 	defer srv.Close()
 
 	host, port := testServerHostPort(t, srv.URL)
-	res := probeHTTP(context.Background(), host, port, time.Second, "")
+	res := ProbeHTTP(context.Background(), host, port, time.Second, "")
 	if !res.Detected {
 		t.Fatalf("expected HTTP detection")
 	}
@@ -71,7 +71,7 @@ func TestProbeHTTPDetectsPopularVendorsFromServerHeader(t *testing.T) {
 			defer srv.Close()
 
 			host, port := testServerHostPort(t, srv.URL)
-			res := probeHTTP(context.Background(), host, port, time.Second, "")
+			res := ProbeHTTP(context.Background(), host, port, time.Second, "")
 			if !res.Detected {
 				t.Fatalf("expected HTTP detection")
 			}
@@ -96,7 +96,7 @@ func TestProbeHTTPDetectsVendorFromKnownPath(t *testing.T) {
 	defer srv.Close()
 
 	host, port := testServerHostPort(t, srv.URL)
-	res := probeHTTP(context.Background(), host, port, time.Second, "")
+	res := ProbeHTTP(context.Background(), host, port, time.Second, "")
 	if !res.Detected {
 		t.Fatalf("expected HTTP detection")
 	}
@@ -119,7 +119,7 @@ func TestProbeHTTPPathFingerprintSkips404(t *testing.T) {
 	defer srv.Close()
 
 	host, port := testServerHostPort(t, srv.URL)
-	res := probeHTTP(context.Background(), host, port, time.Second, "")
+	res := ProbeHTTP(context.Background(), host, port, time.Second, "")
 	if !res.Detected {
 		t.Fatalf("expected HTTP detection")
 	}

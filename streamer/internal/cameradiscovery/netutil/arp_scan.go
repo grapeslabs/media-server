@@ -1,4 +1,4 @@
-package cameradiscovery
+package netutil
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func arpScanHosts(ctx context.Context, hosts []netip.Addr, timeout time.Duration) map[string]string {
+func ARPScanHosts(ctx context.Context, hosts []netip.Addr, timeout time.Duration) map[string]string {
 	out := make(map[string]string)
 	if len(hosts) == 0 {
 		return out
@@ -61,7 +61,7 @@ func arpScanHosts(ctx context.Context, hosts []netip.Addr, timeout time.Duration
 	case <-time.After(wait):
 	}
 
-	table := readProcARPTable()
+	table := ReadProcARPTable()
 	if len(table) == 0 {
 		return out
 	}

@@ -1,4 +1,4 @@
-package cameradiscovery
+package devdata
 
 import "strings"
 
@@ -62,7 +62,7 @@ var vendorDefaultCredentials = map[string][]CameraCredential{
 	},
 }
 
-func defaultCredentialsForVendor(vendor string) []CameraCredential {
+func DefaultCredentialsForVendor(vendor string) []CameraCredential {
 	v := strings.ToLower(strings.TrimSpace(vendor))
 	out := make([]CameraCredential, 0, 12)
 	seen := make(map[string]struct{}, 12)
