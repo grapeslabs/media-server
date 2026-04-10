@@ -1,4 +1,4 @@
-package cameradiscovery
+package netutil
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func scanOpenPorts(ctx context.Context, ip string, ports []int, timeout time.Duration) []int {
+func ScanOpenPorts(ctx context.Context, ip string, ports []int, timeout time.Duration) []int {
 	if timeout <= 0 {
 		timeout = 600 * time.Millisecond
 	}
@@ -20,7 +20,7 @@ func scanOpenPorts(ctx context.Context, ip string, ports []int, timeout time.Dur
 		if ctx.Err() != nil {
 			return out
 		}
-		addr := net.JoinHostPort(ip, intToKey(p))
+		addr := net.JoinHostPort(ip, IntToKey(p))
 		conn, err := net.DialTimeout("tcp", addr, timeout)
 		if err != nil {
 			continue
@@ -32,7 +32,7 @@ func scanOpenPorts(ctx context.Context, ip string, ports []int, timeout time.Dur
 	return out
 }
 
-func hasPort(openPorts []int, target int) bool {
+func HasPort(openPorts []int, target int) bool {
 	for _, p := range openPorts {
 		if p == target {
 			return true
@@ -41,10 +41,10 @@ func hasPort(openPorts []int, target int) bool {
 	return false
 }
 
-func pickPrimaryPort(openPorts []int) int {
+func PickPrimaryPort(openPorts []int) int {
 	priority := []int{554, 8554, 80, 443, 8080, 8000}
 	for _, p := range priority {
-		if hasPort(openPorts, p) {
+		if HasPort(openPorts, p) {
 			return p
 		}
 	}
@@ -54,6 +54,25 @@ func pickPrimaryPort(openPorts []int) int {
 	return openPorts[0]
 }
 
-func formatAddr(ip string, port int) string {
+func FormatAddr(ip string, port int) string {
 	return fmt.Sprintf("%s:%d", ip, port)
+}
+
+func IntToKey(v int) string {
+	if v == 0 {
+		return "0"
+	}
+	sign := ""
+	if v < 0 {
+		sign = "-"
+		v = -v
+	}
+	buf := [20]byte{}
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = byte('0' + (v % 10))
+		v /= 10
+	}
+	return sign + string(buf[i:])
 }

@@ -4,13 +4,15 @@ import (
 	"net/netip"
 	"sort"
 	"strings"
+
+	"videostream/internal/cameradiscovery/netutil"
 )
 
 func dedupeAndSortCameras(in []CameraResult) []CameraResult {
 	seen := make(map[string]struct{}, len(in))
 	out := make([]CameraResult, 0, len(in))
 	for _, c := range in {
-		key := strings.ToLower(strings.TrimSpace(c.IPAddress)) + "|" + intToKey(c.Port) + "|" + strings.ToLower(strings.TrimSpace(c.StreamURL))
+		key := strings.ToLower(strings.TrimSpace(c.IPAddress)) + "|" + netutil.IntToKey(c.Port) + "|" + strings.ToLower(strings.TrimSpace(c.StreamURL))
 		if _, ok := seen[key]; ok {
 			continue
 		}
@@ -42,7 +44,7 @@ func dedupeAndSortCameras(in []CameraResult) []CameraResult {
 
 func addrSortValue(a netip.Addr) uint64 {
 	if a.Is4() {
-		v := ipv4ToUint32(a)
+		v := netutil.IPv4ToUint32(a)
 		return uint64(v)
 	}
 	b := a.As16()
@@ -52,23 +54,3 @@ func addrSortValue(a netip.Addr) uint64 {
 	}
 	return v
 }
-
-func intToKey(v int) string {
-	if v == 0 {
-		return "0"
-	}
-	sign := ""
-	if v < 0 {
-		sign = "-"
-		v = -v
-	}
-	buf := [20]byte{}
-	i := len(buf)
-	for v > 0 {
-		i--
-		buf[i] = byte('0' + (v % 10))
-		v /= 10
-	}
-	return sign + string(buf[i:])
-}
-

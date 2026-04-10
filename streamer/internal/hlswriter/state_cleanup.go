@@ -47,7 +47,7 @@ func ClearPacketFreshnessState(state *SegmentState) {
 	state.NoTSVideoLastLog = nil
 }
 
-func resetMuxerIOState(state *SegmentState) {
+func resetMuxerIOStateWithStartPTS(state *SegmentState, resetStartPTS bool) {
 	if state == nil {
 		return
 	}
@@ -56,12 +56,18 @@ func resetMuxerIOState(state *SegmentState) {
 	state.File = nil
 	state.StreamMap = nil
 	state.OutStreamMedia = nil
-	state.StartPTS = 0
+	if resetStartPTS {
+		state.StartPTS = 0
+	}
 	state.FirstPTS = 0
 	state.LastPTS = 0
 	state.LastPtsUnits = nil
 	state.LastMuxerDts = nil
 	state.LastMuxerPts = nil
+}
+
+func resetMuxerIOState(state *SegmentState) {
+	resetMuxerIOStateWithStartPTS(state, true)
 }
 
 func resetSegmentTimingState(state *SegmentState) {
@@ -70,6 +76,14 @@ func resetSegmentTimingState(state *SegmentState) {
 	}
 	state.LastVideoSec = 0
 	state.LastAudioSec = 0
+}
+
+func resetSegmentAVSyncState(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.AVSyncOffsetSec = 0
+	state.AVSyncReady = false
 }
 
 func resetSegmentWaitState(state *SegmentState) {

@@ -67,7 +67,6 @@ func ApplyHLSDiscontinuityLocked(segState *hlswriter.SegmentState, sc *config.St
 		segState.WaitingKeyframeSince = time.Time{}
 	}
 	hlswriter.ReleasePendingBuffers(segState)
-	hlswriter.RefreshLifecyclePhase(segState)
 
 	if reason != "" {
 		uid := ""

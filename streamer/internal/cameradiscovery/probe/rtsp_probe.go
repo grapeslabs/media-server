@@ -1,4 +1,4 @@
-package cameradiscovery
+package probe
 
 import (
 	"bufio"
@@ -8,6 +8,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"videostream/internal/cameradiscovery/devdata"
+	"videostream/internal/cameradiscovery/netutil"
 )
 
 type RTSPProbeResult struct {
@@ -20,7 +23,7 @@ type RTSPProbeResult struct {
 
 const rtspProbeMaxCandidates = 32
 
-func probeRTSP(ctx context.Context, ip string, port int, timeout time.Duration, hints []string, initialVendorHint string) RTSPProbeResult {
+func ProbeRTSP(ctx context.Context, ip string, port int, timeout time.Duration, hints []string, initialVendorHint string) RTSPProbeResult {
 	if port <= 0 {
 		return RTSPProbeResult{}
 	}
@@ -118,7 +121,7 @@ func probeRTSP(ctx context.Context, ip string, port int, timeout time.Duration, 
 }
 
 func tryRTSPDefaultCredentials(rtspURL string, timeout time.Duration, vendorHint string, authHeader string) (vendor string, model string, ok bool) {
-	creds := defaultCredentialsForVendor(vendorHint)
+	creds := devdata.DefaultCredentialsForVendor(vendorHint)
 	if len(creds) == 0 {
 		return "", "", false
 	}
@@ -148,7 +151,7 @@ func buildRTSPCandidates(ip string, port int, hints []string) []string {
 	out := make([]string, 0, 1+len(hints))
 	seen := make(map[string]struct{}, 1+len(hints))
 
-	root := fmt.Sprintf("rtsp://%s/", formatAddr(ip, port))
+	root := fmt.Sprintf("rtsp://%s/", netutil.FormatAddr(ip, port))
 	seen[root] = struct{}{}
 	out = append(out, root)
 
@@ -196,25 +199,25 @@ func normalizeRTSPCandidate(raw string, ip string, port int) string {
 			return ""
 		}
 		if u.Port() == "" {
-			u.Host = net.JoinHostPort(u.Hostname(), intToKey(port))
+			u.Host = net.JoinHostPort(u.Hostname(), netutil.IntToKey(port))
 		}
 		return u.String()
 	}
 	v = strings.TrimPrefix(v, "/")
 	if v == "" {
-		return fmt.Sprintf("rtsp://%s/", formatAddr(ip, port))
+		return fmt.Sprintf("rtsp://%s/", netutil.FormatAddr(ip, port))
 	}
-	return fmt.Sprintf("rtsp://%s/%s", formatAddr(ip, port), v)
+	return fmt.Sprintf("rtsp://%s/%s", netutil.FormatAddr(ip, port), v)
 }
 
 func rtspDescribe(rtspURL string, timeout time.Duration) (int, map[string]string, bool) {
 	return rtspDescribeRaw(rtspURL, timeout, "")
 }
 
-func rtspDescribeWithAuth(rtspURL string, timeout time.Duration, cred CameraCredential, authHeader string) (int, map[string]string, bool) {
-	authValue := strings.TrimSpace(buildBasicAuthHeader(cred))
-	if ch, ok := parseDigestChallenge(authHeader); ok {
-		authValue = buildDigestAuthHeader("DESCRIBE", rtspURL, cred, ch)
+func rtspDescribeWithAuth(rtspURL string, timeout time.Duration, cred devdata.CameraCredential, authHeader string) (int, map[string]string, bool) {
+	authValue := strings.TrimSpace(devdata.BuildBasicAuthHeader(cred))
+	if ch, ok := devdata.ParseDigestChallenge(authHeader); ok {
+		authValue = devdata.BuildDigestAuthHeader("DESCRIBE", rtspURL, cred, ch)
 	}
 	return rtspDescribeRaw(rtspURL, timeout, authValue)
 }

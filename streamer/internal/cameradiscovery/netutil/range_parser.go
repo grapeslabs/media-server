@@ -1,10 +1,13 @@
-package cameradiscovery
+package netutil
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
 )
+
+var ErrInvalidRange = errors.New("invalid network range")
 
 func ExpandNetworkRange(raw string, maxHosts int, privateOnly bool) ([]netip.Addr, error) {
 	r := strings.TrimSpace(raw)
@@ -79,8 +82,8 @@ func expandRange(raw string, maxHosts int, privateOnly bool) ([]netip.Addr, erro
 	if !start.Is4() || !end.Is4() {
 		return nil, fmt.Errorf("%w: only IPv4 ranges are supported", ErrInvalidRange)
 	}
-	startU := ipv4ToUint32(start)
-	endU := ipv4ToUint32(end)
+	startU := IPv4ToUint32(start)
+	endU := IPv4ToUint32(end)
 	if endU < startU {
 		return nil, fmt.Errorf("%w: end ip must be >= start ip", ErrInvalidRange)
 	}
@@ -91,7 +94,7 @@ func expandRange(raw string, maxHosts int, privateOnly bool) ([]netip.Addr, erro
 
 	out := make([]netip.Addr, 0, count)
 	for v := startU; v <= endU; v++ {
-		addr := uint32ToIPv4(v)
+		addr := Uint32ToIPv4(v)
 		if !isAllowedAddr(addr, privateOnly) {
 			return nil, fmt.Errorf("%w: range contains non-private ip %s", ErrInvalidRange, addr)
 		}
@@ -129,12 +132,12 @@ func isAllowedAddr(a netip.Addr, privateOnly bool) bool {
 	return a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast()
 }
 
-func ipv4ToUint32(a netip.Addr) uint32 {
+func IPv4ToUint32(a netip.Addr) uint32 {
 	b := a.As4()
 	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
 }
 
-func uint32ToIPv4(v uint32) netip.Addr {
+func Uint32ToIPv4(v uint32) netip.Addr {
 	return netip.AddrFrom4([4]byte{
 		byte(v >> 24),
 		byte(v >> 16),

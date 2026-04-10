@@ -1,6 +1,9 @@
 package api
 
 import (
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -67,6 +70,55 @@ func TestOpenAPIStreamOperationsDocumentExpectedResponses(t *testing.T) {
 					t.Fatalf("%s must document response %s", tc.name, code)
 				}
 			}
+			for _, unexpected := range []string{`"409":`, `"500":`} {
+				if strings.Contains(methodBlock, unexpected) {
+					t.Fatalf("%s must not document unexpected response %s", tc.name, unexpected)
+				}
+			}
+			gotCodes := documentedResponseCodes(methodBlock)
+			wantCodes := responseCodeNumbers(tc.responses)
+			if !sameIntSlice(gotCodes, wantCodes) {
+				t.Fatalf("%s documented response codes mismatch: got=%v want=%v", tc.name, gotCodes, wantCodes)
+			}
 		})
 	}
+}
+
+func documentedResponseCodes(methodBlock string) []int {
+	matches := regexp.MustCompile(`(?m)^ {8}"(\d{3})":`).FindAllStringSubmatch(methodBlock, -1)
+	codes := make([]int, 0, len(matches))
+	for _, match := range matches {
+		code, err := strconv.Atoi(match[1])
+		if err != nil {
+			continue
+		}
+		codes = append(codes, code)
+	}
+	sort.Ints(codes)
+	return codes
+}
+
+func responseCodeNumbers(markers []string) []int {
+	codes := make([]int, 0, len(markers))
+	for _, marker := range markers {
+		code, err := strconv.Atoi(strings.Trim(marker, `":`))
+		if err != nil {
+			continue
+		}
+		codes = append(codes, code)
+	}
+	sort.Ints(codes)
+	return codes
+}
+
+func sameIntSlice(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

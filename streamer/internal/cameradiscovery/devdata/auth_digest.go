@@ -1,4 +1,4 @@
-package cameradiscovery
+package devdata
 
 import (
 	"crypto/md5" //nolint:gosec
@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-type digestChallenge struct {
+type DigestChallenge struct {
 	Realm     string
 	Nonce     string
 	Qop       string
@@ -20,29 +20,29 @@ type digestChallenge struct {
 
 var digestNonceCounter uint32
 
-func buildBasicAuthHeader(cred CameraCredential) string {
+func BuildBasicAuthHeader(cred CameraCredential) string {
 	req, _ := http.NewRequest(http.MethodGet, "http://localhost/", nil)
 	req.SetBasicAuth(cred.Username, cred.Password)
 	return req.Header.Get("Authorization")
 }
 
-func parseDigestChallenge(wwwAuthHeader string) (digestChallenge, bool) {
+func ParseDigestChallenge(wwwAuthHeader string) (DigestChallenge, bool) {
 	raw := strings.TrimSpace(wwwAuthHeader)
 	if raw == "" {
-		return digestChallenge{}, false
+		return DigestChallenge{}, false
 	}
 	lower := strings.ToLower(raw)
 	start := strings.Index(lower, "digest ")
 	if start == -1 {
-		return digestChallenge{}, false
+		return DigestChallenge{}, false
 	}
 	raw = strings.TrimSpace(raw[start+len("digest "):])
 	if raw == "" {
-		return digestChallenge{}, false
+		return DigestChallenge{}, false
 	}
 
 	parts := splitDigestParts(raw)
-	ch := digestChallenge{}
+	ch := DigestChallenge{}
 	for _, part := range parts {
 		i := strings.Index(part, "=")
 		if i <= 0 {
@@ -67,7 +67,7 @@ func parseDigestChallenge(wwwAuthHeader string) (digestChallenge, bool) {
 		}
 	}
 	if ch.Realm == "" || ch.Nonce == "" {
-		return digestChallenge{}, false
+		return DigestChallenge{}, false
 	}
 	if ch.Algorithm == "" {
 		ch.Algorithm = "MD5"
@@ -75,7 +75,7 @@ func parseDigestChallenge(wwwAuthHeader string) (digestChallenge, bool) {
 	return ch, true
 }
 
-func buildDigestAuthHeader(method string, uri string, cred CameraCredential, ch digestChallenge) string {
+func BuildDigestAuthHeader(method string, uri string, cred CameraCredential, ch DigestChallenge) string {
 	m := strings.ToUpper(strings.TrimSpace(method))
 	if m == "" {
 		m = http.MethodGet

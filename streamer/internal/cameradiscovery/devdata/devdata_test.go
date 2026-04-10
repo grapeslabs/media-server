@@ -1,11 +1,59 @@
-package cameradiscovery
+package devdata
 
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
+
+func TestDefaultCredentialsForVendorIncludesVendorAndGeneric(t *testing.T) {
+	list := DefaultCredentialsForVendor("hikvision")
+	if len(list) == 0 {
+		t.Fatalf("expected non-empty credentials list")
+	}
+
+	if !hasCredential(list, "admin", "12345") {
+		t.Fatalf("expected hikvision vendor credential admin/12345")
+	}
+	if !hasCredential(list, "admin", "admin") {
+		t.Fatalf("expected generic credential admin/admin")
+	}
+}
+
+func TestParseDigestChallenge(t *testing.T) {
+	header := `Digest realm="IP Camera", nonce="abc123", qop="auth", opaque="xyz", algorithm=MD5`
+	ch, ok := ParseDigestChallenge(header)
+	if !ok {
+		t.Fatalf("expected digest challenge to parse")
+	}
+	if ch.Realm != "IP Camera" || ch.Nonce != "abc123" || ch.Qop != "auth" {
+		t.Fatalf("unexpected parsed challenge: %#v", ch)
+	}
+}
+
+func TestBuildDigestAuthHeader(t *testing.T) {
+	ch := DigestChallenge{
+		Realm:     "IP Camera",
+		Nonce:     "abc123",
+		Qop:       "auth",
+		Algorithm: "MD5",
+	}
+	auth := BuildDigestAuthHeader("GET", "/snapshot.jpg", CameraCredential{
+		Username: "admin",
+		Password: "admin",
+	}, ch)
+	if !strings.Contains(auth, `Digest username="admin"`) {
+		t.Fatalf("unexpected digest auth header: %q", auth)
+	}
+	if !strings.Contains(auth, `uri="/snapshot.jpg"`) {
+		t.Fatalf("expected uri in digest auth header: %q", auth)
+	}
+	if !strings.Contains(auth, `response="`) {
+		t.Fatalf("expected response in digest auth header: %q", auth)
+	}
+}
 
 func TestParseOUIPrefix(t *testing.T) {
 	cases := map[string]string{
@@ -61,8 +109,8 @@ func TestNormalizeVendorNamePopularVendors(t *testing.T) {
 		{input: "TP-Link Corporation", want: "tp-link"},
 	}
 	for _, tc := range cases {
-		if got := normalizeVendorName(tc.input); got != tc.want {
-			t.Fatalf("normalizeVendorName(%q)=%q want=%q", tc.input, got, tc.want)
+		if got := NormalizeVendorName(tc.input); got != tc.want {
+			t.Fatalf("NormalizeVendorName(%q)=%q want=%q", tc.input, got, tc.want)
 		}
 	}
 }
@@ -73,8 +121,17 @@ func TestVendorFromMACPrefersCameraOverrides(t *testing.T) {
 		"001B2A": "cisco systems, inc",
 	}
 
-	got := vendorFromMAC("00:1B:2A:AA:BB:CC")
+	got := VendorFromMAC("00:1B:2A:AA:BB:CC")
 	if got != "hikvision" {
-		t.Fatalf("vendorFromMAC override failed: got=%q want=%q", got, "hikvision")
+		t.Fatalf("VendorFromMAC override failed: got=%q want=%q", got, "hikvision")
 	}
+}
+
+func hasCredential(list []CameraCredential, username string, password string) bool {
+	for _, cred := range list {
+		if cred.Username == username && cred.Password == password {
+			return true
+		}
+	}
+	return false
 }

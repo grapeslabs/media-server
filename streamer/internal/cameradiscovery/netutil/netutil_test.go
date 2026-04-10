@@ -1,4 +1,4 @@
-package cameradiscovery
+package netutil
 
 import "testing"
 
@@ -52,3 +52,38 @@ func TestExpandNetworkRangePrivateOnly(t *testing.T) {
 	}
 }
 
+func TestNormalizeMAC(t *testing.T) {
+	if got := NormalizeMAC("00:1B:2A:AA:BB:CC"); got != "00:1b:2a:aa:bb:cc" {
+		t.Fatalf("NormalizeMAC()=%q", got)
+	}
+	if got := NormalizeMAC(""); got != "" {
+		t.Fatalf("NormalizeMAC(empty)=%q", got)
+	}
+}
+
+func TestIsZeroMAC(t *testing.T) {
+	if !IsZeroMAC("00:00:00:00:00:00") {
+		t.Fatalf("expected true for zero mac")
+	}
+	if IsZeroMAC("00:1b:2a:aa:bb:cc") {
+		t.Fatalf("expected false for non-zero mac")
+	}
+}
+
+func TestHasPort(t *testing.T) {
+	if !HasPort([]int{80, 443, 554}, 443) {
+		t.Fatalf("expected port 443 to exist")
+	}
+	if HasPort([]int{80, 443, 554}, 8080) {
+		t.Fatalf("did not expect port 8080")
+	}
+}
+
+func TestIntToKey(t *testing.T) {
+	if got := IntToKey(554); got != "554" {
+		t.Fatalf("IntToKey(554)=%q", got)
+	}
+	if got := IntToKey(0); got != "0" {
+		t.Fatalf("IntToKey(0)=%q", got)
+	}
+}

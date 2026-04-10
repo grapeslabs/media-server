@@ -1,8 +1,8 @@
-package cameradiscovery
+package devdata
 
 import "strings"
 
-func vendorRTSPPathHints(vendor string, model string) []string {
+func VendorRTSPPathHints(vendor string, model string) []string {
 	v := strings.ToLower(strings.TrimSpace(vendor))
 	m := strings.ToLower(strings.TrimSpace(model))
 
@@ -60,7 +60,7 @@ func vendorRTSPPathHints(vendor string, model string) []string {
 	}
 }
 
-func commonRTSPPathHints() []string {
+func CommonRTSPPathHints() []string {
 	return []string{
 		"stream1",
 		"stream2",
@@ -78,4 +78,3 @@ func commonRTSPPathHints() []string {
 		"Streaming/Channels/102",
 	}
 }
-
