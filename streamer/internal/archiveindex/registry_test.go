@@ -25,7 +25,7 @@ func TestAcquireReleaseReferenceCounting(t *testing.T) {
 		t.Fatalf("Release(first) failed: %v", err)
 	}
 
-	_, err = storeA.InsertSegmentLocal(nil, SegmentInsert{
+	segmentID, err := storeA.InsertSegmentLocal(nil, SegmentInsert{
 		StartTime:    time.Date(2026, 4, 7, 16, 0, 0, 0, time.UTC),
 		EndTime:      time.Date(2026, 4, 7, 16, 0, 2, 0, time.UTC),
 		DurationMS:   2000,
@@ -34,6 +34,17 @@ func TestAcquireReleaseReferenceCounting(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("store must stay open while refs > 0, insert failed: %v", err)
+	}
+	var localRows int
+	if err := storeA.db.QueryRow(
+		`SELECT COUNT(*) FROM storage_objects WHERE segment_id = ? AND backend_name = ?`,
+		segmentID,
+		LocalBackendName,
+	).Scan(&localRows); err != nil {
+		t.Fatalf("query local storage object failed: %v", err)
+	}
+	if localRows != 1 {
+		t.Fatalf("expected one _local storage row, got %d", localRows)
 	}
 
 	if err := Release(filepath.Join(outputDir, ".")); err != nil {
