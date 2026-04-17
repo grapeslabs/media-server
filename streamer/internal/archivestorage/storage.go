@@ -10,6 +10,58 @@ import (
 
 var ErrNotFound = errors.New("segment not found")
 
+type retryableError interface {
+	Retryable() bool
+}
+
+type StorageError struct {
+	err       error
+	retryable bool
+}
+
+func (e *StorageError) Error() string {
+	if e == nil || e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+func (e *StorageError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.err
+}
+
+func (e *StorageError) Retryable() bool {
+	if e == nil {
+		return false
+	}
+	return e.retryable
+}
+
+func WrapRetryable(err error, retryable bool) error {
+	if err == nil {
+		return nil
+	}
+	return &StorageError{
+		err:       err,
+		retryable: retryable,
+	}
+}
+
+func Retryable(err error) error {
+	return WrapRetryable(err, true)
+}
+
+func IsRetryable(err error) bool {
+	var marked retryableError
+	if errors.As(err, &marked) {
+		return marked.Retryable()
+	}
+	return false
+}
+
 type SegmentObject struct {
 	Name        string
 	Size        int64
@@ -18,6 +70,45 @@ type SegmentObject struct {
 	Reader      io.ReadSeekCloser
 }
 
+type ObjectRef struct {
+	BackendName  string
+	ObjectKey    string
+	RelativePath string
+	SegmentID    int64
+}
+
+type ObjectStat struct {
+	BackendName string
+	ObjectKey   string
+	Size        int64
+	ModTime     time.Time
+	ContentType string
+	ETag        string
+}
+
+type PutMeta struct {
+	ContentType string
+}
+
+type BackendHint struct {
+	BackendName string
+	ObjectKey   string
+}
+
+type OpenRequest struct {
+	RelativePath string
+	Hints        []BackendHint
+}
+
+type WritableBackend interface {
+	Name() string
+	Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObject, error)
+	Put(sc *config.StreamConfig, ref ObjectRef, r io.Reader, meta PutMeta) (ObjectStat, error)
+	Stat(sc *config.StreamConfig, ref ObjectRef) (ObjectStat, error)
+	Delete(sc *config.StreamConfig, ref ObjectRef) error
+}
+
+// Backend is a legacy resolver-facing backend contract kept for call-site compatibility.
 type Backend interface {
 	Name() string
 	OpenSegment(sc *config.StreamConfig, relPath string) (*SegmentObject, error)
