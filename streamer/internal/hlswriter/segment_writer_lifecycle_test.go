@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"videostream/internal/archiveindex"
 	"videostream/internal/config"
 	"videostream/internal/hlsarchive"
 
@@ -143,6 +144,26 @@ func loadArchiveEntries(t *testing.T, state *SegmentState, sc *config.StreamConf
 		t.Fatalf("QuerySegmentsInRange() failed: %v", err)
 	}
 	return entries
+}
+
+func loadPendingOffloadJobs(t *testing.T, outputDir string) []archiveindex.OffloadJobRecord {
+	t.Helper()
+
+	idx, err := archiveindex.Acquire(outputDir)
+	if err != nil {
+		t.Fatalf("archiveindex.Acquire() failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if releaseErr := archiveindex.Release(outputDir); releaseErr != nil {
+			t.Fatalf("archiveindex.Release() failed: %v", releaseErr)
+		}
+	})
+
+	items, err := idx.ListPendingOffloadJobs(nil, time.Now().UTC().Add(time.Hour), 10)
+	if err != nil {
+		t.Fatalf("ListPendingOffloadJobs() failed: %v", err)
+	}
+	return items
 }
 
 func TestStartNewSegmentInitializesLifecycleState(t *testing.T) {
@@ -325,6 +346,75 @@ func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
 			t.Fatalf("clean publish must not mark archive discontinuity")
 		}
 	})
+}
+
+func TestCloseCurrentSegmentOffloadBackendEnqueueCreatesPendingJobAndEvent(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	sc.ArchiveOffloadBackend = "s3_primary"
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 60.0)
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+
+	var events []OffloadSegmentEnqueuedEvent
+	SetOffloadSegmentEventHook(func(event OffloadSegmentEnqueuedEvent) {
+		events = append(events, event)
+	})
+	t.Cleanup(ResetOffloadSegmentEventHook)
+
+	CloseCurrentSegment(state, sc, 64.0)
+
+	pending := loadPendingOffloadJobs(t, sc.OutputDir)
+	if len(pending) != 1 {
+		t.Fatalf("pending offload jobs = %d, want 1", len(pending))
+	}
+	if pending[0].TargetBackend != "s3_primary" {
+		t.Fatalf("pending target_backend = %q, want s3_primary", pending[0].TargetBackend)
+	}
+	if pending[0].SegmentID <= 0 {
+		t.Fatalf("pending segment_id = %d, want > 0", pending[0].SegmentID)
+	}
+	if pending[0].State != "pending" {
+		t.Fatalf("pending state = %q, want pending", pending[0].State)
+	}
+
+	if len(events) != 1 {
+		t.Fatalf("offload events = %d, want 1", len(events))
+	}
+	if events[0].StreamUID != sc.StreamUID {
+		t.Fatalf("event stream_uid = %q, want %q", events[0].StreamUID, sc.StreamUID)
+	}
+	if events[0].OutputDir != sc.OutputDir {
+		t.Fatalf("event output_dir = %q, want %q", events[0].OutputDir, sc.OutputDir)
+	}
+	if events[0].TargetBackend != "s3_primary" {
+		t.Fatalf("event target_backend = %q, want s3_primary", events[0].TargetBackend)
+	}
+	if events[0].SegmentID != pending[0].SegmentID {
+		t.Fatalf("event segment_id = %d, want %d", events[0].SegmentID, pending[0].SegmentID)
+	}
+}
+
+func TestCloseCurrentSegmentOffloadBackendEmptyKeepsLocalOnlyPath(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 70.0)
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+
+	var events []OffloadSegmentEnqueuedEvent
+	SetOffloadSegmentEventHook(func(event OffloadSegmentEnqueuedEvent) {
+		events = append(events, event)
+	})
+	t.Cleanup(ResetOffloadSegmentEventHook)
+
+	CloseCurrentSegment(state, sc, 74.0)
+
+	pending := loadPendingOffloadJobs(t, sc.OutputDir)
+	if len(pending) != 0 {
+		t.Fatalf("pending offload jobs = %d, want 0", len(pending))
+	}
+	if len(events) != 0 {
+		t.Fatalf("offload events = %d, want 0", len(events))
+	}
 }
 
 func TestCloseCurrentSegmentDropsTransitionSegmentWithoutReconnect(t *testing.T) {

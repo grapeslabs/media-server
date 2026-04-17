@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 	"videostream/internal/archiveindex"
 	"videostream/internal/config"
@@ -139,7 +140,8 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 		}
 		if idx != nil {
 			defer release()
-			_, err := idx.InsertSegmentLocal(context.Background(), archiveindex.SegmentInsert{
+			targetBackend := strings.TrimSpace(sc.ArchiveOffloadBackend)
+			writeResult, err := idx.InsertSegmentWithOptionalOffload(context.Background(), archiveindex.SegmentInsert{
 				StartTime:     segmentStart,
 				EndTime:       segmentEnd,
 				DurationMS:    durationMS,
@@ -147,9 +149,19 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 				RelativePath:  relPath,
 				SizeBytes:     dataSize,
 				StorageState:  "local",
-			})
+			}, targetBackend)
 			if err != nil {
 				logging.Errorf("archive.index.write_err: uid=%s path=%s err=%v", sc.StreamUID, relPath, err)
+			} else {
+				if targetBackend != "" {
+					NotifyOffloadSegmentEnqueued(OffloadSegmentEnqueuedEvent{
+						StreamUID:     sc.StreamUID,
+						OutputDir:     sc.OutputDir,
+						SegmentID:     writeResult.SegmentID,
+						TargetBackend: targetBackend,
+						Created:       writeResult.OffloadJobCreated,
+					})
+				}
 			}
 		}
 	}
