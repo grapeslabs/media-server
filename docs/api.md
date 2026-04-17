@@ -87,7 +87,9 @@ Response `200`:
         "transcode_audio_codec": "aac",
         "archive": {
           "depthHours": 24,
-          "disabled": false
+          "disabled": false,
+          "archive_offload_backend": "",
+          "archive_local_retention_hours": 0
         },
         "bitrate_kbps": 1450
       }
@@ -124,7 +126,9 @@ Request body:
   "transcode_video_codec": "h264",
   "transcode_audio_codec": "aac",
   "depthHours": 24,
-  "archive_disabled": false
+  "archive_disabled": false,
+  "archive_offload_backend": "",
+  "archive_local_retention_hours": 0
 }
 ```
 
@@ -133,6 +137,9 @@ Notes:
 - if `stream_uid` is omitted, server generates UUID;
 - if `enable_hls=true` and `output_dir` omitted, server uses `base_archive_dir/stream_uid`;
 - if `archive_disabled=true`, archive/timeshift endpoints are unavailable and only live segments are retained; `depthHours` is ignored;
+- empty `archive_offload_backend` keeps local-only archive behavior;
+- non-empty `archive_offload_backend` must reference an existing backend name from `storage_backends` or request fails with `400`;
+- `archive_local_retention_hours` must be `>= 0` or request fails with `400`;
 - at least one of `enable_hls` or `enable_rtsp` must be true;
 - stream start is asynchronous; if stream config is changed or removed before async start executes, outdated start is skipped.
 
@@ -171,7 +178,9 @@ Request body example:
   "transcode_video_codec": "h264",
   "transcode_audio_codec": "aac",
   "depthHours": 24,
-  "archive_disabled": false
+  "archive_disabled": false,
+  "archive_offload_backend": "archive-s3",
+  "archive_local_retention_hours": 24
 }
 ```
 

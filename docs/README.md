@@ -16,6 +16,9 @@ This folder contains the public, production-oriented documentation set for Media
 - [Operations](operations.md)  
   Logs, Sentry/APM observability, health checks, and troubleshooting.
 
+- [Archive Storage and Offload](archive-index.md)  
+  How archive data is stored, read, offloaded, and cleaned up in production.
+
 ## API
 
 - [API Reference](api.md)  
