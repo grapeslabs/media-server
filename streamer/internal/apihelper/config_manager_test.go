@@ -12,8 +12,15 @@ func newTestConfigManager(t *testing.T) *ConfigManager {
 	return &ConfigManager{
 		path: filepath.Join(t.TempDir(), "config.toml"),
 		cfg: &config.Config{
-			BaseArchiveDir: "/var/www/media",
-			Streams:        []config.StreamConfig{},
+			BaseArchiveDir:          "/var/www/media",
+			OffloadWorkers:          4,
+			OffloadSweepIntervalMin: 5,
+			OffloadLeaseTimeoutMin:  10,
+			StorageBackends: []config.StorageBackendConfig{
+				{Name: "s3-main", Type: "s3"},
+				{Name: "sftp-backup", Type: "sftp"},
+			},
+			Streams: []config.StreamConfig{},
 		},
 	}
 }
@@ -22,11 +29,13 @@ func TestSaveStreamAddAndUpdateReplace(t *testing.T) {
 	cm := newTestConfigManager(t)
 
 	add := config.StreamConfig{
-		StreamUID:       "stream1",
-		InputURL:        "rtsp://example.com/stream1",
-		EnableRTSP:      true,
-		MountPath:       "/cam/one",
-		SegmentDuration: 10,
+		StreamUID:                  "stream1",
+		InputURL:                   "rtsp://example.com/stream1",
+		EnableRTSP:                 true,
+		MountPath:                  "/cam/one",
+		SegmentDuration:            10,
+		ArchiveOffloadBackend:      "s3-main",
+		ArchiveLocalRetentionHours: 24,
 	}
 
 	isNew, stored, err := cm.SaveStream(add, StreamSaveModeAdd)
@@ -39,13 +48,21 @@ func TestSaveStreamAddAndUpdateReplace(t *testing.T) {
 	if stored.MountPath != "cam/one" {
 		t.Fatalf("expected normalized mount path cam/one, got %s", stored.MountPath)
 	}
+	if stored.ArchiveOffloadBackend != "s3-main" {
+		t.Fatalf("expected offload backend s3-main, got %s", stored.ArchiveOffloadBackend)
+	}
+	if stored.ArchiveLocalRetentionHours != 24 {
+		t.Fatalf("expected local retention 24, got %d", stored.ArchiveLocalRetentionHours)
+	}
 
 	update := config.StreamConfig{
-		StreamUID:       "stream1",
-		InputURL:        "rtsp://example.com/stream1-upd",
-		EnableRTSP:      true,
-		MountPath:       "/cam/one-upd",
-		SegmentDuration: 12,
+		StreamUID:                  "stream1",
+		InputURL:                   "rtsp://example.com/stream1-upd",
+		EnableRTSP:                 true,
+		MountPath:                  "/cam/one-upd",
+		SegmentDuration:            12,
+		ArchiveOffloadBackend:      "",
+		ArchiveLocalRetentionHours: 0,
 	}
 	isNew, stored, err = cm.SaveStream(update, StreamSaveModeUpdateReplace)
 	if err != nil {
@@ -56,6 +73,12 @@ func TestSaveStreamAddAndUpdateReplace(t *testing.T) {
 	}
 	if stored.MountPath != "cam/one-upd" {
 		t.Fatalf("expected updated mount path cam/one-upd, got %s", stored.MountPath)
+	}
+	if stored.ArchiveOffloadBackend != "" {
+		t.Fatalf("expected offload backend to be cleared, got %s", stored.ArchiveOffloadBackend)
+	}
+	if stored.ArchiveLocalRetentionHours != 0 {
+		t.Fatalf("expected local retention 0, got %d", stored.ArchiveLocalRetentionHours)
 	}
 
 	if err := cm.SaveToDisk(); err != nil {
@@ -120,20 +143,58 @@ func TestSaveStreamRejectsMountConflicts(t *testing.T) {
 	}
 }
 
-func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
-	sc := config.StreamConfig{
+func TestSaveStreamRejectsDuplicateOutputDir(t *testing.T) {
+	cm := newTestConfigManager(t)
+
+	first := config.StreamConfig{
 		StreamUID:       "stream1",
 		InputURL:        "rtsp://example.com/stream1",
 		EnableHLS:       true,
 		EnableRTSP:      false,
+		OutputDir:       "/var/www/media/shared",
 		SegmentDuration: 10,
 	}
-	norm, err := normalizeForAPI(sc, "/var/www/media")
+	if _, _, err := cm.SaveStream(first, StreamSaveModeAdd); err != nil {
+		t.Fatalf("SaveStream(first) failed: %v", err)
+	}
+
+	second := config.StreamConfig{
+		StreamUID:       "stream2",
+		InputURL:        "rtsp://example.com/stream2",
+		EnableHLS:       true,
+		EnableRTSP:      false,
+		OutputDir:       "/var/www/media/shared",
+		SegmentDuration: 10,
+	}
+	if _, _, err := cm.SaveStream(second, StreamSaveModeAdd); err == nil {
+		t.Fatal("expected duplicate output_dir error")
+	}
+}
+
+func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
+	sc := config.StreamConfig{
+		StreamUID:                  "stream1",
+		InputURL:                   "rtsp://example.com/stream1",
+		EnableHLS:                  true,
+		EnableRTSP:                 false,
+		SegmentDuration:            10,
+		ArchiveOffloadBackend:      "s3-main",
+		ArchiveLocalRetentionHours: 6,
+	}
+	norm, err := normalizeForAPI(sc, "/var/www/media", map[string]struct{}{
+		"s3-main": {},
+	})
 	if err != nil {
 		t.Fatalf("normalizeForAPI() failed: %v", err)
 	}
 	if norm.OutputDir != "/var/www/media/stream1" {
 		t.Fatalf("expected default output dir /var/www/media/stream1, got %s", norm.OutputDir)
+	}
+	if norm.ArchiveOffloadBackend != "s3-main" {
+		t.Fatalf("expected offload backend s3-main, got %s", norm.ArchiveOffloadBackend)
+	}
+	if norm.ArchiveLocalRetentionHours != 6 {
+		t.Fatalf("expected local retention 6, got %d", norm.ArchiveLocalRetentionHours)
 	}
 
 	invalidNoOutputs := config.StreamConfig{
@@ -143,7 +204,7 @@ func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
 		EnableRTSP:      false,
 		SegmentDuration: 10,
 	}
-	if _, err := normalizeForAPI(invalidNoOutputs, "/var/www/media"); err == nil {
+	if _, err := normalizeForAPI(invalidNoOutputs, "/var/www/media", nil); err == nil {
 		t.Fatal("expected error when both enable_hls and enable_rtsp are false")
 	}
 
@@ -154,7 +215,7 @@ func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
 		EnableRTSP:      true,
 		SegmentDuration: 10,
 	}
-	if _, err := normalizeForAPI(invalidRTSP, "/var/www/media"); err == nil {
+	if _, err := normalizeForAPI(invalidRTSP, "/var/www/media", nil); err == nil {
 		t.Fatal("expected error when rtsp enabled without mounts")
 	}
 
@@ -166,8 +227,56 @@ func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
 		SegmentDuration:     10,
 		TranscodeVideoCodec: "vp9",
 	}
-	if _, err := normalizeForAPI(invalidCodec, "/var/www/media"); err == nil {
+	if _, err := normalizeForAPI(invalidCodec, "/var/www/media", nil); err == nil {
 		t.Fatal("expected error for unsupported video codec")
+	}
+
+	invalidBackend := config.StreamConfig{
+		StreamUID:             "stream5",
+		InputURL:              "rtsp://example.com/stream5",
+		EnableHLS:             true,
+		SegmentDuration:       10,
+		ArchiveOffloadBackend: "unknown-backend",
+	}
+	if _, err := normalizeForAPI(invalidBackend, "/var/www/media", map[string]struct{}{
+		"s3-main": {},
+	}); err == nil {
+		t.Fatal("expected error for unknown archive_offload_backend")
+	}
+
+	invalidRetention := config.StreamConfig{
+		StreamUID:                  "stream6",
+		InputURL:                   "rtsp://example.com/stream6",
+		EnableHLS:                  true,
+		SegmentDuration:            10,
+		ArchiveOffloadBackend:      "",
+		ArchiveLocalRetentionHours: -1,
+	}
+	if _, err := normalizeForAPI(invalidRetention, "/var/www/media", map[string]struct{}{
+		"s3-main": {},
+	}); err == nil {
+		t.Fatal("expected error for negative archive_local_retention_hours")
+	}
+
+	localOnly := config.StreamConfig{
+		StreamUID:                  "stream7",
+		InputURL:                   "rtsp://example.com/stream7",
+		EnableHLS:                  true,
+		SegmentDuration:            10,
+		ArchiveOffloadBackend:      "",
+		ArchiveLocalRetentionHours: 12,
+	}
+	normLocalOnly, err := normalizeForAPI(localOnly, "/var/www/media", map[string]struct{}{
+		"s3-main": {},
+	})
+	if err != nil {
+		t.Fatalf("local-only normalizeForAPI() failed: %v", err)
+	}
+	if normLocalOnly.ArchiveOffloadBackend != "" {
+		t.Fatalf("expected empty offload backend for local-only mode, got %s", normLocalOnly.ArchiveOffloadBackend)
+	}
+	if normLocalOnly.ArchiveLocalRetentionHours != 12 {
+		t.Fatalf("expected local retention 12, got %d", normLocalOnly.ArchiveLocalRetentionHours)
 	}
 }
 
@@ -186,10 +295,14 @@ func TestGetConfigReturnsCopy(t *testing.T) {
 
 	got := cm.GetConfig()
 	got.Streams[0].StreamUID = "mutated"
+	got.StorageBackends[0].Name = "mutated-backend"
 
 	gotAgain := cm.GetConfig()
 	if gotAgain.Streams[0].StreamUID != "stream1" {
 		t.Fatalf("expected internal config to stay immutable, got %s", gotAgain.Streams[0].StreamUID)
+	}
+	if gotAgain.StorageBackends[0].Name != "s3-main" {
+		t.Fatalf("expected storage_backends copy to stay immutable, got %s", gotAgain.StorageBackends[0].Name)
 	}
 }
 

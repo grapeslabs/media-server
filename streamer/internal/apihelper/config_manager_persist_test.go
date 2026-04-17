@@ -19,8 +19,21 @@ func newRepresentativeConfigManager(t *testing.T) *ConfigManager {
 	cm := &ConfigManager{
 		path: filepath.Join(t.TempDir(), "config.toml"),
 		cfg: &config.Config{
-			RTSPAddress:              ":9554",
-			RTSPWriteQueueSize:       4096,
+			RTSPAddress:             ":9554",
+			RTSPWriteQueueSize:      4096,
+			OffloadWorkers:          7,
+			OffloadSweepIntervalMin: 11,
+			OffloadLeaseTimeoutMin:  13,
+			StorageBackends: []config.StorageBackendConfig{
+				{
+					Name:            "s3-main",
+					Type:            "s3",
+					Endpoint:        "s3.example.com",
+					Bucket:          "archive",
+					AccessKeyID:     "key",
+					SecretAccessKey: "secret",
+				},
+			},
 			Streams:                  []config.StreamConfig{},
 			APIType:                  "tcp",
 			LogLevel:                 "error",
@@ -45,18 +58,20 @@ func newRepresentativeConfigManager(t *testing.T) *ConfigManager {
 	}
 
 	stream := config.StreamConfig{
-		StreamUID:           "cam-primary",
-		InputURL:            "rtsp://example.com/live",
-		OutputDir:           "/srv/media/cam-primary",
-		SegmentDuration:     12,
-		MountPath:           "/cam/live",
-		TranscodeMountPath:  "/cam/live-hevc",
-		EnableHLS:           true,
-		EnableRTSP:          true,
-		ArchiveDepthHours:   72,
-		ArchiveDisabled:     true,
-		TranscodeVideoCodec: "h265",
-		TranscodeAudioCodec: "aac",
+		StreamUID:                  "cam-primary",
+		InputURL:                   "rtsp://example.com/live",
+		OutputDir:                  "/srv/media/cam-primary",
+		SegmentDuration:            12,
+		MountPath:                  "/cam/live",
+		TranscodeMountPath:         "/cam/live-hevc",
+		EnableHLS:                  true,
+		EnableRTSP:                 true,
+		ArchiveDepthHours:          72,
+		ArchiveDisabled:            true,
+		ArchiveOffloadBackend:      "s3-main",
+		ArchiveLocalRetentionHours: 48,
+		TranscodeVideoCodec:        "h265",
+		TranscodeAudioCodec:        "aac",
 	}
 	if _, _, err := cm.SaveStream(stream, StreamSaveModeAdd); err != nil {
 		t.Fatalf("SaveStream(add) failed: %v", err)
@@ -70,7 +85,7 @@ func mustEncodeConfig(t *testing.T, cfg *config.Config) []byte {
 	t.Helper()
 
 	var buf bytes.Buffer
-	if err := toml.NewEncoder(&buf).Encode(cfg); err != nil {
+	if err := encodeConfigForPersist(&buf, cfg); err != nil {
 		t.Fatalf("Encode() failed: %v", err)
 	}
 	return buf.Bytes()
@@ -218,6 +233,15 @@ func TestSaveToDiskRoundTripsThroughConfigLoad(t *testing.T) {
 	if loaded.RTSPWriteQueueSize != cm.cfg.RTSPWriteQueueSize {
 		t.Fatalf("RTSPWriteQueueSize = %d, want %d", loaded.RTSPWriteQueueSize, cm.cfg.RTSPWriteQueueSize)
 	}
+	if loaded.OffloadWorkers != cm.cfg.OffloadWorkers {
+		t.Fatalf("OffloadWorkers = %d, want %d", loaded.OffloadWorkers, cm.cfg.OffloadWorkers)
+	}
+	if loaded.OffloadSweepIntervalMin != cm.cfg.OffloadSweepIntervalMin {
+		t.Fatalf("OffloadSweepIntervalMin = %d, want %d", loaded.OffloadSweepIntervalMin, cm.cfg.OffloadSweepIntervalMin)
+	}
+	if loaded.OffloadLeaseTimeoutMin != cm.cfg.OffloadLeaseTimeoutMin {
+		t.Fatalf("OffloadLeaseTimeoutMin = %d, want %d", loaded.OffloadLeaseTimeoutMin, cm.cfg.OffloadLeaseTimeoutMin)
+	}
 	if loaded.APIType != cm.cfg.APIType {
 		t.Fatalf("APIType = %q, want %q", loaded.APIType, cm.cfg.APIType)
 	}
@@ -235,6 +259,31 @@ func TestSaveToDiskRoundTripsThroughConfigLoad(t *testing.T) {
 	}
 	if loaded.CameraScanScreenshotDir != cm.cfg.CameraScanScreenshotDir {
 		t.Fatalf("CameraScanScreenshotDir = %q, want %q", loaded.CameraScanScreenshotDir, cm.cfg.CameraScanScreenshotDir)
+	}
+	if len(loaded.StorageBackends) != len(cm.cfg.StorageBackends) {
+		t.Fatalf("StorageBackends count = %d, want %d", len(loaded.StorageBackends), len(cm.cfg.StorageBackends))
+	}
+	if len(loaded.StorageBackends) > 0 {
+		gotBackend := loaded.StorageBackends[0]
+		wantBackend := cm.cfg.StorageBackends[0]
+		if gotBackend.Name != wantBackend.Name {
+			t.Fatalf("StorageBackends[0].Name = %q, want %q", gotBackend.Name, wantBackend.Name)
+		}
+		if gotBackend.Type != wantBackend.Type {
+			t.Fatalf("StorageBackends[0].Type = %q, want %q", gotBackend.Type, wantBackend.Type)
+		}
+		if gotBackend.Endpoint != wantBackend.Endpoint {
+			t.Fatalf("StorageBackends[0].Endpoint = %q, want %q", gotBackend.Endpoint, wantBackend.Endpoint)
+		}
+		if gotBackend.Bucket != wantBackend.Bucket {
+			t.Fatalf("StorageBackends[0].Bucket = %q, want %q", gotBackend.Bucket, wantBackend.Bucket)
+		}
+		if gotBackend.AccessKeyID != wantBackend.AccessKeyID {
+			t.Fatalf("StorageBackends[0].AccessKeyID = %q, want %q", gotBackend.AccessKeyID, wantBackend.AccessKeyID)
+		}
+		if gotBackend.SecretAccessKey != wantBackend.SecretAccessKey {
+			t.Fatalf("StorageBackends[0].SecretAccessKey = %q, want %q", gotBackend.SecretAccessKey, wantBackend.SecretAccessKey)
+		}
 	}
 	if !reflect.DeepEqual(loaded.CameraScanCommonPorts, cm.cfg.CameraScanCommonPorts) {
 		t.Fatalf("CameraScanCommonPorts = %#v, want %#v", loaded.CameraScanCommonPorts, cm.cfg.CameraScanCommonPorts)
@@ -274,6 +323,12 @@ func TestSaveToDiskRoundTripsThroughConfigLoad(t *testing.T) {
 	}
 	if got.ArchiveDisabled != want.ArchiveDisabled {
 		t.Fatalf("ArchiveDisabled = %t, want %t", got.ArchiveDisabled, want.ArchiveDisabled)
+	}
+	if got.ArchiveOffloadBackend != want.ArchiveOffloadBackend {
+		t.Fatalf("ArchiveOffloadBackend = %q, want %q", got.ArchiveOffloadBackend, want.ArchiveOffloadBackend)
+	}
+	if got.ArchiveLocalRetentionHours != want.ArchiveLocalRetentionHours {
+		t.Fatalf("ArchiveLocalRetentionHours = %d, want %d", got.ArchiveLocalRetentionHours, want.ArchiveLocalRetentionHours)
 	}
 	if got.TranscodeVideoCodec != want.TranscodeVideoCodec {
 		t.Fatalf("TranscodeVideoCodec = %q, want %q", got.TranscodeVideoCodec, want.TranscodeVideoCodec)

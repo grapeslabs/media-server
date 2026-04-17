@@ -105,8 +105,10 @@ func handleListStreamsHTTP(w http.ResponseWriter, r *http.Request) {
 			"transcode_video_codec": s.TranscodeVideoCodec,
 			"transcode_audio_codec": s.TranscodeAudioCodec,
 			"archive": map[string]interface{}{
-				"depthHours": s.ArchiveDepthHours,
-				"disabled":   s.ArchiveDisabled,
+				"depthHours":                    s.ArchiveDepthHours,
+				"disabled":                      s.ArchiveDisabled,
+				"archive_offload_backend":       s.ArchiveOffloadBackend,
+				"archive_local_retention_hours": s.ArchiveLocalRetentionHours,
 			},
 			"bitrate_kbps": bitrateKbps,
 		}
@@ -147,8 +149,10 @@ func handleGetStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		"transcode_video_codec": sc.TranscodeVideoCodec,
 		"transcode_audio_codec": sc.TranscodeAudioCodec,
 		"archive": map[string]interface{}{
-			"depthHours": sc.ArchiveDepthHours,
-			"disabled":   sc.ArchiveDisabled,
+			"depthHours":                    sc.ArchiveDepthHours,
+			"disabled":                      sc.ArchiveDisabled,
+			"archive_offload_backend":       sc.ArchiveOffloadBackend,
+			"archive_local_retention_hours": sc.ArchiveLocalRetentionHours,
 		},
 		"bitrate_kbps": bitrateKbps,
 	}
@@ -194,10 +198,12 @@ func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		EnableHLS          bool   `json:"enable_hls"`
 		EnableRTSP         bool   `json:"enable_rtsp"`
 
-		TranscodeVideoCodec string `json:"transcode_video_codec,omitempty"`
-		TranscodeAudioCodec string `json:"transcode_audio_codec,omitempty"`
-		ArchiveDepthHours   int    `json:"depthHours,omitempty"`
-		ArchiveDisabled     bool   `json:"archive_disabled,omitempty"`
+		TranscodeVideoCodec        string `json:"transcode_video_codec,omitempty"`
+		TranscodeAudioCodec        string `json:"transcode_audio_codec,omitempty"`
+		ArchiveDepthHours          int    `json:"depthHours,omitempty"`
+		ArchiveDisabled            bool   `json:"archive_disabled,omitempty"`
+		ArchiveOffloadBackend      string `json:"archive_offload_backend,omitempty"`
+		ArchiveLocalRetentionHours int    `json:"archive_local_retention_hours,omitempty"`
 	}
 	if err := readJSONBody(r, &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json: " + err.Error()})
@@ -229,18 +235,20 @@ func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sc := config.StreamConfig{
-		StreamUID:           uid,
-		InputURL:            input.URL,
-		OutputDir:           input.OutputDir,
-		SegmentDuration:     segmentDuration,
-		MountPath:           input.MountPath,
-		TranscodeMountPath:  input.TranscodeMountPath,
-		EnableHLS:           input.EnableHLS,
-		EnableRTSP:          input.EnableRTSP,
-		ArchiveDepthHours:   input.ArchiveDepthHours,
-		ArchiveDisabled:     input.ArchiveDisabled,
-		TranscodeVideoCodec: input.TranscodeVideoCodec,
-		TranscodeAudioCodec: input.TranscodeAudioCodec,
+		StreamUID:                  uid,
+		InputURL:                   input.URL,
+		OutputDir:                  input.OutputDir,
+		SegmentDuration:            segmentDuration,
+		MountPath:                  input.MountPath,
+		TranscodeMountPath:         input.TranscodeMountPath,
+		EnableHLS:                  input.EnableHLS,
+		EnableRTSP:                 input.EnableRTSP,
+		ArchiveDepthHours:          input.ArchiveDepthHours,
+		ArchiveDisabled:            input.ArchiveDisabled,
+		ArchiveOffloadBackend:      input.ArchiveOffloadBackend,
+		ArchiveLocalRetentionHours: input.ArchiveLocalRetentionHours,
+		TranscodeVideoCodec:        input.TranscodeVideoCodec,
+		TranscodeAudioCodec:        input.TranscodeAudioCodec,
 	}
 	isNew, stored, err := cm.SaveStream(sc, apihelper.StreamSaveModeAdd)
 	if err != nil {
@@ -254,6 +262,7 @@ func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	if isNew {
 		go apihelper.StartStreamWithSnapshot(cm, stored, expectedRevision)
 	}
+	syncOffloadStreamRegistration(stored)
 	logging.Infof("api.stream.add ok uid=%s remote=%s", uid, r.RemoteAddr)
 	writeJSON(w, http.StatusOK, apiResponse{Status: "ok", Data: map[string]string{"stream_uid": uid}})
 }
@@ -318,6 +327,7 @@ func handleResumeStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "internal error"})
 		return
 	}
+	syncOffloadStreamRegistration(stored)
 	expectedRevision := cm.CurrentStreamRevision(stored.StreamUID)
 	go apihelper.StartStreamWithSnapshot(cm, stored, expectedRevision)
 	logging.Infof("api.stream.resume ok uid=%s remote=%s", in.StreamUID, r.RemoteAddr)
@@ -344,10 +354,12 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		EnableHLS          bool   `json:"enable_hls"`
 		EnableRTSP         bool   `json:"enable_rtsp"`
 
-		TranscodeVideoCodec string `json:"transcode_video_codec,omitempty"`
-		TranscodeAudioCodec string `json:"transcode_audio_codec,omitempty"`
-		ArchiveDepthHours   int    `json:"depthHours,omitempty"`
-		ArchiveDisabled     bool   `json:"archive_disabled,omitempty"`
+		TranscodeVideoCodec        string `json:"transcode_video_codec,omitempty"`
+		TranscodeAudioCodec        string `json:"transcode_audio_codec,omitempty"`
+		ArchiveDepthHours          int    `json:"depthHours,omitempty"`
+		ArchiveDisabled            bool   `json:"archive_disabled,omitempty"`
+		ArchiveOffloadBackend      string `json:"archive_offload_backend,omitempty"`
+		ArchiveLocalRetentionHours int    `json:"archive_local_retention_hours,omitempty"`
 	}
 	if err := readJSONBody(r, &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json: " + err.Error()})
@@ -389,18 +401,20 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated := config.StreamConfig{
-		StreamUID:           input.StreamUID,
-		InputURL:            input.URL,
-		OutputDir:           input.OutputDir,
-		SegmentDuration:     segmentDuration,
-		MountPath:           input.MountPath,
-		TranscodeMountPath:  input.TranscodeMountPath,
-		EnableHLS:           input.EnableHLS,
-		EnableRTSP:          input.EnableRTSP,
-		ArchiveDepthHours:   input.ArchiveDepthHours,
-		ArchiveDisabled:     input.ArchiveDisabled,
-		TranscodeVideoCodec: input.TranscodeVideoCodec,
-		TranscodeAudioCodec: input.TranscodeAudioCodec,
+		StreamUID:                  input.StreamUID,
+		InputURL:                   input.URL,
+		OutputDir:                  input.OutputDir,
+		SegmentDuration:            segmentDuration,
+		MountPath:                  input.MountPath,
+		TranscodeMountPath:         input.TranscodeMountPath,
+		EnableHLS:                  input.EnableHLS,
+		EnableRTSP:                 input.EnableRTSP,
+		ArchiveDepthHours:          input.ArchiveDepthHours,
+		ArchiveDisabled:            input.ArchiveDisabled,
+		ArchiveOffloadBackend:      input.ArchiveOffloadBackend,
+		ArchiveLocalRetentionHours: input.ArchiveLocalRetentionHours,
+		TranscodeVideoCodec:        input.TranscodeVideoCodec,
+		TranscodeAudioCodec:        input.TranscodeAudioCodec,
 	}
 
 	_, stored, err := cm.SaveStream(updated, apihelper.StreamSaveModeUpdateReplace)
@@ -412,6 +426,7 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	if err := cm.SaveToDisk(); err != nil {
 		logging.Errorf("api.stream.update save_config_err uid=%s remote=%s err=%v", input.StreamUID, r.RemoteAddr, err)
 	}
+	syncOffloadStreamRegistration(stored)
 	go apihelper.StartStreamWithSnapshot(cm, stored, expectedRevision)
 	if oldOutputDir != "" && !sameOutputDirPath(oldOutputDir, stored.OutputDir) {
 		go removeArchiveDirOnOutputChangeInBackground(input.StreamUID, oldOutputDir)
@@ -466,6 +481,7 @@ func handleDeleteStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	if scFound {
 		outDir = sc.OutputDir
 	}
+	syncOffloadStreamRemoval(uid, outDir)
 
 	if sf := currentStreamFactory(); sf != nil {
 		sf.RemoveCompletely(uid)

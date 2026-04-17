@@ -122,3 +122,65 @@ func sameIntSlice(a, b []int) bool {
 	}
 	return true
 }
+
+func extractSchemaBlock(t *testing.T, spec, schemaName string) string {
+	t.Helper()
+	marker := "    " + schemaName + ":"
+	start := strings.Index(spec, marker)
+	if start < 0 {
+		t.Fatalf("schema marker %q not found", marker)
+	}
+	lines := strings.Split(spec[start:], "\n")
+	if len(lines) == 0 {
+		t.Fatalf("schema %q block is empty", schemaName)
+	}
+	blockLines := make([]string, 0, len(lines))
+	for idx, line := range lines {
+		if idx > 0 && strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "      ") {
+			break
+		}
+		blockLines = append(blockLines, line)
+	}
+	return strings.Join(blockLines, "\n")
+}
+
+func TestOpenAPIStreamSchemasDocumentOffloadPolicy(t *testing.T) {
+	spec := readOpenAPISpec(t)
+
+	archiveSchema := extractSchemaBlock(t, spec, "StreamArchiveInfo")
+	for _, marker := range []string{
+		"archive_offload_backend:",
+		"archive_local_retention_hours:",
+		"minimum: 0",
+	} {
+		if !strings.Contains(archiveSchema, marker) {
+			t.Fatalf("StreamArchiveInfo must include %q", marker)
+		}
+	}
+
+	streamAddSchema := extractSchemaBlock(t, spec, "StreamAddRequest")
+	for _, marker := range []string{
+		"archive_offload_backend:",
+		"archive_local_retention_hours:",
+	} {
+		if !strings.Contains(streamAddSchema, marker) {
+			t.Fatalf("StreamAddRequest must include %q", marker)
+		}
+	}
+}
+
+func TestStorageBackendCRUDRoutesNotExposed(t *testing.T) {
+	spec := readOpenAPISpec(t)
+
+	for _, pathMarker := range []string{
+		"\n  /api/v1/storage-backends/list:",
+		"\n  /api/v1/storage-backends/get:",
+		"\n  /api/v1/storage-backends/add:",
+		"\n  /api/v1/storage-backends/update:",
+		"\n  /api/v1/storage-backends/del:",
+	} {
+		if strings.Contains(spec, pathMarker) {
+			t.Fatalf("OpenAPI must not document runtime storage backend CRUD path %q", strings.TrimSpace(pathMarker))
+		}
+	}
+}
