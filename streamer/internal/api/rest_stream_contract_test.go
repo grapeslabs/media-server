@@ -22,6 +22,16 @@ func setupStreamContractEnv(t *testing.T) (http.Handler, func()) {
 		BaseArchiveDir: "/tmp/media_server_api_tests",
 		ArchiveDir:     filepath.Join(base, "archive"),
 		StatusFileDir:  filepath.Join(base, "status"),
+		StorageBackends: []config.StorageBackendConfig{
+			{
+				Name:            "s3-main",
+				Type:            "s3",
+				Endpoint:        "s3.example.com",
+				Bucket:          "archive",
+				AccessKeyID:     "key",
+				SecretAccessKey: "secret",
+			},
+		},
 		Streams: []config.StreamConfig{
 			{
 				StreamUID:       "stream_exists",
@@ -153,6 +163,18 @@ func assertStringFieldNotEmpty(t *testing.T, payload map[string]json.RawMessage,
 	}
 }
 
+func assertIntField(t *testing.T, payload map[string]json.RawMessage, key string, want int) {
+	t.Helper()
+
+	var got int
+	if err := json.Unmarshal(payload[key], &got); err != nil {
+		t.Fatalf("unmarshal %s failed: %v raw=%s", key, err, string(payload[key]))
+	}
+	if got != want {
+		t.Fatalf("%s mismatch: got=%d want=%d", key, got, want)
+	}
+}
+
 func TestStreamListAndGetContract(t *testing.T) {
 	handler, cleanup := setupStreamContractEnv(t)
 	defer cleanup()
@@ -170,6 +192,16 @@ func TestStreamListAndGetContract(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("unexpected list count: got=%d body=%s", count, rr.Body.String())
 	}
+	var streams []map[string]json.RawMessage
+	if err := json.Unmarshal(listData["streams"], &streams); err != nil {
+		t.Fatalf("unmarshal streams failed: %v body=%s", err, rr.Body.String())
+	}
+	if len(streams) != 1 {
+		t.Fatalf("unexpected stream list length: got=%d body=%s", len(streams), rr.Body.String())
+	}
+	archiveFromList := decodeObjectField(t, streams[0], "archive")
+	assertStringField(t, archiveFromList, "archive_offload_backend", "")
+	assertIntField(t, archiveFromList, "archive_local_retention_hours", 0)
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/list", []byte(`{}`))
 	if rr.Code != http.StatusMethodNotAllowed {
@@ -200,6 +232,9 @@ func TestStreamListAndGetContract(t *testing.T) {
 	streamData := decodeObjectField(t, decodeObjectField(t, getExisting, "data"), "stream")
 	assertStringField(t, streamData, "stream_uid", "stream_exists")
 	assertStringField(t, streamData, "mount_path", "existing")
+	archive := decodeObjectField(t, streamData, "archive")
+	assertStringField(t, archive, "archive_offload_backend", "")
+	assertIntField(t, archive, "archive_local_retention_hours", 0)
 }
 
 func TestStreamListReturns500WhenConfigManagerUnavailable(t *testing.T) {
@@ -247,14 +282,44 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 	addUnknownField := assertResponseEnvelope(t, rr, "error", "status", "error")
 	assertStringFieldNotEmpty(t, addUnknownField, "error")
 
-	addTestStream(t, handler, "stream_new", "/new")
+	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/add", []byte(`{
+		"stream_uid":"stream_new",
+		"url":"rtsp://example.com/new",
+		"enable_hls":false,
+		"enable_rtsp":true,
+		"mount_path":"/new",
+		"archive_offload_backend":"missing-backend",
+		"archive_local_retention_hours":24
+	}`))
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("add invalid backend expected 400, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	addInvalidBackend := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringFieldNotEmpty(t, addInvalidBackend, "error")
+
+	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/add", []byte(`{
+		"stream_uid":"stream_new",
+		"url":"rtsp://example.com/new",
+		"enable_hls":false,
+		"enable_rtsp":true,
+		"mount_path":"/new",
+		"archive_offload_backend":"s3-main",
+		"archive_local_retention_hours":24
+	}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("add stream with offload fields expected 200, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	addSuccess := assertResponseEnvelope(t, rr, "ok", "status", "data")
+	assertStringField(t, decodeObjectField(t, addSuccess, "data"), "stream_uid", "stream_new")
 
 	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/add", []byte(`{
 		"stream_uid":"stream_new",
 		"url":"rtsp://example.com/new2",
 		"enable_hls":false,
 		"enable_rtsp":true,
-		"mount_path":"/new2"
+		"mount_path":"/new2",
+		"archive_offload_backend":"s3-main",
+		"archive_local_retention_hours":12
 	}`))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("add duplicate expected 400, got %d body=%s", rr.Code, rr.Body.String())
@@ -320,7 +385,9 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 		"url":"rtsp://example.com/new-updated",
 		"enable_hls":false,
 		"enable_rtsp":true,
-		"mount_path":"/new-updated"
+		"mount_path":"/new-updated",
+		"archive_offload_backend":"",
+		"archive_local_retention_hours":12
 	}`))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("update existing expected 200, got %d body=%s", rr.Code, rr.Body.String())
@@ -336,6 +403,9 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 	assertStringField(t, updatedStream, "stream_uid", "stream_new")
 	assertStringField(t, updatedStream, "mount_path", "new-updated")
 	assertStringField(t, updatedStream, "url", "rtsp://example.com/new-updated")
+	updatedArchive := decodeObjectField(t, updatedStream, "archive")
+	assertStringField(t, updatedArchive, "archive_offload_backend", "")
+	assertIntField(t, updatedArchive, "archive_local_retention_hours", 12)
 }
 
 func TestStreamPauseResumeDeleteContract(t *testing.T) {
@@ -475,4 +545,31 @@ func TestStreamPauseResumeDeleteContract(t *testing.T) {
 	}
 	deletedByBody := assertResponseEnvelope(t, rr, "error", "status", "error")
 	assertStringField(t, deletedByBody, "error", "stream not found")
+}
+
+func TestStorageBackendCRUDRoutesNotExposedInHandlers(t *testing.T) {
+	handler, cleanup := setupStreamContractEnv(t)
+	defer cleanup()
+
+	cases := []struct {
+		name   string
+		method string
+		path   string
+		body   []byte
+	}{
+		{name: "list", method: http.MethodGet, path: "/api/v1/storage-backends/list"},
+		{name: "get", method: http.MethodGet, path: "/api/v1/storage-backends/get?name=s3-main"},
+		{name: "add", method: http.MethodPost, path: "/api/v1/storage-backends/add", body: []byte(`{"name":"s3-main"}`)},
+		{name: "update", method: http.MethodPost, path: "/api/v1/storage-backends/update", body: []byte(`{"name":"s3-main"}`)},
+		{name: "delete", method: http.MethodDelete, path: "/api/v1/storage-backends/del?name=s3-main"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rr := performJSONRequest(t, handler, tc.method, tc.path, tc.body)
+			if rr.Code != http.StatusNotFound {
+				t.Fatalf("expected 404 for %s %s, got %d body=%s", tc.method, tc.path, rr.Code, rr.Body.String())
+			}
+		})
+	}
 }

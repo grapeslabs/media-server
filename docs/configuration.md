@@ -10,8 +10,11 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 - Empty `config.toml`: service writes defaults and continues.
 - Invalid TOML syntax: startup fails.
 - Invalid top-level config: startup fails.
+- Invalid `[[storage_backends]]` entry: startup fails.
+- Invalid backend type-specific keys or offload backend references: config load fails startup.
 - Invalid `[[streams]]` block: only that stream is skipped; other valid streams still start.
-- Unknown keys: ignored with warning log.
+- Unknown top-level keys: ignored with warning log.
+- Unknown or unsupported keys inside `[[storage_backends]]`: startup fails.
 
 ## Top-Level Fields
 
@@ -28,6 +31,10 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 | `status_file_dir` | string | `"/var/www/status"` | no | Archive task state files (`*.json`). |
 | `archive_lifetime` | integer | `30` | yes | Minutes before archive task expiration; must be `> 0`. |
 | `hls_gap_tags` | bool | `true` | no | Insert `#EXT-X-GAP` tags in timeshift/filtered manifests. Set `false` to emit only real segments, omitting gap placeholders. |
+| `storage_backends` | array[table] | `[]` | no | Flat backend registry for archive offload (`s3`, `sftp`, `ftp`). |
+| `offload_workers` | integer | `4` | no | Global offload worker pool size (`> 0`). |
+| `offload_sweep_interval_min` | integer | `5` | no | Global periodic sweep interval in minutes (`> 0`). |
+| `offload_lease_timeout_min` | integer | `10` | no | Lease timeout for stale `in_progress` recovery in minutes (`> 0`). |
 | `camera_scan_enabled` | bool | `true` | no | Enable camera discovery API module. |
 | `camera_scan_max_hosts` | integer | `256` | no | Maximum hosts allowed in one scan request (default: one /24 subnet). |
 | `camera_scan_max_concurrent` | integer | `1` | no | Maximum simultaneous active scans. |
@@ -64,6 +71,81 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 | `transcode_audio_codec` | string | no | `""` | `""`, `copy`, `aac`, `opus`, `pcma`, `pcm_alaw`, `pcmu`, `pcm_mulaw`. |
 | `archive_depth_hours` | integer | no | `0` | Per-stream archive cleanup depth; `<=0` disables cleanup loop. |
 | `archive_disabled` | bool | no | `false` | If `true`, archive is not written and only live segments are kept; `archive_depth_hours` is ignored. |
+| `archive_offload_backend` | string | no | `""` | Backend name from `[[storage_backends]]`. Empty keeps local-only behavior. |
+| `archive_local_retention_hours` | integer | no | `0` | Local-retention policy for offloaded payloads. Must be `>= 0`. `0` allows immediate post-verify local cleanup; `>0` keeps local payload until retention window expires. |
+
+## Storage Backend Fields (`[[storage_backends]]`)
+
+Each backend entry must use the flat schema. Backend names must be unique.
+Backend registry is configured in `config.toml`.
+
+### Common rules
+
+- `name` and `type` are required for every backend.
+- Supported `type` values: `s3`, `sftp`, `ftp`.
+- `max_concurrent_uploads` is optional and must be `> 0` when provided.
+- Keys from other backend types are rejected (cross-type leakage is not allowed).
+
+### Offload dispatcher runtime controls
+
+- Offload processing is process-wide and uses event-triggered scheduling plus periodic sweep recovery.
+- Streams are configured per `[[streams]]` through `archive_offload_backend`.
+- Worker pool size comes from top-level `offload_workers` (default `4`).
+- Sweep interval comes from top-level `offload_sweep_interval_min` (default `5`).
+- Lease timeout comes from top-level `offload_lease_timeout_min` (default `10`).
+- After upload success, remote object verification is required before archive metadata is advanced.
+- Metadata update is transactional: remote storage metadata, segment storage state (`hybrid`), and job completion state are updated together.
+- Local-retention transition is payload-first:
+  - local `.ts` payload delete happens first when retention is due and remote verification is present;
+  - metadata transition to `storage_state = "remote"` happens only after local delete success (or file already absent).
+- Local payload delete failure keeps metadata in hybrid state; no premature DB cleanup is applied.
+
+### Type `s3`
+
+Required keys:
+
+- `name`, `type`, `endpoint`, `bucket`, `access_key_id`, `secret_access_key`
+
+Optional keys:
+
+- `region`, `prefix`, `use_ssl`, `max_concurrent_uploads`
+
+### Type `sftp`
+
+Required keys:
+
+- `name`, `type`, `host`, `username`, `base_path`, and exactly one of `password` or `key_path`
+
+Optional keys:
+
+- `port`, `max_concurrent_uploads`
+
+Runtime behavior:
+
+- Supports writable backend contract: `Open`, `Put`, `Stat`, `Delete`.
+- `Put` uses partial-transfer-safe semantics: upload to a same-directory temporary object (`<final>.part.<nonce>`) and finalize with atomic rename.
+- Missing remote object in `Open`/`Stat`/`Delete` maps to deterministic not-found behavior.
+- Ambiguous transient upload failures run post-failure `Stat`; if final object size matches expected bytes, upload is treated as successful to keep retries idempotent.
+
+### Type `ftp`
+
+Required keys:
+
+- `name`, `type`, `host`, `username`, `password`, `base_path`
+
+Optional keys:
+
+- `port`, `use_tls`, `max_concurrent_uploads`
+
+Runtime behavior:
+
+- Supports writable backend contract: `Open`, `Put`, `Stat`, `Delete`.
+- `use_tls=true` uses explicit TLS FTP session mode.
+- `use_tls=false` uses plain FTP transport; use only on trusted internal links.
+- `Put` uses partial-transfer-safe semantics: upload to a same-directory temporary object (`<final>.part.<nonce>`) and finalize with rename.
+- Missing remote object in `Open`/`Stat`/`Delete` maps to deterministic not-found behavior.
+- Ambiguous transient upload failures run post-failure `Stat`; if final object size matches expected bytes, upload is treated as successful to keep retries idempotent.
+- Read path remains local-first and targets hinted FTP objects when local payload is absent.
 
 ## Validation Rules
 
@@ -72,6 +154,8 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 - Mount paths must be Unix-style, no `..`, only safe segment characters.
 - Mount paths must be globally unique across all streams.
 - If `mount_path == transcode_mount_path`, transcode mount is dropped.
+- `archive_local_retention_hours` must be `>= 0`.
+- Non-empty `archive_offload_backend` must reference an existing backend name from `storage_backends`.
 
 ## HLS Codec Support
 
@@ -129,6 +213,39 @@ camera_scan_private_only = false
 camera_scan_common_ports = [80,443,554,8000,8080,34567,37777,8554]
 camera_scan_common_port_ranges = ["1000-11000"] # optional
 
+[[storage_backends]]
+name = "archive-s3"
+type = "s3"
+endpoint = "s3.example.com"
+bucket = "media-archive"
+access_key_id = "replace-me"
+secret_access_key = "replace-me"
+region = "us-east-1"
+prefix = "segments/"
+use_ssl = true
+max_concurrent_uploads = 4
+
+[[storage_backends]]
+name = "archive-sftp"
+type = "sftp"
+host = "sftp.example.com"
+username = "media-uploader"
+key_path = "/etc/media-server/keys/archive_sftp_ed25519"
+port = 22
+base_path = "/srv/media/archive"
+max_concurrent_uploads = 2
+
+[[storage_backends]]
+name = "archive-ftp"
+type = "ftp"
+host = "ftp.example.com"
+username = "media-archive"
+password = "replace-me"
+port = 21
+base_path = "/incoming/archive"
+use_tls = true # set false only for trusted plaintext-only FTP endpoints
+max_concurrent_uploads = 2
+
 [[streams]]
 stream_uid = "camera-1"
 input_url = "rtsp://user:password@10.0.0.10:554/Streaming/Channels/101"
@@ -142,4 +259,24 @@ transcode_video_codec = "h264"
 transcode_audio_codec = "aac"
 archive_depth_hours = 24
 archive_disabled = false
+archive_offload_backend = ""
+archive_local_retention_hours = 0
+
+[[streams]]
+stream_uid = "camera-2"
+input_url = "rtsp://user:password@10.0.0.11:554/Streaming/Channels/101"
+enable_hls = true
+enable_rtsp = true
+output_dir = "/var/www/hls/camera-2"
+segment_duration = 10
+mount_path = "/camera/2"
+transcode_mount_path = "/camera/2/transcoded"
+transcode_video_codec = "h264"
+transcode_audio_codec = "aac"
+archive_depth_hours = 72
+archive_disabled = false
+archive_offload_backend = "archive-s3"
+# archive_offload_backend = "archive-sftp"
+# archive_offload_backend = "archive-ftp"
+archive_local_retention_hours = 48
 ```

@@ -38,30 +38,11 @@ func QuerySegmentsInRange(sc *config.StreamConfig, start, end time.Time) ([]Segm
 	}
 	defer release()
 
-	items, err := idx.QuerySegmentsOverlap(nil, start, end)
+	out, err := querySegmentsOverlap(idx, start, end)
 	if err != nil {
 		logging.Errorf("hls.query_segments.err query stream=%s err=%v", sc.StreamUID, err)
 		return nil, err
 	}
-	out := make([]SegmentRecord, 0, len(items))
-	for _, seg := range items {
-		out = append(out, SegmentRecord{
-			ID:            seg.ID,
-			StartTime:     seg.StartTime,
-			EndTime:       seg.EndTime,
-			DurationMS:    seg.DurationMS,
-			Discontinuity: seg.Discontinuity,
-			RelativePath:  filepath.ToSlash(seg.RelativePath),
-			SizeBytes:     seg.SizeBytes,
-			StorageState:  seg.StorageState,
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].StartTime.Equal(out[j].StartTime) {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].StartTime.Before(out[j].StartTime)
-	})
 	return out, nil
 }
 
@@ -98,12 +79,34 @@ func FindClosestSegment(sc *config.StreamConfig, target time.Time, radius time.D
 }
 
 func GenerateArchiveManifest(sc *config.StreamConfig, start, end time.Time) (string, error) {
-	segments, err := QuerySegmentsInRange(sc, start, end)
+	if sc == nil {
+		return "", fmt.Errorf("nil stream config")
+	}
+	if strings.TrimSpace(sc.OutputDir) == "" {
+		logging.Errorf("hls.archive_manifest.err empty_output_dir stream=%s", sc.StreamUID)
+		return "", fmt.Errorf("empty output dir")
+	}
+
+	idx, release, err := acquireIndex(sc.OutputDir)
 	if err != nil {
+		logging.Errorf("hls.archive_manifest.err open_index stream=%s err=%v", sc.StreamUID, err)
+		return "", err
+	}
+	defer release()
+
+	segments, err := querySegmentsOverlap(idx, start, end)
+	if err != nil {
+		logging.Errorf("hls.archive_manifest.err query_segments stream=%s err=%v", sc.StreamUID, err)
 		return "", err
 	}
 	if len(segments) == 0 {
 		return "", fmt.Errorf("no segments in range")
+	}
+
+	markers, err := queryArchiveMarkersOverlap(idx, start, end)
+	if err != nil {
+		logging.Errorf("hls.archive_manifest.err query_markers stream=%s err=%v", sc.StreamUID, err)
+		return "", err
 	}
 
 	maxDur := sc.SegmentDuration
@@ -121,19 +124,78 @@ func GenerateArchiveManifest(sc *config.StreamConfig, start, end time.Time) (str
 		"#EXT-X-PLAYLIST-TYPE:VOD",
 	}
 
-	prevDiscontinuity := false
-	for _, seg := range segments {
-		if seg.Discontinuity && !prevDiscontinuity {
+	prevSegmentDiscontinuity := false
+	for i, seg := range segments {
+		insertedDiscontinuity := false
+		if i > 0 && hasMarkerBoundary(markers, segments[i-1], seg) {
+			lines = append(lines, "#EXT-X-DISCONTINUITY")
+			insertedDiscontinuity = true
+		}
+		if seg.Discontinuity && !prevSegmentDiscontinuity && !insertedDiscontinuity {
 			lines = append(lines, "#EXT-X-DISCONTINUITY")
 		}
 		lines = append(lines,
 			fmt.Sprintf("#EXTINF:%.3f,", float64(seg.DurationMS)/1000.0),
 			filepath.ToSlash(seg.RelativePath),
 		)
-		prevDiscontinuity = seg.Discontinuity
+		prevSegmentDiscontinuity = seg.Discontinuity
 	}
 	lines = append(lines, "#EXT-X-ENDLIST")
 	return strings.Join(lines, "\n") + "\n", nil
+}
+
+func querySegmentsOverlap(idx *archiveindex.Store, start, end time.Time) ([]SegmentRecord, error) {
+	items, err := idx.QuerySegmentsOverlap(nil, start, end)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SegmentRecord, 0, len(items))
+	for _, seg := range items {
+		out = append(out, SegmentRecord{
+			ID:            seg.ID,
+			StartTime:     seg.StartTime,
+			EndTime:       seg.EndTime,
+			DurationMS:    seg.DurationMS,
+			Discontinuity: seg.Discontinuity,
+			RelativePath:  filepath.ToSlash(seg.RelativePath),
+			SizeBytes:     seg.SizeBytes,
+			StorageState:  seg.StorageState,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].StartTime.Equal(out[j].StartTime) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].StartTime.Before(out[j].StartTime)
+	})
+	return out, nil
+}
+
+func queryArchiveMarkersOverlap(idx *archiveindex.Store, start, end time.Time) ([]archiveindex.ArchiveMarkerRecord, error) {
+	items, err := idx.QueryArchiveMarkersOverlap(nil, start, end)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].StartTime.Equal(items[j].StartTime) {
+			return items[i].ID < items[j].ID
+		}
+		return items[i].StartTime.Before(items[j].StartTime)
+	})
+	return items, nil
+}
+
+func hasMarkerBoundary(markers []archiveindex.ArchiveMarkerRecord, previous, current SegmentRecord) bool {
+	for _, marker := range markers {
+		if marker.StartTime.After(current.StartTime) {
+			break
+		}
+		if !marker.EndTime.After(previous.EndTime) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func acquireIndex(outputDir string) (*archiveindex.Store, func(), error) {

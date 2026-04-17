@@ -95,7 +95,14 @@ func ServeArchiveManifest(w http.ResponseWriter, r *http.Request, sc *config.Str
 
 // serves a specific HLS media segment (.ts file).
 func ServeSegment(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, relPath string) {
-	obj, err := archivestorage.DefaultResolver.OpenSegment(sc, relPath)
+	hints, hintErr := hlsarchive.BuildResolverHintsByRelativePath(sc, relPath)
+	if hintErr != nil {
+		logging.Warnf("hls.segment.warn hints stream=%s rel=%s err=%v", sc.StreamUID, relPath, hintErr)
+	}
+	obj, err := archivestorage.DefaultResolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
+		RelativePath: relPath,
+		Hints:        hints,
+	})
 	if err != nil {
 		if errors.Is(err, archivestorage.ErrNotFound) {
 			writeJSONError(w, http.StatusNotFound, "segment not found")

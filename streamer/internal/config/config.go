@@ -18,60 +18,90 @@ import (
 
 // configuration for a single media stream.
 type StreamConfig struct {
-	StreamUID           string `toml:"stream_uid"`
-	InputURL            string `toml:"input_url"`
-	OutputDir           string `toml:"output_dir"`
-	SegmentDuration     int    `toml:"segment_duration"`
-	MountPath           string `toml:"mount_path"`
-	TranscodeMountPath  string `toml:"transcode_mount_path"`
-	EnableHLS           bool   `toml:"enable_hls"`
-	EnableRTSP          bool   `toml:"enable_rtsp"`
-	ArchiveDepthHours   int    `toml:"archive_depth_hours"`
-	ArchiveDisabled     bool   `toml:"archive_disabled"`
-	TranscodeVideoCodec string `toml:"transcode_video_codec"`
-	TranscodeAudioCodec string `toml:"transcode_audio_codec"`
+	StreamUID                  string `toml:"stream_uid"`
+	InputURL                   string `toml:"input_url"`
+	OutputDir                  string `toml:"output_dir"`
+	SegmentDuration            int    `toml:"segment_duration"`
+	MountPath                  string `toml:"mount_path"`
+	TranscodeMountPath         string `toml:"transcode_mount_path"`
+	EnableHLS                  bool   `toml:"enable_hls"`
+	EnableRTSP                 bool   `toml:"enable_rtsp"`
+	ArchiveDepthHours          int    `toml:"archive_depth_hours"`
+	ArchiveDisabled            bool   `toml:"archive_disabled"`
+	ArchiveOffloadBackend      string `toml:"archive_offload_backend"`
+	ArchiveLocalRetentionHours int    `toml:"archive_local_retention_hours"`
+	TranscodeVideoCodec        string `toml:"transcode_video_codec"`
+	TranscodeAudioCodec        string `toml:"transcode_audio_codec"`
 
 	PlaylistPath string `toml:"-"`
 }
 
 // overall application configuration.
 type Config struct {
-	RTSPAddress                string         `toml:"rtsp_address"`
-	RTSPWriteQueueSize         int            `toml:"rtsp_write_queue_size"`
-	Streams                    []StreamConfig `toml:"streams"`
-	APIType                    string         `toml:"api_type"`
-	LogLevel                   string         `toml:"log_level"`
-	SentryDSN                  string         `toml:"sentry_dsn"`
-	SentryEnv                  string         `toml:"sentry_environment"`
-	SentryRelease              string         `toml:"sentry_release"`
-	SentryServerName           string         `toml:"sentry_server_name"`
-	SentryMinLevel             string         `toml:"sentry_min_level"`
-	SentryEnableTracing        bool           `toml:"sentry_enable_tracing"`
-	SentryTracesSampleRate     float64        `toml:"sentry_traces_sample_rate"`
-	SentryProfilesSampleRate   float64        `toml:"sentry_profiles_sample_rate"`
-	APIUnixSocket              string         `toml:"api_unix_socket"`
-	APIListenAddr              string         `toml:"api_listen_addr"`
-	BaseArchiveDir             string         `toml:"base_archive_dir"`
-	ArchiveDir                 string         `toml:"archive_dir"`
-	StatusFileDir              string         `toml:"status_file_dir"`
-	ArchiveLifetime            int            `toml:"archive_lifetime"` // Minutes
-	HLSGapTags                 bool           `toml:"hls_gap_tags"`
-	CameraScanEnabled          bool           `toml:"camera_scan_enabled"`
-	CameraScanMaxHosts         int            `toml:"camera_scan_max_hosts"`
-	CameraScanMaxConcurrent    int            `toml:"camera_scan_max_concurrent"`
-	CameraScanHostWorkers      int            `toml:"camera_scan_host_workers"`
-	CameraScanPortTimeoutMS    int            `toml:"camera_scan_port_timeout_ms"`
-	CameraScanProbeTimeoutMS   int            `toml:"camera_scan_probe_timeout_ms"`
-	CameraScanResultTTLMin     int            `toml:"camera_scan_result_ttl_minutes"`
-	CameraScanScreenshotDir    string         `toml:"camera_scan_screenshot_dir"`
-	CameraScanPrivateOnly      bool           `toml:"camera_scan_private_only"`
-	CameraScanCommonPorts      []int          `toml:"camera_scan_common_ports"`
-	CameraScanCommonPortRanges []string       `toml:"camera_scan_common_port_ranges"`
+	RTSPAddress                string                 `toml:"rtsp_address"`
+	RTSPWriteQueueSize         int                    `toml:"rtsp_write_queue_size"`
+	StorageBackends            []StorageBackendConfig `toml:"storage_backends"`
+	OffloadWorkers             int                    `toml:"offload_workers"`
+	OffloadSweepIntervalMin    int                    `toml:"offload_sweep_interval_min"`
+	OffloadLeaseTimeoutMin     int                    `toml:"offload_lease_timeout_min"`
+	Streams                    []StreamConfig         `toml:"streams"`
+	APIType                    string                 `toml:"api_type"`
+	LogLevel                   string                 `toml:"log_level"`
+	SentryDSN                  string                 `toml:"sentry_dsn"`
+	SentryEnv                  string                 `toml:"sentry_environment"`
+	SentryRelease              string                 `toml:"sentry_release"`
+	SentryServerName           string                 `toml:"sentry_server_name"`
+	SentryMinLevel             string                 `toml:"sentry_min_level"`
+	SentryEnableTracing        bool                   `toml:"sentry_enable_tracing"`
+	SentryTracesSampleRate     float64                `toml:"sentry_traces_sample_rate"`
+	SentryProfilesSampleRate   float64                `toml:"sentry_profiles_sample_rate"`
+	APIUnixSocket              string                 `toml:"api_unix_socket"`
+	APIListenAddr              string                 `toml:"api_listen_addr"`
+	BaseArchiveDir             string                 `toml:"base_archive_dir"`
+	ArchiveDir                 string                 `toml:"archive_dir"`
+	StatusFileDir              string                 `toml:"status_file_dir"`
+	ArchiveLifetime            int                    `toml:"archive_lifetime"` // Minutes
+	HLSGapTags                 bool                   `toml:"hls_gap_tags"`
+	CameraScanEnabled          bool                   `toml:"camera_scan_enabled"`
+	CameraScanMaxHosts         int                    `toml:"camera_scan_max_hosts"`
+	CameraScanMaxConcurrent    int                    `toml:"camera_scan_max_concurrent"`
+	CameraScanHostWorkers      int                    `toml:"camera_scan_host_workers"`
+	CameraScanPortTimeoutMS    int                    `toml:"camera_scan_port_timeout_ms"`
+	CameraScanProbeTimeoutMS   int                    `toml:"camera_scan_probe_timeout_ms"`
+	CameraScanResultTTLMin     int                    `toml:"camera_scan_result_ttl_minutes"`
+	CameraScanScreenshotDir    string                 `toml:"camera_scan_screenshot_dir"`
+	CameraScanPrivateOnly      bool                   `toml:"camera_scan_private_only"`
+	CameraScanCommonPorts      []int                  `toml:"camera_scan_common_ports"`
+	CameraScanCommonPortRanges []string               `toml:"camera_scan_common_port_ranges"`
+}
+
+type StorageBackendConfig struct {
+	Name                 string `toml:"name"`
+	Type                 string `toml:"type"`
+	Endpoint             string `toml:"endpoint,omitempty"`
+	Bucket               string `toml:"bucket,omitempty"`
+	AccessKeyID          string `toml:"access_key_id,omitempty"`
+	SecretAccessKey      string `toml:"secret_access_key,omitempty"`
+	Region               string `toml:"region,omitempty"`
+	Prefix               string `toml:"prefix,omitempty"`
+	UseSSL               bool   `toml:"use_ssl,omitempty"`
+	Host                 string `toml:"host,omitempty"`
+	Username             string `toml:"username,omitempty"`
+	Password             string `toml:"password,omitempty"`
+	KeyPath              string `toml:"key_path,omitempty"`
+	Port                 int    `toml:"port,omitempty"`
+	BasePath             string `toml:"base_path,omitempty"`
+	UseTLS               bool   `toml:"use_tls,omitempty"`
+	MaxConcurrentUploads int    `toml:"max_concurrent_uploads,omitempty"`
 }
 
 type rawConfig struct {
 	RTSPAddress                string           `toml:"rtsp_address"`
 	RTSPWriteQueueSize         *int             `toml:"rtsp_write_queue_size"`
+	StorageBackends            []toml.Primitive `toml:"storage_backends"`
+	OffloadWorkers             *int             `toml:"offload_workers"`
+	OffloadSweepIntervalMin    *int             `toml:"offload_sweep_interval_min"`
+	OffloadLeaseTimeoutMin     *int             `toml:"offload_lease_timeout_min"`
 	Streams                    []toml.Primitive `toml:"streams"`
 	APIType                    string           `toml:"api_type"`
 	LogLevel                   string           `toml:"log_level"`
@@ -104,18 +134,20 @@ type rawConfig struct {
 }
 
 type rawStreamConfig struct {
-	StreamUID           string `toml:"stream_uid"`
-	InputURL            string `toml:"input_url"`
-	OutputDir           string `toml:"output_dir"`
-	SegmentDuration     *int   `toml:"segment_duration"`
-	MountPath           string `toml:"mount_path"`
-	TranscodeMountPath  string `toml:"transcode_mount_path"`
-	EnableHLS           bool   `toml:"enable_hls"`
-	EnableRTSP          bool   `toml:"enable_rtsp"`
-	ArchiveDepthHours   int    `toml:"archive_depth_hours"`
-	ArchiveDisabled     bool   `toml:"archive_disabled"`
-	TranscodeVideoCodec string `toml:"transcode_video_codec"`
-	TranscodeAudioCodec string `toml:"transcode_audio_codec"`
+	StreamUID                  string `toml:"stream_uid"`
+	InputURL                   string `toml:"input_url"`
+	OutputDir                  string `toml:"output_dir"`
+	SegmentDuration            *int   `toml:"segment_duration"`
+	MountPath                  string `toml:"mount_path"`
+	TranscodeMountPath         string `toml:"transcode_mount_path"`
+	EnableHLS                  bool   `toml:"enable_hls"`
+	EnableRTSP                 bool   `toml:"enable_rtsp"`
+	ArchiveDepthHours          int    `toml:"archive_depth_hours"`
+	ArchiveDisabled            bool   `toml:"archive_disabled"`
+	ArchiveOffloadBackend      string `toml:"archive_offload_backend"`
+	ArchiveLocalRetentionHours *int   `toml:"archive_local_retention_hours"`
+	TranscodeVideoCodec        string `toml:"transcode_video_codec"`
+	TranscodeAudioCodec        string `toml:"transcode_audio_codec"`
 }
 
 type indexedRawStream struct {
@@ -123,8 +155,93 @@ type indexedRawStream struct {
 	Raw      rawStreamConfig
 }
 
+type rawStorageBackendConfig struct {
+	Name                 string `toml:"name"`
+	Type                 string `toml:"type"`
+	Endpoint             string `toml:"endpoint"`
+	Bucket               string `toml:"bucket"`
+	AccessKeyID          string `toml:"access_key_id"`
+	SecretAccessKey      string `toml:"secret_access_key"`
+	Region               string `toml:"region"`
+	Prefix               string `toml:"prefix"`
+	UseSSL               *bool  `toml:"use_ssl"`
+	Host                 string `toml:"host"`
+	Username             string `toml:"username"`
+	Password             string `toml:"password"`
+	KeyPath              string `toml:"key_path"`
+	Port                 *int   `toml:"port"`
+	BasePath             string `toml:"base_path"`
+	UseTLS               *bool  `toml:"use_tls"`
+	MaxConcurrentUploads *int   `toml:"max_concurrent_uploads"`
+}
+
+type decodedStorageBackend struct {
+	HumanIdx int
+	Raw      rawStorageBackendConfig
+	Keys     map[string]struct{}
+}
+
+var storageBackendKnownKeys = map[string]struct{}{
+	"name":                   {},
+	"type":                   {},
+	"endpoint":               {},
+	"bucket":                 {},
+	"access_key_id":          {},
+	"secret_access_key":      {},
+	"region":                 {},
+	"prefix":                 {},
+	"use_ssl":                {},
+	"host":                   {},
+	"username":               {},
+	"password":               {},
+	"key_path":               {},
+	"port":                   {},
+	"base_path":              {},
+	"use_tls":                {},
+	"max_concurrent_uploads": {},
+}
+
+const reservedLocalBackendName = "_local"
+
+var storageBackendAllowedKeys = map[string]map[string]struct{}{
+	"s3": {
+		"name":                   {},
+		"type":                   {},
+		"endpoint":               {},
+		"bucket":                 {},
+		"access_key_id":          {},
+		"secret_access_key":      {},
+		"region":                 {},
+		"prefix":                 {},
+		"use_ssl":                {},
+		"max_concurrent_uploads": {},
+	},
+	"sftp": {
+		"name":                   {},
+		"type":                   {},
+		"host":                   {},
+		"username":               {},
+		"password":               {},
+		"key_path":               {},
+		"port":                   {},
+		"base_path":              {},
+		"max_concurrent_uploads": {},
+	},
+	"ftp": {
+		"name":                   {},
+		"type":                   {},
+		"host":                   {},
+		"username":               {},
+		"password":               {},
+		"port":                   {},
+		"base_path":              {},
+		"use_tls":                {},
+		"max_concurrent_uploads": {},
+	},
+}
+
 // Load reads and validates configuration.
-// Server-level config errors fail startup. Invalid stream blocks are skipped.
+// Server-level and storage backend errors fail startup. Invalid stream blocks are skipped.
 func Load(path string) (*Config, error) {
 	if err := ensureConfigFile(path); err != nil {
 		return nil, err
@@ -155,6 +272,10 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("invalid log_level '%s': %w", cfg.LogLevel, err)
 	}
 
+	decodedBackends, err := decodeRawStorageBackends(decoded.StorageBackends, md)
+	if err != nil {
+		return nil, err
+	}
 	decodedStreams := decodeRawStreams(decoded.Streams, md)
 	for _, key := range md.Undecoded() {
 		logging.Warnf("config warning: unknown key '%s' ignored", key.String())
@@ -164,7 +285,15 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 
+	backends, err := validateStorageBackends(decodedBackends)
+	if err != nil {
+		return nil, err
+	}
+	cfg.StorageBackends = backends
 	cfg.Streams = normalizeStreams(decodedStreams, cfg.BaseArchiveDir)
+	if err := validateStreamOffloadConfig(cfg.Streams, cfg.StorageBackends); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 
@@ -212,6 +341,10 @@ func defaultConfig() *Config {
 	return &Config{
 		RTSPAddress:                ":8554",
 		RTSPWriteQueueSize:         16384,
+		StorageBackends:            []StorageBackendConfig{},
+		OffloadWorkers:             4,
+		OffloadSweepIntervalMin:    5,
+		OffloadLeaseTimeoutMin:     10,
 		Streams:                    []StreamConfig{},
 		APIType:                    "unix",
 		LogLevel:                   "info",
@@ -250,6 +383,15 @@ func mergeServerConfig(dst *Config, src rawConfig) {
 	}
 	if src.RTSPWriteQueueSize != nil {
 		dst.RTSPWriteQueueSize = *src.RTSPWriteQueueSize
+	}
+	if src.OffloadWorkers != nil {
+		dst.OffloadWorkers = *src.OffloadWorkers
+	}
+	if src.OffloadSweepIntervalMin != nil {
+		dst.OffloadSweepIntervalMin = *src.OffloadSweepIntervalMin
+	}
+	if src.OffloadLeaseTimeoutMin != nil {
+		dst.OffloadLeaseTimeoutMin = *src.OffloadLeaseTimeoutMin
 	}
 	if strings.TrimSpace(src.APIType) != "" {
 		dst.APIType = strings.ToLower(strings.TrimSpace(src.APIType))
@@ -376,6 +518,15 @@ func validateServerConfig(cfg *Config) error {
 	if (cfg.RTSPWriteQueueSize & (cfg.RTSPWriteQueueSize - 1)) != 0 {
 		return fmt.Errorf("rtsp_write_queue_size must be a power of two")
 	}
+	if cfg.OffloadWorkers <= 0 {
+		return fmt.Errorf("offload_workers must be > 0")
+	}
+	if cfg.OffloadSweepIntervalMin <= 0 {
+		return fmt.Errorf("offload_sweep_interval_min must be > 0")
+	}
+	if cfg.OffloadLeaseTimeoutMin <= 0 {
+		return fmt.Errorf("offload_lease_timeout_min must be > 0")
+	}
 	baseArchiveDir, err := validation.ValidateOutputDir(cfg.BaseArchiveDir)
 	if err != nil {
 		return fmt.Errorf("invalid base_archive_dir: %w", err)
@@ -450,18 +601,20 @@ func decodeRawStreams(primitives []toml.Primitive, md toml.MetaData) []indexedRa
 	out := make([]indexedRawStream, 0, len(primitives))
 
 	known := map[string]struct{}{
-		"stream_uid":            {},
-		"input_url":             {},
-		"output_dir":            {},
-		"segment_duration":      {},
-		"mount_path":            {},
-		"transcode_mount_path":  {},
-		"enable_hls":            {},
-		"enable_rtsp":           {},
-		"archive_depth_hours":   {},
-		"archive_disabled":      {},
-		"transcode_video_codec": {},
-		"transcode_audio_codec": {},
+		"stream_uid":                    {},
+		"input_url":                     {},
+		"output_dir":                    {},
+		"segment_duration":              {},
+		"mount_path":                    {},
+		"transcode_mount_path":          {},
+		"enable_hls":                    {},
+		"enable_rtsp":                   {},
+		"archive_depth_hours":           {},
+		"archive_disabled":              {},
+		"archive_offload_backend":       {},
+		"archive_local_retention_hours": {},
+		"transcode_video_codec":         {},
+		"transcode_audio_codec":         {},
 	}
 
 	for i := range primitives {
@@ -545,16 +698,23 @@ func normalizeStreams(rawStreams []indexedRawStream, baseArchiveDir string) []St
 }
 
 func normalizeOneStream(humanIdx int, raw rawStreamConfig, baseArchiveDir string) (StreamConfig, bool) {
+	retentionHours := 0
+	if raw.ArchiveLocalRetentionHours != nil {
+		retentionHours = *raw.ArchiveLocalRetentionHours
+	}
+
 	sc := StreamConfig{
-		StreamUID:           strings.TrimSpace(raw.StreamUID),
-		InputURL:            strings.TrimSpace(raw.InputURL),
-		OutputDir:           strings.TrimSpace(raw.OutputDir),
-		EnableHLS:           raw.EnableHLS,
-		EnableRTSP:          raw.EnableRTSP,
-		ArchiveDepthHours:   raw.ArchiveDepthHours,
-		ArchiveDisabled:     raw.ArchiveDisabled,
-		TranscodeVideoCodec: strings.TrimSpace(raw.TranscodeVideoCodec),
-		TranscodeAudioCodec: strings.TrimSpace(raw.TranscodeAudioCodec),
+		StreamUID:                  strings.TrimSpace(raw.StreamUID),
+		InputURL:                   strings.TrimSpace(raw.InputURL),
+		OutputDir:                  strings.TrimSpace(raw.OutputDir),
+		EnableHLS:                  raw.EnableHLS,
+		EnableRTSP:                 raw.EnableRTSP,
+		ArchiveDepthHours:          raw.ArchiveDepthHours,
+		ArchiveDisabled:            raw.ArchiveDisabled,
+		ArchiveOffloadBackend:      strings.TrimSpace(raw.ArchiveOffloadBackend),
+		ArchiveLocalRetentionHours: retentionHours,
+		TranscodeVideoCodec:        strings.TrimSpace(raw.TranscodeVideoCodec),
+		TranscodeAudioCodec:        strings.TrimSpace(raw.TranscodeAudioCodec),
 	}
 
 	if sc.StreamUID == "" {
@@ -644,6 +804,202 @@ func normalizeOneStream(humanIdx int, raw rawStreamConfig, baseArchiveDir string
 	}
 
 	return sc, true
+}
+
+func decodeRawStorageBackends(primitives []toml.Primitive, md toml.MetaData) ([]decodedStorageBackend, error) {
+	out := make([]decodedStorageBackend, 0, len(primitives))
+	for i := range primitives {
+		humanIdx := i + 1
+
+		var anyMap map[string]interface{}
+		if err := md.PrimitiveDecode(primitives[i], &anyMap); err != nil {
+			return nil, fmt.Errorf("storage_backends[%d]: invalid TOML types: %w", humanIdx, err)
+		}
+		keys := make(map[string]struct{}, len(anyMap))
+		for key := range anyMap {
+			if _, ok := storageBackendKnownKeys[key]; !ok {
+				return nil, fmt.Errorf("storage_backends[%d]: unknown key '%s'", humanIdx, key)
+			}
+			keys[key] = struct{}{}
+		}
+
+		var raw rawStorageBackendConfig
+		if err := md.PrimitiveDecode(primitives[i], &raw); err != nil {
+			return nil, fmt.Errorf("storage_backends[%d]: invalid TOML types: %w", humanIdx, err)
+		}
+
+		out = append(out, decodedStorageBackend{
+			HumanIdx: humanIdx,
+			Raw:      raw,
+			Keys:     keys,
+		})
+	}
+	return out, nil
+}
+
+func validateStorageBackends(decoded []decodedStorageBackend) ([]StorageBackendConfig, error) {
+	seenNames := make(map[string]struct{}, len(decoded))
+	valid := make([]StorageBackendConfig, 0, len(decoded))
+	for _, backend := range decoded {
+		cfg, err := normalizeStorageBackend(backend)
+		if err != nil {
+			return nil, err
+		}
+
+		if _, exists := seenNames[cfg.Name]; exists {
+			return nil, fmt.Errorf("storage_backends[%d]: duplicate backend name '%s'", backend.HumanIdx, cfg.Name)
+		}
+		seenNames[cfg.Name] = struct{}{}
+		valid = append(valid, cfg)
+	}
+	return valid, nil
+}
+
+func normalizeStorageBackend(entry decodedStorageBackend) (StorageBackendConfig, error) {
+	raw := entry.Raw
+	backendType := strings.ToLower(strings.TrimSpace(raw.Type))
+	if backendType == "" {
+		return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: type is required", entry.HumanIdx)
+	}
+	allowedKeys, ok := storageBackendAllowedKeys[backendType]
+	if !ok {
+		return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: unsupported type '%s'", entry.HumanIdx, backendType)
+	}
+	for key := range entry.Keys {
+		if _, allowed := allowedKeys[key]; !allowed {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: key '%s' is not allowed for type '%s'", entry.HumanIdx, key, backendType)
+		}
+	}
+
+	port := 0
+	if raw.Port != nil {
+		port = *raw.Port
+	}
+	maxConcurrentUploads := 0
+	if raw.MaxConcurrentUploads != nil {
+		maxConcurrentUploads = *raw.MaxConcurrentUploads
+	}
+	useSSL := true
+	if raw.UseSSL != nil {
+		useSSL = *raw.UseSSL
+	}
+	useTLS := false
+	if raw.UseTLS != nil {
+		useTLS = *raw.UseTLS
+	}
+
+	cfg := StorageBackendConfig{
+		Name:                 strings.TrimSpace(raw.Name),
+		Type:                 backendType,
+		Endpoint:             strings.TrimSpace(raw.Endpoint),
+		Bucket:               strings.TrimSpace(raw.Bucket),
+		AccessKeyID:          strings.TrimSpace(raw.AccessKeyID),
+		SecretAccessKey:      strings.TrimSpace(raw.SecretAccessKey),
+		Region:               strings.TrimSpace(raw.Region),
+		Prefix:               strings.TrimSpace(raw.Prefix),
+		UseSSL:               useSSL,
+		Host:                 strings.TrimSpace(raw.Host),
+		Username:             strings.TrimSpace(raw.Username),
+		Password:             strings.TrimSpace(raw.Password),
+		KeyPath:              strings.TrimSpace(raw.KeyPath),
+		Port:                 port,
+		BasePath:             strings.TrimSpace(raw.BasePath),
+		UseTLS:               useTLS,
+		MaxConcurrentUploads: maxConcurrentUploads,
+	}
+
+	if cfg.Name == "" {
+		return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: name is required", entry.HumanIdx)
+	}
+	if cfg.Name == reservedLocalBackendName {
+		return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: backend name '%s' is reserved", entry.HumanIdx, reservedLocalBackendName)
+	}
+	if raw.MaxConcurrentUploads != nil && cfg.MaxConcurrentUploads <= 0 {
+		return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: max_concurrent_uploads must be > 0", entry.HumanIdx)
+	}
+	if raw.Port != nil && (cfg.Port <= 0 || cfg.Port > 65535) {
+		return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: port must be in range [1..65535]", entry.HumanIdx)
+	}
+
+	switch cfg.Type {
+	case "s3":
+		if cfg.Endpoint == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: endpoint is required for type 's3'", entry.HumanIdx)
+		}
+		if cfg.Bucket == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: bucket is required for type 's3'", entry.HumanIdx)
+		}
+		if cfg.AccessKeyID == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: access_key_id is required for type 's3'", entry.HumanIdx)
+		}
+		if cfg.SecretAccessKey == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: secret_access_key is required for type 's3'", entry.HumanIdx)
+		}
+	case "sftp":
+		if cfg.Host == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: host is required for type 'sftp'", entry.HumanIdx)
+		}
+		if cfg.Username == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: username is required for type 'sftp'", entry.HumanIdx)
+		}
+		if cfg.BasePath == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: base_path is required for type 'sftp'", entry.HumanIdx)
+		}
+		if cfg.Password == "" && cfg.KeyPath == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: exactly one of password/key_path is required for type 'sftp'", entry.HumanIdx)
+		}
+		if cfg.Password != "" && cfg.KeyPath != "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: exactly one of password/key_path is required for type 'sftp'", entry.HumanIdx)
+		}
+	case "ftp":
+		if cfg.Host == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: host is required for type 'ftp'", entry.HumanIdx)
+		}
+		if cfg.Username == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: username is required for type 'ftp'", entry.HumanIdx)
+		}
+		if cfg.Password == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: password is required for type 'ftp'", entry.HumanIdx)
+		}
+		if cfg.BasePath == "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: base_path is required for type 'ftp'", entry.HumanIdx)
+		}
+	}
+
+	return cfg, nil
+}
+
+func validateStreamOffloadConfig(streams []StreamConfig, backends []StorageBackendConfig) error {
+	knownBackends := make(map[string]struct{}, len(backends))
+	for _, backend := range backends {
+		knownBackends[backend.Name] = struct{}{}
+	}
+	usedOutputDirs := make(map[string]string, len(streams))
+
+	for i := range streams {
+		stream := &streams[i]
+		stream.ArchiveOffloadBackend = strings.TrimSpace(stream.ArchiveOffloadBackend)
+		if stream.ArchiveLocalRetentionHours < 0 {
+			return fmt.Errorf("streams[%d] (uid:%s): archive_local_retention_hours must be >= 0", i+1, stream.StreamUID)
+		}
+		if stream.ArchiveOffloadBackend != "" {
+			if _, ok := knownBackends[stream.ArchiveOffloadBackend]; !ok {
+				return fmt.Errorf("streams[%d] (uid:%s): archive_offload_backend '%s' is not defined in storage_backends", i+1, stream.StreamUID, stream.ArchiveOffloadBackend)
+			}
+		}
+		if !stream.EnableHLS {
+			continue
+		}
+		outputDir := filepath.Clean(strings.TrimSpace(stream.OutputDir))
+		if outputDir == "" {
+			continue
+		}
+		if existingUID, exists := usedOutputDirs[outputDir]; exists && existingUID != stream.StreamUID {
+			return fmt.Errorf("streams[%d] (uid:%s): output_dir '%s' duplicates stream uid:%s", i+1, stream.StreamUID, outputDir, existingUID)
+		}
+		usedOutputDirs[outputDir] = stream.StreamUID
+	}
+	return nil
 }
 
 // Init sets derived fields for stream configuration.

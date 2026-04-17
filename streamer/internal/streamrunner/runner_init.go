@@ -26,8 +26,8 @@ const (
 )
 
 // archiveCleanupLoop periodically triggers archive cleanup in a separate goroutine.
-func archiveCleanupLoop(done <-chan struct{}, outputDir string, depthHours int) {
-	if depthHours <= 0 || outputDir == "" {
+func archiveCleanupLoop(done <-chan struct{}, sc *config.StreamConfig, depthHours int) {
+	if depthHours <= 0 || sc == nil || sc.OutputDir == "" {
 		return
 	}
 
@@ -39,7 +39,7 @@ func archiveCleanupLoop(done <-chan struct{}, outputDir string, depthHours int) 
 		case <-done:
 			return
 		case <-ticker.C:
-			hlsarchive.CleanupArchive(outputDir, depthHours)
+			hlsarchive.CleanupArchive(sc, depthHours)
 		}
 	}
 }
@@ -123,7 +123,7 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 	}
 
 	if sc.EnableHLS && sc.ArchiveDepthHours > 0 && !sc.ArchiveDisabled {
-		go archiveCleanupLoop(done, sc.OutputDir, sc.ArchiveDepthHours)
+		go archiveCleanupLoop(done, sc, sc.ArchiveDepthHours)
 		logging.Infof("archive cleanup loop started for stream uid:%s (depth %d hours)", sc.StreamUID, sc.ArchiveDepthHours)
 	}
 

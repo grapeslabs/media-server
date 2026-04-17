@@ -10,6 +10,9 @@ archive_dir = "/var/www/archive"
 status_file_dir = "/var/www/status"
 archive_lifetime = 30
 hls_gap_tags = true # insert #EXT-X-GAP tags in timeshift manifests; optional, default true
+offload_workers = 4
+offload_sweep_interval_min = 5
+offload_lease_timeout_min = 10
 
 # Sentry (optional)
 sentry_dsn = "" # example: https://<public_key>@sentry.example.com/<project_id>
@@ -35,6 +38,48 @@ camera_scan_common_ports = [80,443,554,8000,8080,34567,37777,8554]
 # Optional ranges (inclusive), for example scan extra ports from 1000 to 11000:
 # camera_scan_common_port_ranges = ["1000-11000"]
 
+[[storage_backends]]
+name = "archive-s3"
+type = "s3"
+endpoint = "s3.example.com"
+bucket = "media-archive"
+access_key_id = "replace-me"
+secret_access_key = "replace-me"
+region = "us-east-1"
+# Optional key prefix; objects are stored as <prefix>/<relative-segment-path>.
+prefix = "segments/"
+# Optional SSL toggle. Set false only for trusted internal endpoints.
+use_ssl = true
+# Credentials need PutObject/GetObject/HeadObject/DeleteObject on the bucket/prefix.
+max_concurrent_uploads = 4
+
+[[storage_backends]]
+name = "archive-sftp"
+type = "sftp"
+host = "sftp.example.com"
+username = "media-uploader"
+# Set exactly one of key_path/password.
+key_path = "/etc/media-server/keys/archive_sftp_ed25519"
+# password = "replace-me-sftp-password"
+port = 22
+# Optional base prefix for remote object keys: <base_path>/<relative-segment-path>.
+base_path = "/srv/media/archive"
+# Uploads are partial-transfer-safe: write <key>.part.<nonce> in destination directory, then atomic rename.
+max_concurrent_uploads = 2
+
+[[storage_backends]]
+name = "archive-ftp"
+type = "ftp"
+host = "ftp.example.com"
+username = "media-archive"
+password = "replace-me"
+port = 21
+base_path = "/incoming/archive"
+# `use_tls=true` enables explicit TLS FTP mode (recommended for production).
+# Set `use_tls=false` only for trusted internal plaintext-only FTP endpoints.
+use_tls = true
+max_concurrent_uploads = 2
+
 [[streams]]
 stream_uid = "camera-1"
 input_url = "rtsp://user:password@10.0.0.10:554/Streaming/Channels/101"
@@ -48,3 +93,28 @@ transcode_video_codec = "h264"
 transcode_audio_codec = "aac"
 archive_depth_hours = 24
 archive_disabled = false
+# Empty keeps local-only archive behavior (no remote offload).
+archive_offload_backend = ""
+archive_local_retention_hours = 0
+
+[[streams]]
+stream_uid = "camera-2"
+input_url = "rtsp://user:password@10.0.0.11:554/Streaming/Channels/101"
+output_dir = "/var/www/hls/camera-2"
+segment_duration = 10
+enable_hls = true
+enable_rtsp = true
+mount_path = "/camera/2"
+transcode_mount_path = "/camera/2/transcoded"
+transcode_video_codec = "h264"
+transcode_audio_codec = "aac"
+archive_depth_hours = 72
+archive_disabled = false
+# Resolver stays local-first for reads and falls back to hinted remote objects.
+archive_offload_backend = "archive-s3"
+# Example for SFTP offload:
+# archive_offload_backend = "archive-sftp"
+# Example for FTP offload:
+# archive_offload_backend = "archive-ftp"
+# Keep local payload for 48h after successful remote upload.
+archive_local_retention_hours = 48

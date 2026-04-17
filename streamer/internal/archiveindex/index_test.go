@@ -1,6 +1,9 @@
 package archiveindex
 
 import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +56,9 @@ func TestInsertSegmentLocalRequiresRelativePath(t *testing.T) {
 
 func TestInsertSegmentLocalPersistsSegmentAndStorageObject(t *testing.T) {
 	store := openTestStore(t)
+	if LocalBackendName != "_local" {
+		t.Fatalf("LocalBackendName = %q, want %q", LocalBackendName, "_local")
+	}
 	start := time.Date(2026, 4, 7, 8, 0, 0, 0, time.UTC)
 	end := start.Add(3500 * time.Millisecond)
 
@@ -98,9 +104,9 @@ func TestInsertSegmentLocalPersistsSegmentAndStorageObject(t *testing.T) {
 
 	var storageRows int
 	if err := store.db.QueryRow(
-		`SELECT COUNT(*) FROM storage_objects WHERE segment_id = ? AND backend_type = ? AND object_key = ? AND state = ?`,
+		`SELECT COUNT(*) FROM storage_objects WHERE segment_id = ? AND backend_name = ? AND object_key = ? AND state = ?`,
 		id,
-		storageObjectLocal,
+		LocalBackendName,
 		got.RelativePath,
 		storageObjectActive,
 	).Scan(&storageRows); err != nil {
@@ -189,7 +195,7 @@ func TestInsertSegmentLocalNormalizesStorageStateAndPath(t *testing.T) {
 		EndTime:      start.Add(2 * time.Second),
 		DurationMS:   2000,
 		RelativePath: "  2026/04/07/15/segment_a.ts  ",
-		StorageState: "  both  ",
+		StorageState: "  hybrid  ",
 	})
 
 	items, err := store.QuerySegmentsByStartRange(nil, start, start.Add(time.Minute))
@@ -205,7 +211,217 @@ func TestInsertSegmentLocalNormalizesStorageStateAndPath(t *testing.T) {
 	if items[0].RelativePath != "2026/04/07/15/segment_a.ts" {
 		t.Fatalf("relative path not normalized: %q", items[0].RelativePath)
 	}
-	if strings.TrimSpace(items[0].StorageState) != "both" {
-		t.Fatalf("storage_state = %q, want %q", items[0].StorageState, "both")
+	if strings.TrimSpace(items[0].StorageState) != "hybrid" {
+		t.Fatalf("storage_state = %q, want %q", items[0].StorageState, "hybrid")
 	}
+}
+
+func TestOpenMigratesBackendTypeToBackendName(t *testing.T) {
+	outputDir := t.TempDir()
+	dbPath := filepath.Join(outputDir, dbFileName)
+
+	legacyDB, err := sql.Open(sqliteDriverName, dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db failed: %v", err)
+	}
+	legacyStatements := []string{
+		`PRAGMA foreign_keys=ON;`,
+		`CREATE TABLE segments (
+			id            INTEGER PRIMARY KEY AUTOINCREMENT,
+			start_time    INTEGER NOT NULL,
+			end_time      INTEGER NOT NULL,
+			duration_ms   INTEGER NOT NULL,
+			discontinuity INTEGER NOT NULL DEFAULT 0,
+			relative_path TEXT    NOT NULL,
+			size_bytes    INTEGER NOT NULL DEFAULT 0,
+			storage_state TEXT    NOT NULL DEFAULT 'local',
+			created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+		);`,
+		`CREATE TABLE storage_objects (
+			id               INTEGER PRIMARY KEY AUTOINCREMENT,
+			segment_id       INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+			backend_type     TEXT    NOT NULL,
+			object_key       TEXT    NOT NULL,
+			state            TEXT    NOT NULL DEFAULT 'active',
+			size_bytes       INTEGER NOT NULL DEFAULT 0,
+			checksum         TEXT,
+			created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+			last_verified_at INTEGER
+		);`,
+		`INSERT INTO segments(start_time, end_time, duration_ms, discontinuity, relative_path, size_bytes, storage_state)
+		 VALUES(?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO storage_objects(segment_id, backend_type, object_key, state, size_bytes)
+		 VALUES(?, ?, ?, ?, ?)`,
+	}
+	start := time.Date(2026, 4, 7, 9, 0, 0, 0, time.UTC).UnixMilli()
+	end := time.Date(2026, 4, 7, 9, 0, 2, 0, time.UTC).UnixMilli()
+	if _, err := legacyDB.Exec(legacyStatements[0]); err != nil {
+		t.Fatalf("legacy pragma failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(legacyStatements[1]); err != nil {
+		t.Fatalf("legacy create segments failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(legacyStatements[2]); err != nil {
+		t.Fatalf("legacy create storage_objects failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(legacyStatements[3], start, end, 2000, 0, "2026/04/07/09/segment.ts", 100, storageStateLocal); err != nil {
+		t.Fatalf("legacy insert segment failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(legacyStatements[4], 1, "legacy_backend", "2026/04/07/09/segment.ts", storageObjectActive, 100); err != nil {
+		t.Fatalf("legacy insert storage object failed: %v", err)
+	}
+	if err := legacyDB.Close(); err != nil {
+		t.Fatalf("legacy close failed: %v", err)
+	}
+
+	store, err := Open(outputDir)
+	if err != nil {
+		t.Fatalf("Open() migration failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := store.Close(); closeErr != nil {
+			t.Fatalf("Close() failed: %v", closeErr)
+		}
+	})
+
+	columns := listTableColumns(t, store.db, "storage_objects")
+	if hasString(columns, "backend_type") {
+		t.Fatalf("legacy backend_type column still present: %v", columns)
+	}
+	if !hasString(columns, "backend_name") {
+		t.Fatalf("backend_name column missing after migration: %v", columns)
+	}
+
+	var (
+		backendName string
+		objectKey   string
+		state       string
+		sizeBytes   int64
+	)
+	if err := store.db.QueryRow(`SELECT backend_name, object_key, state, size_bytes FROM storage_objects WHERE segment_id = 1`).Scan(
+		&backendName,
+		&objectKey,
+		&state,
+		&sizeBytes,
+	); err != nil {
+		t.Fatalf("query migrated storage object failed: %v", err)
+	}
+	if backendName != "legacy_backend" {
+		t.Fatalf("backend_name = %q, want legacy_backend", backendName)
+	}
+	if objectKey != "2026/04/07/09/segment.ts" || state != storageObjectActive || sizeBytes != 100 {
+		t.Fatalf("migrated storage object mismatch: object_key=%q state=%q size=%d", objectKey, state, sizeBytes)
+	}
+}
+
+func TestFindSegmentByRelativePath(t *testing.T) {
+	store := openTestStore(t)
+	start := time.Date(2026, 4, 7, 16, 0, 0, 0, time.UTC)
+	wantPath := "2026/04/07/16/segment_2026-04-07_16-00-00.ts"
+	id := mustInsertSegment(t, store, SegmentInsert{
+		StartTime:    start,
+		EndTime:      start.Add(2 * time.Second),
+		DurationMS:   2000,
+		RelativePath: wantPath,
+		StorageState: storageStateLocal,
+	})
+
+	got, err := store.FindSegmentByRelativePath(nil, "  ./2026\\04\\07\\16\\segment_2026-04-07_16-00-00.ts  ")
+	if err != nil {
+		t.Fatalf("FindSegmentByRelativePath() failed: %v", err)
+	}
+	if got == nil {
+		t.Fatal("FindSegmentByRelativePath() returned nil")
+	}
+	if got.ID != id {
+		t.Fatalf("segment id = %d, want %d", got.ID, id)
+	}
+	if got.RelativePath != wantPath {
+		t.Fatalf("relative_path = %q, want %q", got.RelativePath, wantPath)
+	}
+}
+
+func TestFindSegmentByRelativePathReturnsNilWhenMissing(t *testing.T) {
+	store := openTestStore(t)
+
+	got, err := store.FindSegmentByRelativePath(nil, "2026/04/07/16/missing.ts")
+	if err != nil {
+		t.Fatalf("FindSegmentByRelativePath() failed: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("expected nil result for missing path, got %+v", got)
+	}
+
+	got, err = store.FindSegmentByRelativePath(nil, "   ")
+	if err != nil {
+		t.Fatalf("FindSegmentByRelativePath(empty) failed: %v", err)
+	}
+	if got != nil {
+		t.Fatalf("expected nil result for empty path, got %+v", got)
+	}
+}
+
+func TestFindSegmentByID(t *testing.T) {
+	store := openTestStore(t)
+	start := time.Date(2026, 4, 7, 17, 0, 0, 0, time.UTC)
+	wantPath := "2026/04/07/17/segment_2026-04-07_17-00-00.ts"
+	id := mustInsertSegment(t, store, SegmentInsert{
+		StartTime:    start,
+		EndTime:      start.Add(2 * time.Second),
+		DurationMS:   2000,
+		RelativePath: wantPath,
+		StorageState: storageStateLocal,
+	})
+
+	got, err := store.FindSegmentByID(nil, id)
+	if err != nil {
+		t.Fatalf("FindSegmentByID() failed: %v", err)
+	}
+	if got == nil {
+		t.Fatal("FindSegmentByID() returned nil")
+	}
+	if got.ID != id {
+		t.Fatalf("segment id = %d, want %d", got.ID, id)
+	}
+	if got.RelativePath != wantPath {
+		t.Fatalf("relative_path = %q, want %q", got.RelativePath, wantPath)
+	}
+}
+
+func listTableColumns(t *testing.T, db *sql.DB, table string) []string {
+	t.Helper()
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		t.Fatalf("table_info(%s) failed: %v", table, err)
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			defaultV  sql.NullString
+			primaryID int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultV, &primaryID); err != nil {
+			t.Fatalf("scan table_info(%s) failed: %v", table, err)
+		}
+		out = append(out, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate table_info(%s) failed: %v", table, err)
+	}
+	return out
+}
+
+func hasString(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
 }

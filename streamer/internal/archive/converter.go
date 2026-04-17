@@ -44,12 +44,12 @@ func (m *Manager) runConversion(task *DownloadTask, sc *config.StreamConfig) {
 		return
 	}
 
-	segments, err := hlsarchive.QuerySegmentsInRange(sc, task.StartTime, task.EndTime)
+	candidates, err := hlsarchive.QueryReadableSegmentCandidatesInRange(sc, task.StartTime, task.EndTime)
 	if err != nil {
 		m.failTaskIfExists(requestID, "No chunks found in the specified time range", outputPath)
 		return
 	}
-	if len(segments) == 0 {
+	if len(candidates) == 0 {
 		m.failTaskIfExists(requestID, "No chunks found in the specified time range", outputPath)
 		return
 	}
@@ -75,8 +75,8 @@ func (m *Manager) runConversion(task *DownloadTask, sc *config.StreamConfig) {
 
 	var content strings.Builder
 	validChunkCount := 0
-	for _, seg := range segments {
-		absPath, resolveErr := archivestorage.ResolveLocalSegmentPath(sc.OutputDir, seg.RelativePath)
+	for _, candidate := range candidates {
+		absPath, resolveErr := archivestorage.ResolveLocalSegmentPath(sc.OutputDir, candidate.RelativePath)
 		usePath := ""
 		if resolveErr == nil {
 			info, statErr := os.Stat(absPath)
@@ -85,10 +85,10 @@ func (m *Manager) runConversion(task *DownloadTask, sc *config.StreamConfig) {
 			}
 		}
 		if usePath == "" {
-			stagedPath, stageErr := stageSegmentForConcat(sc, seg.RelativePath, stagedDir, validChunkCount)
+			stagedPath, stageErr := stageSegmentForConcatWithHints(sc, candidate.RelativePath, candidate.ID, candidate.ResolverHints, stagedDir, validChunkCount)
 			if stageErr != nil {
 				if !errors.Is(stageErr, archivestorage.ErrNotFound) {
-					logging.Warnf("archive.converter: stage segment failed uid=%s rel=%s err=%v", sc.StreamUID, seg.RelativePath, stageErr)
+					logging.Warnf("archive.converter: stage segment failed uid=%s rel=%s err=%v", sc.StreamUID, candidate.RelativePath, stageErr)
 				}
 				continue
 			}
@@ -228,8 +228,23 @@ func checkDirectoryWritable(dir string) error {
 	return closeErr
 }
 
-func stageSegmentForConcat(sc *config.StreamConfig, relPath string, stagedDir string, seq int) (string, error) {
-	obj, err := archivestorage.DefaultResolver.OpenSegment(sc, relPath)
+func stageSegmentForConcat(sc *config.StreamConfig, relPath string, segmentID int64, stagedDir string, seq int) (string, error) {
+	hints, hintsErr := hlsarchive.BuildResolverHintsBySegmentID(sc, segmentID)
+	if hintsErr != nil {
+		uid := ""
+		if sc != nil {
+			uid = sc.StreamUID
+		}
+		logging.Warnf("archive.converter: build resolver hints failed uid=%s segment_id=%d rel=%s err=%v", uid, segmentID, relPath, hintsErr)
+	}
+	return stageSegmentForConcatWithHints(sc, relPath, segmentID, hints, stagedDir, seq)
+}
+
+func stageSegmentForConcatWithHints(sc *config.StreamConfig, relPath string, segmentID int64, hints []archivestorage.BackendHint, stagedDir string, seq int) (string, error) {
+	obj, err := archivestorage.DefaultResolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
+		RelativePath: relPath,
+		Hints:        hints,
+	})
 	if err != nil {
 		return "", err
 	}

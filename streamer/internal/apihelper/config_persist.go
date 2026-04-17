@@ -2,8 +2,10 @@ package apihelper
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"videostream/internal/config"
 
@@ -23,6 +25,174 @@ var (
 	}
 	persistRenameFile = os.Rename
 )
+
+type persistedStorageBackend struct {
+	Name                 string  `toml:"name"`
+	Type                 string  `toml:"type"`
+	Endpoint             *string `toml:"endpoint,omitempty"`
+	Bucket               *string `toml:"bucket,omitempty"`
+	AccessKeyID          *string `toml:"access_key_id,omitempty"`
+	SecretAccessKey      *string `toml:"secret_access_key,omitempty"`
+	Region               *string `toml:"region,omitempty"`
+	Prefix               *string `toml:"prefix,omitempty"`
+	UseSSL               *bool   `toml:"use_ssl,omitempty"`
+	Host                 *string `toml:"host,omitempty"`
+	Username             *string `toml:"username,omitempty"`
+	Password             *string `toml:"password,omitempty"`
+	KeyPath              *string `toml:"key_path,omitempty"`
+	Port                 *int    `toml:"port,omitempty"`
+	BasePath             *string `toml:"base_path,omitempty"`
+	UseTLS               *bool   `toml:"use_tls,omitempty"`
+	MaxConcurrentUploads *int    `toml:"max_concurrent_uploads,omitempty"`
+}
+
+type persistedConfig struct {
+	RTSPAddress                string                    `toml:"rtsp_address"`
+	RTSPWriteQueueSize         int                       `toml:"rtsp_write_queue_size"`
+	StorageBackends            []persistedStorageBackend `toml:"storage_backends"`
+	OffloadWorkers             int                       `toml:"offload_workers"`
+	OffloadSweepIntervalMin    int                       `toml:"offload_sweep_interval_min"`
+	OffloadLeaseTimeoutMin     int                       `toml:"offload_lease_timeout_min"`
+	Streams                    []config.StreamConfig     `toml:"streams"`
+	APIType                    string                    `toml:"api_type"`
+	LogLevel                   string                    `toml:"log_level"`
+	SentryDSN                  string                    `toml:"sentry_dsn"`
+	SentryEnv                  string                    `toml:"sentry_environment"`
+	SentryRelease              string                    `toml:"sentry_release"`
+	SentryServerName           string                    `toml:"sentry_server_name"`
+	SentryMinLevel             string                    `toml:"sentry_min_level"`
+	SentryEnableTracing        bool                      `toml:"sentry_enable_tracing"`
+	SentryTracesSampleRate     float64                   `toml:"sentry_traces_sample_rate"`
+	SentryProfilesSampleRate   float64                   `toml:"sentry_profiles_sample_rate"`
+	APIUnixSocket              string                    `toml:"api_unix_socket"`
+	APIListenAddr              string                    `toml:"api_listen_addr"`
+	BaseArchiveDir             string                    `toml:"base_archive_dir"`
+	ArchiveDir                 string                    `toml:"archive_dir"`
+	StatusFileDir              string                    `toml:"status_file_dir"`
+	ArchiveLifetime            int                       `toml:"archive_lifetime"`
+	HLSGapTags                 bool                      `toml:"hls_gap_tags"`
+	CameraScanEnabled          bool                      `toml:"camera_scan_enabled"`
+	CameraScanMaxHosts         int                       `toml:"camera_scan_max_hosts"`
+	CameraScanMaxConcurrent    int                       `toml:"camera_scan_max_concurrent"`
+	CameraScanHostWorkers      int                       `toml:"camera_scan_host_workers"`
+	CameraScanPortTimeoutMS    int                       `toml:"camera_scan_port_timeout_ms"`
+	CameraScanProbeTimeoutMS   int                       `toml:"camera_scan_probe_timeout_ms"`
+	CameraScanResultTTLMin     int                       `toml:"camera_scan_result_ttl_minutes"`
+	CameraScanScreenshotDir    string                    `toml:"camera_scan_screenshot_dir"`
+	CameraScanPrivateOnly      bool                      `toml:"camera_scan_private_only"`
+	CameraScanCommonPorts      []int                     `toml:"camera_scan_common_ports"`
+	CameraScanCommonPortRanges []string                  `toml:"camera_scan_common_port_ranges"`
+}
+
+func stringPtr(v string) *string { return &v }
+func intPtr(v int) *int          { return &v }
+func boolPtr(v bool) *bool       { return &v }
+
+func buildPersistedStorageBackends(backends []config.StorageBackendConfig) []persistedStorageBackend {
+	out := make([]persistedStorageBackend, 0, len(backends))
+	for _, backend := range backends {
+		persisted := persistedStorageBackend{
+			Name: backend.Name,
+			Type: backend.Type,
+		}
+		switch strings.ToLower(strings.TrimSpace(backend.Type)) {
+		case "s3":
+			persisted.Endpoint = stringPtr(backend.Endpoint)
+			persisted.Bucket = stringPtr(backend.Bucket)
+			persisted.AccessKeyID = stringPtr(backend.AccessKeyID)
+			persisted.SecretAccessKey = stringPtr(backend.SecretAccessKey)
+			if backend.Region != "" {
+				persisted.Region = stringPtr(backend.Region)
+			}
+			if backend.Prefix != "" {
+				persisted.Prefix = stringPtr(backend.Prefix)
+			}
+			if backend.UseSSL {
+				persisted.UseSSL = boolPtr(true)
+			}
+			if backend.MaxConcurrentUploads > 0 {
+				persisted.MaxConcurrentUploads = intPtr(backend.MaxConcurrentUploads)
+			}
+		case "sftp":
+			persisted.Host = stringPtr(backend.Host)
+			persisted.Username = stringPtr(backend.Username)
+			persisted.Password = stringPtr(backend.Password)
+			persisted.KeyPath = stringPtr(backend.KeyPath)
+			if backend.Port > 0 {
+				persisted.Port = intPtr(backend.Port)
+			}
+			if backend.BasePath != "" {
+				persisted.BasePath = stringPtr(backend.BasePath)
+			}
+			if backend.MaxConcurrentUploads > 0 {
+				persisted.MaxConcurrentUploads = intPtr(backend.MaxConcurrentUploads)
+			}
+		case "ftp":
+			persisted.Host = stringPtr(backend.Host)
+			persisted.Username = stringPtr(backend.Username)
+			persisted.Password = stringPtr(backend.Password)
+			if backend.Port > 0 {
+				persisted.Port = intPtr(backend.Port)
+			}
+			if backend.BasePath != "" {
+				persisted.BasePath = stringPtr(backend.BasePath)
+			}
+			if backend.UseTLS {
+				persisted.UseTLS = boolPtr(true)
+			}
+			if backend.MaxConcurrentUploads > 0 {
+				persisted.MaxConcurrentUploads = intPtr(backend.MaxConcurrentUploads)
+			}
+		}
+		out = append(out, persisted)
+	}
+	return out
+}
+
+func buildPersistedConfig(cfg *config.Config) persistedConfig {
+	return persistedConfig{
+		RTSPAddress:                cfg.RTSPAddress,
+		RTSPWriteQueueSize:         cfg.RTSPWriteQueueSize,
+		StorageBackends:            buildPersistedStorageBackends(cfg.StorageBackends),
+		OffloadWorkers:             cfg.OffloadWorkers,
+		OffloadSweepIntervalMin:    cfg.OffloadSweepIntervalMin,
+		OffloadLeaseTimeoutMin:     cfg.OffloadLeaseTimeoutMin,
+		Streams:                    append([]config.StreamConfig(nil), cfg.Streams...),
+		APIType:                    cfg.APIType,
+		LogLevel:                   cfg.LogLevel,
+		SentryDSN:                  cfg.SentryDSN,
+		SentryEnv:                  cfg.SentryEnv,
+		SentryRelease:              cfg.SentryRelease,
+		SentryServerName:           cfg.SentryServerName,
+		SentryMinLevel:             cfg.SentryMinLevel,
+		SentryEnableTracing:        cfg.SentryEnableTracing,
+		SentryTracesSampleRate:     cfg.SentryTracesSampleRate,
+		SentryProfilesSampleRate:   cfg.SentryProfilesSampleRate,
+		APIUnixSocket:              cfg.APIUnixSocket,
+		APIListenAddr:              cfg.APIListenAddr,
+		BaseArchiveDir:             cfg.BaseArchiveDir,
+		ArchiveDir:                 cfg.ArchiveDir,
+		StatusFileDir:              cfg.StatusFileDir,
+		ArchiveLifetime:            cfg.ArchiveLifetime,
+		HLSGapTags:                 cfg.HLSGapTags,
+		CameraScanEnabled:          cfg.CameraScanEnabled,
+		CameraScanMaxHosts:         cfg.CameraScanMaxHosts,
+		CameraScanMaxConcurrent:    cfg.CameraScanMaxConcurrent,
+		CameraScanHostWorkers:      cfg.CameraScanHostWorkers,
+		CameraScanPortTimeoutMS:    cfg.CameraScanPortTimeoutMS,
+		CameraScanProbeTimeoutMS:   cfg.CameraScanProbeTimeoutMS,
+		CameraScanResultTTLMin:     cfg.CameraScanResultTTLMin,
+		CameraScanScreenshotDir:    cfg.CameraScanScreenshotDir,
+		CameraScanPrivateOnly:      cfg.CameraScanPrivateOnly,
+		CameraScanCommonPorts:      append([]int(nil), cfg.CameraScanCommonPorts...),
+		CameraScanCommonPortRanges: append([]string(nil), cfg.CameraScanCommonPortRanges...),
+	}
+}
+
+func encodeConfigForPersist(w io.Writer, cfg *config.Config) error {
+	persisted := buildPersistedConfig(cfg)
+	return toml.NewEncoder(w).Encode(persisted)
+}
 
 func writeConfigAtomically(path string, cfg *config.Config) error {
 	dir := filepath.Dir(path)
@@ -52,7 +222,7 @@ func writeConfigAtomically(path string, cfg *config.Config) error {
 		}
 	}()
 
-	if err := toml.NewEncoder(tempFile).Encode(cfg); err != nil {
+	if err := encodeConfigForPersist(tempFile, cfg); err != nil {
 		return fmt.Errorf("failed to encode config %s: %w", path, err)
 	}
 	if err := tempFile.Sync(); err != nil {

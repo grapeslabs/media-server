@@ -42,7 +42,10 @@ func (cm *ConfigManager) GetConfig() *config.Config {
 	defer cm.mu.RUnlock()
 
 	cpy := *cm.cfg
+	cpy.StorageBackends = append([]config.StorageBackendConfig(nil), cm.cfg.StorageBackends...)
 	cpy.Streams = append([]config.StreamConfig(nil), cm.cfg.Streams...)
+	cpy.CameraScanCommonPorts = append([]int(nil), cm.cfg.CameraScanCommonPorts...)
+	cpy.CameraScanCommonPortRanges = append([]string(nil), cm.cfg.CameraScanCommonPortRanges...)
 	return &cpy
 }
 
@@ -57,7 +60,19 @@ func (cm *ConfigManager) SaveToDisk() error {
 // SaveStream validates and stores a stream config in add/update-replace mode.
 // Returns a copy of the stored config, safe to use outside the lock.
 func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode) (bool, config.StreamConfig, error) {
-	sc, err := normalizeForAPI(sc, cm.cfg.BaseArchiveDir)
+	cm.mu.RLock()
+	baseArchiveDir := cm.cfg.BaseArchiveDir
+	knownBackends := make(map[string]struct{}, len(cm.cfg.StorageBackends))
+	for i := range cm.cfg.StorageBackends {
+		name := strings.TrimSpace(cm.cfg.StorageBackends[i].Name)
+		if name == "" {
+			continue
+		}
+		knownBackends[name] = struct{}{}
+	}
+	cm.mu.RUnlock()
+
+	sc, err := normalizeForAPI(sc, baseArchiveDir, knownBackends)
 	if err != nil {
 		return false, config.StreamConfig{}, err
 	}
@@ -102,6 +117,25 @@ func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode)
 	if err := validation.ValidateMountUniqueness(sc.StreamUID, sc.MountPath, sc.TranscodeMountPath, usedMounts); err != nil {
 		return false, config.StreamConfig{}, err
 	}
+	if sc.EnableHLS {
+		newOutput := path.Clean(strings.TrimSpace(sc.OutputDir))
+		for i := range cm.cfg.Streams {
+			existing := cm.cfg.Streams[i]
+			if mode == StreamSaveModeUpdateReplace && existing.StreamUID == sc.StreamUID {
+				continue
+			}
+			if !existing.EnableHLS {
+				continue
+			}
+			existingOutput := path.Clean(strings.TrimSpace(existing.OutputDir))
+			if existingOutput == "" {
+				continue
+			}
+			if existingOutput == newOutput {
+				return false, config.StreamConfig{}, fmt.Errorf("output_dir '%s' is already used by stream_uid '%s'", sc.OutputDir, existing.StreamUID)
+			}
+		}
+	}
 
 	if idx >= 0 {
 		sc.Init(idx + 1)
@@ -116,7 +150,7 @@ func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode)
 	return true, cm.cfg.Streams[len(cm.cfg.Streams)-1], nil
 }
 
-func normalizeForAPI(sc config.StreamConfig, baseArchiveDir string) (config.StreamConfig, error) {
+func normalizeForAPI(sc config.StreamConfig, baseArchiveDir string, knownBackends map[string]struct{}) (config.StreamConfig, error) {
 	baseArchiveDir = strings.TrimSpace(baseArchiveDir)
 	if baseArchiveDir == "" {
 		baseArchiveDir = "/var/www"
@@ -135,6 +169,16 @@ func normalizeForAPI(sc config.StreamConfig, baseArchiveDir string) (config.Stre
 	}
 	if !validation.ValidateInputURL(sc.InputURL) {
 		return config.StreamConfig{}, errors.New("invalid input_url format")
+	}
+
+	sc.ArchiveOffloadBackend = strings.TrimSpace(sc.ArchiveOffloadBackend)
+	if sc.ArchiveLocalRetentionHours < 0 {
+		return config.StreamConfig{}, errors.New("archive_local_retention_hours must be >= 0")
+	}
+	if sc.ArchiveOffloadBackend != "" {
+		if _, ok := knownBackends[sc.ArchiveOffloadBackend]; !ok {
+			return config.StreamConfig{}, fmt.Errorf("archive_offload_backend '%s' is not defined in storage_backends", sc.ArchiveOffloadBackend)
+		}
 	}
 
 	if sc.SegmentDuration == 0 {

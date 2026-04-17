@@ -533,23 +533,56 @@ func findClosestSegment(sc *config.StreamConfig, target time.Time, radiusSec int
 	if sc == nil {
 		return "", 0, fmt.Errorf("stream config is nil")
 	}
-	closest, err := hlsarchive.FindClosestSegment(sc, target, time.Duration(radiusSec)*time.Second)
+
+	radius := time.Duration(radiusSec) * time.Second
+	candidates, err := hlsarchive.QueryReadableSegmentCandidatesInRange(sc, target.Add(-radius), target.Add(radius))
 	if err != nil {
 		return "", 0, err
 	}
-	if closest == nil {
+	if len(candidates) == 0 {
 		return "", 0, fmt.Errorf("no segment within radius")
 	}
 
-	bestDiff := math.Abs(target.Sub(closest.StartTime.In(target.Location())).Seconds())
-	if bestDiff > float64(radiusSec) {
+	bestIdx := -1
+	bestDiff := math.MaxFloat64
+	for i := range candidates {
+		diff := math.Abs(target.Sub(candidates[i].StartTime.In(target.Location())).Seconds())
+		if diff > float64(radiusSec) {
+			continue
+		}
+		if bestIdx == -1 || diff < bestDiff {
+			bestIdx = i
+			bestDiff = diff
+			continue
+		}
+		if diff == bestDiff && candidates[i].ID < candidates[bestIdx].ID {
+			bestIdx = i
+			bestDiff = diff
+		}
+	}
+	if bestIdx == -1 {
 		return "", 0, fmt.Errorf("no segment within radius")
 	}
-	return filepath.ToSlash(closest.RelativePath), bestDiff, nil
+	return filepath.ToSlash(candidates[bestIdx].RelativePath), bestDiff, nil
+}
+
+func openArchiveSegment(sc *config.StreamConfig, relPath string) (*archivestorage.SegmentObject, error) {
+	hints, hintErr := hlsarchive.BuildResolverHintsByRelativePath(sc, relPath)
+	if hintErr != nil {
+		uid := ""
+		if sc != nil {
+			uid = sc.StreamUID
+		}
+		logging.Warnf("timeshift.segment.hints_err uid=%s rel=%s err=%v", uid, relPath, hintErr)
+	}
+	return archivestorage.DefaultResolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
+		RelativePath: relPath,
+		Hints:        hints,
+	})
 }
 
 func generateScreenshotFromSegment(sc *config.StreamConfig, relPath string) ([]byte, error) {
-	obj, err := archivestorage.DefaultResolver.OpenSegment(sc, relPath)
+	obj, err := openArchiveSegment(sc, relPath)
 	if err != nil {
 		if errors.Is(err, archivestorage.ErrNotFound) {
 			return nil, fmt.Errorf("segment not found")
@@ -629,7 +662,7 @@ func isNumeric(s string) bool {
 
 // sends a single HLS .ts segment file as an attachment.
 func serveSegmentDownload(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, rest string) error {
-	obj, err := archivestorage.DefaultResolver.OpenSegment(sc, rest)
+	obj, err := openArchiveSegment(sc, rest)
 	if err != nil {
 		if errors.Is(err, archivestorage.ErrNotFound) {
 			return fmt.Errorf("segment not found")

@@ -2,6 +2,7 @@ package archivestorage
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,8 +21,16 @@ func (b *LocalBackend) Name() string {
 }
 
 func (b *LocalBackend) OpenSegment(sc *config.StreamConfig, relPath string) (*SegmentObject, error) {
+	return b.Open(sc, ObjectRef{RelativePath: relPath})
+}
+
+func (b *LocalBackend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObject, error) {
 	if sc == nil {
 		return nil, fmt.Errorf("nil stream config")
+	}
+	relPath := strings.TrimSpace(ref.RelativePath)
+	if relPath == "" {
+		relPath = strings.TrimSpace(ref.ObjectKey)
 	}
 	fullPath, err := ResolveLocalSegmentPath(sc.OutputDir, relPath)
 	if err != nil {
@@ -55,27 +64,104 @@ func (b *LocalBackend) OpenSegment(sc *config.StreamConfig, relPath string) (*Se
 	}, nil
 }
 
-func ResolveLocalSegmentPath(outputDir string, relPath string) (string, error) {
-	rel := strings.TrimSpace(relPath)
+func (b *LocalBackend) Put(sc *config.StreamConfig, ref ObjectRef, r io.Reader, meta PutMeta) (ObjectStat, error) {
+	if sc == nil {
+		return ObjectStat{}, fmt.Errorf("nil stream config")
+	}
+	if r == nil {
+		return ObjectStat{}, fmt.Errorf("nil reader")
+	}
+
+	rel := strings.TrimSpace(ref.ObjectKey)
 	if rel == "" {
-		return "", fmt.Errorf("empty path")
+		rel = strings.TrimSpace(ref.RelativePath)
 	}
-	if !strings.HasSuffix(strings.ToLower(rel), ".ts") {
-		return "", fmt.Errorf("only .ts allowed")
+	fullPath, err := ResolvePathWithinOutput(sc.OutputDir, rel)
+	if err != nil {
+		return ObjectStat{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+		return ObjectStat{}, err
 	}
 
-	baseAbs, err := filepath.Abs(filepath.Clean(outputDir))
+	dst, err := os.Create(fullPath)
 	if err != nil {
-		return "", fmt.Errorf("resolve output dir: %w", err)
+		return ObjectStat{}, err
+	}
+	_, copyErr := io.Copy(dst, r)
+	closeErr := dst.Close()
+	if copyErr != nil {
+		_ = os.Remove(fullPath)
+		return ObjectStat{}, copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(fullPath)
+		return ObjectStat{}, closeErr
+	}
+	info, err := os.Stat(fullPath)
+	if err != nil {
+		return ObjectStat{}, err
+	}
+	return ObjectStat{
+		BackendName: b.Name(),
+		ObjectKey:   filepath.ToSlash(rel),
+		Size:        info.Size(),
+		ModTime:     info.ModTime(),
+		ContentType: meta.ContentType,
+	}, nil
+}
+
+func (b *LocalBackend) Stat(sc *config.StreamConfig, ref ObjectRef) (ObjectStat, error) {
+	if sc == nil {
+		return ObjectStat{}, fmt.Errorf("nil stream config")
 	}
 
-	joined := filepath.Join(baseAbs, filepath.FromSlash(rel))
-	fullAbs, err := filepath.Abs(filepath.Clean(joined))
+	rel := strings.TrimSpace(ref.ObjectKey)
+	if rel == "" {
+		rel = strings.TrimSpace(ref.RelativePath)
+	}
+	fullPath, err := ResolvePathWithinOutput(sc.OutputDir, rel)
 	if err != nil {
-		return "", fmt.Errorf("resolve full path: %w", err)
+		return ObjectStat{}, err
 	}
-	if fullAbs != baseAbs && !strings.HasPrefix(fullAbs, baseAbs+string(os.PathSeparator)) {
-		return "", fmt.Errorf("forbidden")
+
+	info, err := os.Stat(fullPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ObjectStat{}, ErrNotFound
+		}
+		return ObjectStat{}, err
 	}
-	return fullAbs, nil
+	if info.IsDir() {
+		return ObjectStat{}, ErrNotFound
+	}
+
+	return ObjectStat{
+		BackendName: b.Name(),
+		ObjectKey:   filepath.ToSlash(rel),
+		Size:        info.Size(),
+		ModTime:     info.ModTime(),
+	}, nil
+}
+
+func (b *LocalBackend) Delete(sc *config.StreamConfig, ref ObjectRef) error {
+	if sc == nil {
+		return fmt.Errorf("nil stream config")
+	}
+
+	rel := strings.TrimSpace(ref.ObjectKey)
+	if rel == "" {
+		rel = strings.TrimSpace(ref.RelativePath)
+	}
+	fullPath, err := ResolvePathWithinOutput(sc.OutputDir, rel)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(fullPath); err != nil {
+		if os.IsNotExist(err) {
+			return ErrNotFound
+		}
+		return err
+	}
+	return nil
 }
