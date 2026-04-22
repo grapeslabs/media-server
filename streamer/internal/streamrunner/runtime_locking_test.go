@@ -106,3 +106,22 @@ func TestLookupStreamStateConcurrentWithReplacement(t *testing.T) {
 
 	wg.Wait()
 }
+
+func TestWithHLSWriteLockReleasesOnPanic(t *testing.T) {
+	runner := &StreamRunner{}
+
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			t.Fatal("expected panic from guarded section")
+		}
+		if !runner.TryLockHLSWrite() {
+			t.Fatal("HLSWriteMu must be released after panic")
+		}
+		runner.UnlockHLSWrite()
+	}()
+
+	runner.withHLSWriteLock(func() {
+		panic("boom")
+	})
+}

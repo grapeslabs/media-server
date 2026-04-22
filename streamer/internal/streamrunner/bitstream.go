@@ -22,13 +22,22 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtpsimpleaudio"
 )
 
+type bitStreamFilterContext interface {
+	SendPacket(*astiav.Packet) error
+	ReceivePacket(*astiav.Packet) error
+}
+
 // filterBitStream applies bitstream filters to a packet and handles the output.
 func filterBitStream(pkt *astiav.Packet, s *StreamState, segState *hlswriter.SegmentState, sc *config.StreamConfig, r *StreamRunner) error {
 	if s.BSFCtx == nil {
 		return nil
 	}
+	return filterBitStreamWithContext(s.BSFCtx, pkt, s, segState, r)
+}
+
+func filterBitStreamWithContext(ctx bitStreamFilterContext, pkt *astiav.Packet, s *StreamState, segState *hlswriter.SegmentState, r *StreamRunner) error {
 	if pkt != nil {
-		if err := s.BSFCtx.SendPacket(pkt); err != nil && !errors.Is(err, astiav.ErrEagain) {
+		if err := ctx.SendPacket(pkt); err != nil && !errors.Is(err, astiav.ErrEagain) {
 			return err
 		}
 	}
@@ -39,10 +48,11 @@ func filterBitStream(pkt *astiav.Packet, s *StreamState, segState *hlswriter.Seg
 				return fmt.Errorf("alloc bsfpkt failed")
 			}
 		}
-		if err := s.BSFCtx.ReceivePacket(s.BSFPkt); err != nil {
+		if err := ctx.ReceivePacket(s.BSFPkt); err != nil {
 			if errors.Is(err, astiav.ErrEof) || errors.Is(err, astiav.ErrEagain) {
 				break
 			}
+			s.BSFPkt.Unref()
 			return err
 		}
 

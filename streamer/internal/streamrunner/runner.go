@@ -30,6 +30,15 @@ func reinitBSFForStream(s *StreamState) error {
 	return initBSF(s)
 }
 
+func (r *StreamRunner) withHLSWriteLock(fn func()) {
+	if r == nil || fn == nil {
+		return
+	}
+	r.HLSWriteMu.Lock()
+	defer r.HLSWriteMu.Unlock()
+	fn()
+}
+
 // starts the stream processing loop, including RTSP input and packet routing.
 func (r *StreamRunner) Run() error {
 	sleepOrDone := func(done <-chan struct{}, d time.Duration) bool {
@@ -445,35 +454,35 @@ readLoop:
 			}
 
 			if oldMedia == astiav.MediaTypeAudio && newMedia == astiav.MediaTypeAudio && oldCodec != 0 && newCodec != 0 && oldCodec != newCodec {
-				r.HLSWriteMu.Lock()
-				if r.SegState != nil {
-					streamhls.MarkAudioCodecSwitchTransition(r.SegState, s.InputStream.Index(), oldCodec, newCodec, time.Now())
-					if r.SegState.Ctx != nil {
-						r.SegState.SegmentEndedByAudioSwitch = true
+				r.withHLSWriteLock(func() {
+					if r.SegState != nil {
+						streamhls.MarkAudioCodecSwitchTransition(r.SegState, s.InputStream.Index(), oldCodec, newCodec, time.Now())
+						if r.SegState.Ctx != nil {
+							r.SegState.SegmentEndedByAudioSwitch = true
+						}
 					}
-				}
-				r.HLSWriteMu.Unlock()
+				})
 			}
 
 			waitForKeyframe := streamhls.HasVideoInStreams(r.StreamStates())
 			r.markHLSDiscontinuity(waitForKeyframe, changeReason)
 
-			r.HLSWriteMu.Lock()
-			if r.SegState != nil {
-				idx := s.InputStream.Index()
-				if r.SegState.ExtraDataOverride != nil {
-					delete(r.SegState.ExtraDataOverride, idx)
-				}
-				if newMedia == astiav.MediaTypeAudio {
-					if r.SegState.AudioSampleRateOverride != nil {
-						delete(r.SegState.AudioSampleRateOverride, idx)
+			r.withHLSWriteLock(func() {
+				if r.SegState != nil {
+					idx := s.InputStream.Index()
+					if r.SegState.ExtraDataOverride != nil {
+						delete(r.SegState.ExtraDataOverride, idx)
 					}
-					if r.SegState.AudioChannelLayoutOverride != nil {
-						delete(r.SegState.AudioChannelLayoutOverride, idx)
+					if newMedia == astiav.MediaTypeAudio {
+						if r.SegState.AudioSampleRateOverride != nil {
+							delete(r.SegState.AudioSampleRateOverride, idx)
+						}
+						if r.SegState.AudioChannelLayoutOverride != nil {
+							delete(r.SegState.AudioChannelLayoutOverride, idx)
+						}
 					}
 				}
-			}
-			r.HLSWriteMu.Unlock()
+			})
 
 			logging.Warnf("applied soft codec switch (uid:%s): %s", r.SC.StreamUID, changeReason)
 			continue
@@ -517,11 +526,11 @@ readLoop:
 				"packet processing failure",
 				false,
 				func() {
-					if r.SegState != nil {
-						r.HLSWriteMu.Lock()
-						closeOrAbortSegment(r.SegState, r.SC)
-						r.HLSWriteMu.Unlock()
-					}
+					r.withHLSWriteLock(func() {
+						if r.SegState != nil {
+							closeOrAbortSegment(r.SegState, r.SC)
+						}
+					})
 					for _, h := range r.Handlers {
 						h.Flush(r)
 					}
