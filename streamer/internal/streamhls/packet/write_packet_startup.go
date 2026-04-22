@@ -372,6 +372,7 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 			}
 			if err := hlswriter.StartNewSegment(startSec, inStreams, sc, segState); err != nil {
 				segState.StartPTS = startSec
+				segState.HasStartPTS = true
 				osRemoveSafe(segState.TmpPath)
 				reportStartSegmentFailure(r, segState, sc, startSec, "audio-sync-fallback", err)
 				segState.WaitingAudioSince = time.Now()
@@ -466,6 +467,7 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 
 	if err := hlswriter.StartNewSegment(startSec, inStreams, sc, segState); err != nil {
 		segState.StartPTS = startSec
+		segState.HasStartPTS = true
 		osRemoveSafe(segState.TmpPath)
 		reportStartSegmentFailure(r, segState, sc, startSec, "audio-sync", err)
 		return false

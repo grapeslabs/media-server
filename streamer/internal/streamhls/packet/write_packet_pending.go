@@ -627,6 +627,8 @@ func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hlswriter.
 		if utils.IsNoSpaceErr(err) {
 			osRemoveSafe(segState.TmpPath)
 		}
+		segState.SegmentWriteFailed = true
+		segState.SegmentWriteFailReason = err.Error()
 		hlswriter.CloseCurrentSegment(segState, sc, 0)
 		return
 	}
@@ -734,7 +736,7 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 			pkt.SetPts(units)
 			pkt.SetDts(units)
 			ptsSec := float64(units) * float64(num) / float64(den)
-			if segState.StartPTS > 0 && ptsSec < segState.StartPTS-1e-3 {
+			if hasSegmentStartPTS(segState) && ptsSec < segState.StartPTS-1e-3 {
 				pkt.Unref()
 				pkt.Free()
 				continue

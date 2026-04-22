@@ -1,6 +1,8 @@
 package hlswriter
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -348,6 +350,82 @@ func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
 			t.Fatalf("clean publish must not mark archive discontinuity")
 		}
 	})
+}
+
+func TestCloseCurrentSegmentDropsMuxWriteFailedSegment(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 80.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	state.SegmentWriteFailed = true
+	state.SegmentWriteFailReason = "mux write failed in test"
+
+	CloseCurrentSegment(state, sc, 84.0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("mux-failed segment must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("mux-failed segment must not publish final file, err=%v", err)
+	}
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0 for dropped mux-failed segment", state.CompletedSegments)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("mux-failed segment must arm discontinuity")
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0 for dropped mux-failed segment", len(entries))
+	}
+
+	if playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID); ok && strings.Contains(playlist, "#EXTINF:") {
+		t.Fatalf("mux-failed segment must not publish playlist entry, got:\n%s", playlist)
+	}
+}
+
+func TestStartNewSegmentCleansTmpOnWriteHeaderError(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	inStreams, _, _ := newLifecycleInputStreams(t, false)
+	state := &SegmentState{}
+
+	origWriteHeader := writeSegmentHeader
+	writeSegmentHeader = func(_ *astiav.FormatContext, _ *astiav.Dictionary) error {
+		return fmt.Errorf("forced write header failure")
+	}
+	t.Cleanup(func() {
+		writeSegmentHeader = origWriteHeader
+	})
+
+	err := StartNewSegment(95.5, inStreams, sc, state)
+	if err == nil {
+		t.Fatal("StartNewSegment() expected error when header write fails")
+	}
+	if !state.HasStartPTS || state.StartPTS != 95.5 {
+		t.Fatalf("start pts state = (has=%t start=%.3f), want (true,95.500)", state.HasStartPTS, state.StartPTS)
+	}
+	if state.Ctx != nil || state.File != nil || state.Pb != nil {
+		t.Fatalf("segment resources must remain closed on header failure")
+	}
+
+	var leakedTmp []string
+	walkErr := filepath.WalkDir(sc.OutputDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() && strings.HasSuffix(path, tmpSuffix) {
+			leakedTmp = append(leakedTmp, path)
+		}
+		return nil
+	})
+	if walkErr != nil {
+		t.Fatalf("WalkDir() failed: %v", walkErr)
+	}
+	if len(leakedTmp) != 0 {
+		t.Fatalf("header failure must not leak temp files, leaked=%v", leakedTmp)
+	}
 }
 
 func TestCloseCurrentSegmentOffloadBackendEnqueueCreatesPendingJobAndEvent(t *testing.T) {
