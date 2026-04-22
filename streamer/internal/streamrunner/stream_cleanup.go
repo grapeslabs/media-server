@@ -45,11 +45,21 @@ afterDrain:
 		r.cleanupSegmentStateForTeardown()
 	}
 
+	stopTimeoutsBeforeFlush := CountTranscodeStopTimeouts(r.Handlers)
 	for _, h := range r.Handlers {
 		h.Flush(r)
 	}
+	stopTimeoutsAfterFlush := CountTranscodeStopTimeouts(r.Handlers)
+	transcodeStopTimedOut := stopTimeoutsAfterFlush > stopTimeoutsBeforeFlush
+	if transcodeStopTimedOut {
+		logging.Criticalf(
+			"CleanupStreamRunnerResources: transcode stop timeout detected, skipping destructive input/stream release (uid:%s delta=%d)",
+			r.SC.StreamUID,
+			stopTimeoutsAfterFlush-stopTimeoutsBeforeFlush,
+		)
+	}
 
-	if r.IFC != nil {
+	if r.IFC != nil && !transcodeStopTimedOut {
 		closeFFmpegInput(r.IFC)
 		r.IFC = nil
 	}
@@ -67,8 +77,10 @@ afterDrain:
 
 	r.StreamsMu.Lock()
 	streamCount := len(r.Streams)
-	for _, s := range r.Streams {
-		s.Close()
+	if !transcodeStopTimedOut {
+		for _, s := range r.Streams {
+			s.Close()
+		}
 	}
 	r.Streams = nil
 	r.Generation.Add(1)
@@ -78,7 +90,9 @@ afterDrain:
 	if r.SC != nil && r.SC.EnableHLS && r.SC.StreamUID != "" && atomic.LoadInt32(&r.State) == StateStopping {
 		hlsbitrate.DeleteBitrate(r.SC.StreamUID)
 	}
-	cleanupFFmpegRuntimeForUID(r.SC.StreamUID, r)
+	if !transcodeStopTimedOut {
+		cleanupFFmpegRuntimeForUID(r.SC.StreamUID, r)
+	}
 
 	logging.Debugf("CleanupStreamRunnerResources COMPLETE: freed %d streams (uid:%s)", streamCount, r.SC.StreamUID)
 }

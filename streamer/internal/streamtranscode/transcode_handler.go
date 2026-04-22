@@ -37,6 +37,8 @@ type streamWorker struct {
 	targetCodecID      astiav.CodecID
 	ch                 chan *astiav.Packet
 	stop               chan struct{}
+	done               chan struct{}
+	stopTimedOut       bool
 	wg                 sync.WaitGroup
 	codec              *transcodeCodec
 	inCount            int64
@@ -387,15 +389,15 @@ func (h *TranscodeHandler) Flush(r Runtime) {
 
 	h.mu.Lock()
 	for _, e := range toStop {
+		if cur, ok := h.workers[e.key]; ok && cur == e.w {
+			delete(h.workers, e.key)
+		}
 		if !stopped[e.key] {
 			logging.Errorf("transcode: worker still alive after stop timeout key=%s uid=%s", e.key, streamUID(h.sc, r))
 			if !r.ReconnectRequested() {
 				r.RequestInputReconnectHard(fmt.Sprintf("transcode worker stop timeout key=%s", e.key))
 			}
 			continue
-		}
-		if cur, ok := h.workers[e.key]; ok && cur == e.w {
-			delete(h.workers, e.key)
 		}
 	}
 	h.mu.Unlock()
@@ -428,24 +430,31 @@ func (h *TranscodeHandler) StopTimeouts() int64 {
 func (h *TranscodeHandler) getOrCreateWorker(key string, r Runtime, s *StreamState, targetCodecID astiav.CodecID) *streamWorker {
 	h.mu.Lock()
 	w, ok := h.workers[key]
+	if ok && w.hasStopTimedOut() {
+		delete(h.workers, key)
+		ok = false
+	}
+	if ok && w.s == s && w.targetCodecID == targetCodecID {
+		h.mu.Unlock()
+		return w
+	}
 	if ok {
-		if w.s != s || w.targetCodecID != targetCodecID {
-			logging.Warnf("transcode: detected stale worker for %s (stream/codec changed) - restarting", key)
+		delete(h.workers, key)
+		logging.Warnf("transcode: detected stale worker for %s (stream/codec changed) - restarting", key)
+	}
+	h.mu.Unlock()
+
+	if ok && !h.stopWorker(key, w) && r != nil && !r.ReconnectRequested() {
+		r.RequestInputReconnectHard(fmt.Sprintf("transcode worker stop timeout key=%s", key))
+	}
+
+	h.mu.Lock()
+	if existing, exists := h.workers[key]; exists {
+		if !existing.hasStopTimedOut() && existing.s == s && existing.targetCodecID == targetCodecID {
 			h.mu.Unlock()
-			if !h.stopWorker(key, w) {
-				if r != nil && !r.ReconnectRequested() {
-					r.RequestInputReconnectHard(fmt.Sprintf("transcode worker stop timeout key=%s", key))
-				}
-				return nil
-			}
-			h.mu.Lock()
-			if cur, exists := h.workers[key]; exists && cur == w {
-				delete(h.workers, key)
-			}
-		} else {
-			h.mu.Unlock()
-			return w
+			return existing
 		}
+		delete(h.workers, key)
 	}
 
 	w = &streamWorker{
@@ -457,6 +466,7 @@ func (h *TranscodeHandler) getOrCreateWorker(key string, r Runtime, s *StreamSta
 		targetCodecID: targetCodecID,
 		ch:            make(chan *astiav.Packet, transcodePacketQueueCapacity),
 		stop:          make(chan struct{}),
+		done:          make(chan struct{}),
 	}
 	h.workers[key] = w
 	h.mu.Unlock()
@@ -472,6 +482,7 @@ func (h *TranscodeHandler) getOrCreateWorker(key string, r Runtime, s *StreamSta
 	w.wg.Add(1)
 	go func() {
 		defer w.wg.Done()
+		defer close(w.done)
 		w.loop(h.next)
 		w.freeCodec()
 		logging.Debugf("transcode worker %s stopped - in=%d encoded=%d sent=%d keys=%d",
@@ -495,20 +506,34 @@ func (h *TranscodeHandler) stopWorker(key string, w *streamWorker) bool {
 		close(w.stop)
 	}
 
-	done := make(chan struct{})
-	go func() {
-		w.wg.Wait()
-		close(done)
-	}()
-
 	select {
-	case <-done:
+	case <-w.done:
 		return true
 	case <-time.After(transcodeWorkerStopTimeout):
+		w.markStopTimedOut()
 		atomic.AddInt64(&h.stopTimeouts, 1)
 		logging.Errorf("transcode: worker stop timeout key=%s uid=%s", key, streamUID(h.sc, w.r))
 		return false
 	}
+}
+
+func (w *streamWorker) hasStopTimedOut() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.stopTimedOut
+}
+
+func (w *streamWorker) markStopTimedOut() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.stopTimedOut = true
+	w.r = nil
+	w.mu.Unlock()
 }
 
 func (w *streamWorker) initCodec() error {
@@ -549,6 +574,9 @@ func (w *streamWorker) initCodec() error {
 		enc = w.deps.FindPreferredEncoder(encID)
 	}
 	if enc == nil {
+		if w.deps != nil {
+			w.deps.UnregisterCodecContext(decCtx)
+		}
 		decCtx.Free()
 		return fmt.Errorf("encoder not found for %v", encID)
 	}
@@ -719,23 +747,6 @@ func (w *streamWorker) initCodec() error {
 		}
 	}
 
-	if extra := encCtx.ExtraData(); len(extra) > 0 {
-		w.s.TranscodeExtraData = make([]byte, len(extra))
-		copy(w.s.TranscodeExtraData, extra)
-	} else if encID == astiav.CodecIDAac {
-		sampleRate := int(encCtx.SampleRate())
-		channels := int(encCtx.ChannelLayout().Channels())
-		asc := mediaaudio.BuildAACAudioSpecificConfig(sampleRate, channels)
-		if len(asc) > 0 {
-			w.s.TranscodeExtraData = make([]byte, len(asc))
-			copy(w.s.TranscodeExtraData, asc)
-		}
-	}
-	w.s.TranscodeCodecID = encID
-	if isAudio {
-		w.s.TranscodeSampleRate = int(encCtx.SampleRate())
-		w.s.TranscodeChannelLayout = encCtx.ChannelLayout()
-	}
 	logging.Debugf("transcode: init codec threads dec=%d enc=%d uid:%s idx:%d media=%v",
 		transcodeCodecThreadCount, transcodeCodecThreadCount, streamUID(w.sc, w.r), w.s.InputStream.Index(), w.s.CachedMediaType)
 
@@ -1062,13 +1073,6 @@ func (w *streamWorker) encodeAndDispatchFrame(f *astiav.Frame, next []Handler) e
 		}
 		w.encodedCount++
 
-		if extra := c.encCtx.ExtraData(); len(extra) > 0 {
-			if len(w.s.TranscodeExtraData) == 0 {
-				w.s.TranscodeExtraData = make([]byte, len(extra))
-				copy(w.s.TranscodeExtraData, extra)
-			}
-		}
-
 		c.encPkt.RescaleTs(c.encCtx.TimeBase(), w.s.CachedTimeBase)
 
 		outPts := c.encPkt.Pts()
@@ -1083,6 +1087,8 @@ func (w *streamWorker) encodeAndDispatchFrame(f *astiav.Frame, next []Handler) e
 		if !c.isAudio && utils.IsKeyframeAnnexB(c.encPkt.Data(), c.encID) {
 			w.keyCount++
 		}
+		extra := buildTranscodeExtraData(c)
+
 		w.mu.Lock()
 		if w.transcodeState == nil {
 			ts := *w.s
@@ -1104,9 +1110,9 @@ func (w *streamWorker) encodeAndDispatchFrame(f *astiav.Frame, next []Handler) e
 			ts.InitNALUs = nil
 			ts.SentInitNALUs = false
 			ts.NALULengthSize = 0
-			if len(w.s.TranscodeExtraData) > 0 {
-				ts.TranscodeExtraData = make([]byte, len(w.s.TranscodeExtraData))
-				copy(ts.TranscodeExtraData, w.s.TranscodeExtraData)
+			if len(extra) > 0 {
+				ts.TranscodeExtraData = make([]byte, len(extra))
+				copy(ts.TranscodeExtraData, extra)
 			}
 			w.transcodeState = &ts
 		}
@@ -1116,8 +1122,8 @@ func (w *streamWorker) encodeAndDispatchFrame(f *astiav.Frame, next []Handler) e
 			w.transcodeState.TranscodeSampleRate = int(c.encCtx.SampleRate())
 			w.transcodeState.TranscodeChannelLayout = c.encCtx.ChannelLayout()
 		}
-		if len(w.s.TranscodeExtraData) > 0 {
-			w.transcodeState.TranscodeExtraData = w.s.TranscodeExtraData
+		if len(extra) > 0 {
+			w.transcodeState.TranscodeExtraData = extra
 		}
 		ss := w.transcodeState
 		w.mu.Unlock()
@@ -1139,6 +1145,32 @@ func (w *streamWorker) encodeAndDispatchFrame(f *astiav.Frame, next []Handler) e
 	}
 
 	return nil
+}
+
+func buildTranscodeExtraData(c *transcodeCodec) []byte {
+	if c == nil || c.encCtx == nil {
+		return nil
+	}
+	if extra := c.encCtx.ExtraData(); len(extra) > 0 {
+		out := make([]byte, len(extra))
+		copy(out, extra)
+		return out
+	}
+	if c.encID != astiav.CodecIDAac {
+		return nil
+	}
+	sampleRate := int(c.encCtx.SampleRate())
+	channels := int(c.encCtx.ChannelLayout().Channels())
+	if sampleRate <= 0 || channels <= 0 {
+		return nil
+	}
+	asc := mediaaudio.BuildAACAudioSpecificConfig(sampleRate, channels)
+	if len(asc) == 0 {
+		return nil
+	}
+	out := make([]byte, len(asc))
+	copy(out, asc)
+	return out
 }
 
 func streamUID(sc *config.StreamConfig, r Runtime) string {

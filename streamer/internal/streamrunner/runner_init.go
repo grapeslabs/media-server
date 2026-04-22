@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"videostream/internal/archiveindex"
@@ -25,6 +26,42 @@ const (
 	// Keep queue bounded while still allowing short I/O stalls without immediate packet shedding.
 	hlsPacketQueueCapacity = 480
 )
+
+var ffmpegLogCallbackOnce sync.Once
+
+func ensureFFmpegLogCallbackInstalled() {
+	ffmpegLogCallbackOnce.Do(func() {
+		astiav.SetLogLevel(astiav.LogLevelError)
+		astiav.SetLogCallback(func(c astiav.Classer, l astiav.LogLevel, fmtstr, msg string) {
+			if l > astiav.LogLevelError {
+				return
+			}
+			src := ffmpegSourceLabel(c)
+			uid := ""
+			if r := ffmpegRunnerForClasser(c); r != nil && r.SC != nil {
+				uid = r.SC.StreamUID
+			}
+			if uid == "" && strings.HasPrefix(src, "uid:") {
+				uid = strings.TrimPrefix(src, "uid:")
+				if i := strings.IndexByte(uid, ' '); i >= 0 {
+					uid = uid[:i]
+				}
+			}
+			if isFFmpegBadCseq(msg) {
+				if r := ffmpegRunnerForClasser(c); r != nil {
+					noteFFmpegBadCseq(r, time.Now())
+				}
+			}
+			if shouldLogFFmpegMessage(uid, src, msg) {
+				if src != "" {
+					logging.Warnf("ffmpeg[%s]: %s", src, msg)
+				} else {
+					logging.Warnf("ffmpeg: %s", msg)
+				}
+			}
+		})
+	})
+}
 
 // archiveCleanupLoop periodically triggers archive cleanup in a separate goroutine.
 func archiveCleanupLoop(done <-chan struct{}, sc *config.StreamConfig, depthHours int) {
@@ -136,28 +173,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 	*astiav.FormatContext, map[int]*StreamState, *gortsplib.ServerStream, *gortsplib.ServerStream, *hlswriter.SegmentState, string, error,
 ) {
 	sanitizedInputURL := logging.RedactURLCredentials(sc.InputURL)
-	astiav.SetLogLevel(astiav.LogLevelError)
-	astiav.SetLogCallback(func(c astiav.Classer, l astiav.LogLevel, fmtstr, msg string) {
-		if l <= astiav.LogLevelError {
-			src := ffmpegSourceLabel(c)
-			uid := ""
-			if sc != nil {
-				uid = sc.StreamUID
-			}
-			if isFFmpegBadCseq(msg) {
-				if r := ffmpegRunnerForClasser(c); r != nil {
-					noteFFmpegBadCseq(r, time.Now())
-				}
-			}
-			if shouldLogFFmpegMessage(uid, src, msg) {
-				if src != "" {
-					logging.Warnf("ffmpeg[%s]: %s", src, msg)
-				} else {
-					logging.Warnf("ffmpeg: %s", msg)
-				}
-			}
-		}
-	})
+	ensureFFmpegLogCallbackInstalled()
 
 	preferredRTSPTransport := streamio.DefaultRTSPTransportForInput(sc.InputURL)
 	ifc, activeRTSPTransport, err := streamio.OpenInputWithFallback(sc.InputURL, preferredRTSPTransport)

@@ -49,9 +49,32 @@ func (r *StreamRunner) StreamStates() map[int]*StreamState {
 	}
 	snapshot := make(map[int]*StreamState, len(r.Streams))
 	for idx, state := range r.Streams {
-		snapshot[idx] = state
+		snapshot[idx] = cloneStreamStateSnapshot(state)
 	}
 	return snapshot
+}
+
+func cloneStreamStateSnapshot(s *StreamState) *StreamState {
+	if s == nil {
+		return nil
+	}
+	copyState := *s
+	if len(s.TranscodeExtraData) > 0 {
+		copyState.TranscodeExtraData = append([]byte(nil), s.TranscodeExtraData...)
+	}
+	if len(s.LastVideoParamSetPrefix) > 0 {
+		copyState.LastVideoParamSetPrefix = append([]byte(nil), s.LastVideoParamSetPrefix...)
+	}
+	if len(s.InitNALUs) > 0 {
+		copyState.InitNALUs = make([][]byte, len(s.InitNALUs))
+		for i := range s.InitNALUs {
+			if len(s.InitNALUs[i]) == 0 {
+				continue
+			}
+			copyState.InitNALUs[i] = append([]byte(nil), s.InitNALUs[i]...)
+		}
+	}
+	return &copyState
 }
 
 // LookupStreamState returns the stream state for a given index.

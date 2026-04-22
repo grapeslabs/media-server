@@ -36,7 +36,7 @@ func (t transcodeRuntime) ReconnectRequested() bool {
 	if t.r == nil {
 		return false
 	}
-	return t.r.ReconnectReq.Load() == 1
+	return t.r.ReconnectRequested()
 }
 
 func (t transcodeRuntime) streamRunner() *StreamRunner {
