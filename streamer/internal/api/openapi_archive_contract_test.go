@@ -79,4 +79,7 @@ func TestOpenAPIArchiveDeleteDocuments400(t *testing.T) {
 	if !strings.Contains(deleteBlock, "\"400\":") {
 		t.Fatalf("archive delete operation must document 400 response")
 	}
+	if !strings.Contains(deleteBlock, "\"404\":") {
+		t.Fatalf("archive delete operation must document 404 response")
+	}
 }
