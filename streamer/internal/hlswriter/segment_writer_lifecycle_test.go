@@ -229,6 +229,65 @@ func TestStartNewSegmentInitializesLifecycleState(t *testing.T) {
 	}
 }
 
+func TestStartNewSegmentRestoresLivePlaylistBootstrap(t *testing.T) {
+	sc := &config.StreamConfig{
+		StreamUID:       strings.ReplaceAll(t.Name(), "/", "_"),
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 4,
+	}
+	t.Cleanup(func() {
+		DeleteLivePlaylistSnapshot(sc.StreamUID)
+	})
+
+	idx, err := archiveindex.Acquire(sc.OutputDir)
+	if err != nil {
+		t.Fatalf("archiveindex.Acquire() failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if releaseErr := archiveindex.Release(sc.OutputDir); releaseErr != nil {
+			t.Fatalf("archiveindex.Release() failed: %v", releaseErr)
+		}
+	})
+
+	start := time.Date(2026, 4, 9, 10, 0, 0, 0, time.UTC)
+	relPath := "2026/04/09/10/segment_2026-04-09_10-00-00.ts"
+	if _, err := idx.InsertSegmentLocal(nil, archiveindex.SegmentInsert{
+		StartTime:     start,
+		EndTime:       start.Add(4 * time.Second),
+		DurationMS:    4000,
+		Discontinuity: false,
+		RelativePath:  relPath,
+		SizeBytes:     2048,
+		StorageState:  "local",
+	}); err != nil {
+		t.Fatalf("InsertSegmentLocal() failed: %v", err)
+	}
+	if err := idx.UpsertLiveMediaSequence(nil, 12); err != nil {
+		t.Fatalf("UpsertLiveMediaSequence() failed: %v", err)
+	}
+
+	inStreams, _, _ := newLifecycleInputStreams(t, false)
+	state := &SegmentState{}
+	if err := StartNewSegment(135.233, inStreams, sc, state); err != nil {
+		t.Fatalf("StartNewSegment() failed: %v", err)
+	}
+	defer AbortCurrentSegment(state)
+
+	if !state.Resumed {
+		t.Fatal("StartNewSegment() must restore resumed live playlist state")
+	}
+	if state.MediaSequence != 12 {
+		t.Fatalf("MediaSequence = %d, want 12", state.MediaSequence)
+	}
+	joined := strings.Join(state.LivePlaylist, "\n")
+	if !strings.Contains(joined, relPath) {
+		t.Fatalf("restored playlist missing segment path %q:\n%s", relPath, joined)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatal("restored playlist without trailing discontinuity must arm pending discontinuity")
+	}
+}
+
 func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
 	t.Run("pending discontinuity publishes live playlist and archive", func(t *testing.T) {
 		sc := newLifecycleTestConfig(t, t.Name(), false)

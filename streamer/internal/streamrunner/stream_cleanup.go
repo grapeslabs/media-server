@@ -1,7 +1,9 @@
 package streamrunner
 
 import (
+	"sync/atomic"
 	"videostream/internal/config"
+	"videostream/internal/hlsbitrate"
 	"videostream/internal/hlswriter"
 	"videostream/internal/logging"
 )
@@ -73,6 +75,9 @@ afterDrain:
 	r.StreamsMu.Unlock()
 
 	hlswriter.DeleteLivePlaylistSnapshot(r.SC.StreamUID)
+	if r.SC != nil && r.SC.EnableHLS && r.SC.StreamUID != "" && atomic.LoadInt32(&r.State) == StateStopping {
+		hlsbitrate.DeleteBitrate(r.SC.StreamUID)
+	}
 	cleanupFFmpegRuntimeForUID(r.SC.StreamUID, r)
 
 	logging.Debugf("CleanupStreamRunnerResources COMPLETE: freed %d streams (uid:%s)", streamCount, r.SC.StreamUID)

@@ -74,6 +74,11 @@ var (
 
 const unixSocketFileMode = 0o660
 
+var (
+	archiveRemovalRetryDelay           = 2 * time.Second
+	archiveRemovalStableChecksRequired = 10
+)
+
 // sends a JSON response with the given status code.
 func writeJSON(w http.ResponseWriter, status int, payload interface{}) {
 	w.Header().Set("Content-Type", "application/json")
@@ -523,14 +528,21 @@ func removeArchiveDirOnOutputChangeInBackground(uid, outDir string) {
 }
 
 func removeArchiveDirInBackgroundInternal(uid, outDir string, waitRunnerStop bool) {
-	const retryDelay = 2 * time.Second
-	const stableChecksRequired = 10 // 20s of stable absence
+	retryDelay := archiveRemovalRetryDelay
+	stableChecksRequired := archiveRemovalStableChecksRequired
 
 	absPath, err := filepath.Abs(filepath.Clean(outDir))
 	if err != nil {
 		logging.Errorf("archive removal (bg): failed to resolve path %q for stream:%s: %v", outDir, uid, err)
 		return
 	}
+
+	cfgSnapshot := func() *config.Config {
+		if cm := currentConfigManager(); cm != nil {
+			return cm.GetConfig()
+		}
+		return nil
+	}()
 
 	stableChecks := 0
 	attempt := 0
@@ -547,13 +559,16 @@ func removeArchiveDirInBackgroundInternal(uid, outDir string, waitRunnerStop boo
 
 		wasPresent := pathExists(absPath)
 
-		cm := currentConfigManager()
-		if cm == nil {
+		if cm := currentConfigManager(); cm != nil {
+			if cfg := cm.GetConfig(); cfg != nil {
+				cfgSnapshot = cfg
+			}
+		}
+		if cfgSnapshot == nil {
 			logging.Warnf("archive removal (bg): skip for stream %s: config manager not initialized", uid)
 			return
 		}
-		cfg := cm.GetConfig()
-		removed, skipped, err := removeArchiveDirForDeletedStream(uid, outDir, cfg)
+		removed, skipped, err := removeArchiveDirForDeletedStream(uid, outDir, cfgSnapshot)
 		if skipped {
 			return
 		}

@@ -121,15 +121,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 	ctx.SetPb(ioCtx)
 
 	if state.LivePlaylist == nil {
-		loadLivePlaylistIfExists(state, sc)
-		if sc.ArchiveDisabled {
-			cleanupLiveOnlyStorage(sc, state)
-		}
-		if state.Resumed {
-			if lastNonEmptyLine(state.LivePlaylist) != "#EXT-X-DISCONTINUITY" {
-				state.PendingDiscontinuity = true
-			}
-		}
+		bootstrapLivePlaylistStateLocked(state, sc)
 	}
 
 	state.StreamMap = make(map[int]*astiav.Stream)
@@ -338,6 +330,22 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 
 	logging.Debugf("startNewSegment: start=%.3f hour=%s tmp=%s", state.StartPTS, state.CurrentHourRel, tmpPath)
 	return nil
+}
+
+// bootstrapLivePlaylistStateLocked initializes playlist state for a new segment.
+// Caller must hold the stream-level HLS writer lock.
+func bootstrapLivePlaylistStateLocked(state *SegmentState, sc *config.StreamConfig) {
+	if state == nil || sc == nil || state.LivePlaylist != nil {
+		return
+	}
+
+	loadLivePlaylistIfExists(state, sc)
+	if sc.ArchiveDisabled {
+		cleanupLiveOnlyStorage(sc, state)
+	}
+	if state.Resumed && lastNonEmptyLine(state.LivePlaylist) != "#EXT-X-DISCONTINUITY" {
+		state.PendingDiscontinuity = true
+	}
 }
 
 // finalizes and renames the current segment, updating the playlist.

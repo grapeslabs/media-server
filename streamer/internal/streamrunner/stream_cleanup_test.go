@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 	"videostream/internal/config"
+	"videostream/internal/hlsbitrate"
 	"videostream/internal/hlswriter"
 
 	"github.com/asticode/go-astiav"
@@ -342,5 +343,46 @@ func TestCleanupStreamRunnerResourcesResetsTransientState(t *testing.T) {
 	}
 	if _, ok := hlswriter.GlobalLivePlaylistStore.Load(sc.StreamUID); ok {
 		t.Fatalf("live playlist snapshot must be deleted on stream cleanup for %q", sc.StreamUID)
+	}
+}
+
+func TestCleanupStreamRunnerResourcesDeletesBitrateOnlyOnFinalStop(t *testing.T) {
+	const uid = "uid_cleanup_bitrate"
+
+	now := time.Now()
+	hlsbitrate.ResetBitrateAt(uid, now.Add(-time.Minute))
+	hlsbitrate.AddBitrateSampleAt(uid, 1200, 2, now.Add(-10*time.Second))
+	hlsbitrate.AddBitrateSampleAt(uid, 1600, 2, now.Add(-8*time.Second))
+	hlsbitrate.AddBitrateSampleAt(uid, 2000, 2, now.Add(-6*time.Second))
+	if got := hlsbitrate.GetBitrateKbps(uid); got == 0 {
+		t.Fatal("expected bitrate state to be populated before cleanup")
+	}
+	t.Cleanup(func() {
+		hlsbitrate.DeleteBitrate(uid)
+	})
+
+	stoppingRunner := &StreamRunner{
+		SC:       &config.StreamConfig{StreamUID: uid, EnableHLS: true},
+		SegState: &hlswriter.SegmentState{},
+	}
+	stoppingRunner.State = StateStopping
+	stoppingRunner.CleanupStreamRunnerResources()
+	if got := hlsbitrate.GetBitrateKbps(uid); got != 0 {
+		t.Fatalf("bitrate state must be deleted on final stop, got %d", got)
+	}
+
+	hlsbitrate.ResetBitrateAt(uid, now.Add(-time.Minute))
+	hlsbitrate.AddBitrateSampleAt(uid, 1200, 2, now.Add(-10*time.Second))
+	hlsbitrate.AddBitrateSampleAt(uid, 1600, 2, now.Add(-8*time.Second))
+	hlsbitrate.AddBitrateSampleAt(uid, 2000, 2, now.Add(-6*time.Second))
+
+	reconnectingRunner := &StreamRunner{
+		SC:       &config.StreamConfig{StreamUID: uid, EnableHLS: true},
+		SegState: &hlswriter.SegmentState{},
+	}
+	reconnectingRunner.State = StateReconnecting
+	reconnectingRunner.CleanupStreamRunnerResources()
+	if got := hlsbitrate.GetBitrateKbps(uid); got == 0 {
+		t.Fatal("bitrate state must survive reconnect cleanup")
 	}
 }
