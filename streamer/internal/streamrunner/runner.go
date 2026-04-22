@@ -50,6 +50,7 @@ func (r *StreamRunner) Run() error {
 	if r.SC != nil {
 		inputURL = r.SC.InputURL
 	}
+	sanitizedInputURL := logging.RedactURLCredentials(inputURL)
 	inputPacer := newInputPacer(inputURL)
 
 	reopenInput := func() error {
@@ -59,7 +60,7 @@ func (r *StreamRunner) Run() error {
 		}
 		ifc, selectedTransport, err := streamio.OpenInputWithFallback(r.SC.InputURL, preferredTransport)
 		if err != nil {
-			return fmt.Errorf("reopen input %s: %w", r.SC.InputURL, err)
+			return fmt.Errorf("reopen input %s: %w", sanitizedInputURL, err)
 		}
 		registerFFmpegFormatContext(ifc, r.SC.StreamUID)
 		registerFFmpegFormatContextRunner(ifc, r)

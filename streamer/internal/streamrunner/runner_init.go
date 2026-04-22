@@ -135,6 +135,7 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp.ServerHandler) (
 	*astiav.FormatContext, map[int]*StreamState, *gortsplib.ServerStream, *gortsplib.ServerStream, *hlswriter.SegmentState, string, error,
 ) {
+	sanitizedInputURL := logging.RedactURLCredentials(sc.InputURL)
 	astiav.SetLogLevel(astiav.LogLevelError)
 	astiav.SetLogCallback(func(c astiav.Classer, l astiav.LogLevel, fmtstr, msg string) {
 		if l <= astiav.LogLevelError {
@@ -161,8 +162,8 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 	preferredRTSPTransport := streamio.DefaultRTSPTransportForInput(sc.InputURL)
 	ifc, activeRTSPTransport, err := streamio.OpenInputWithFallback(sc.InputURL, preferredRTSPTransport)
 	if err != nil {
-		logging.Errorf("initStream failed: open input %s: %v", sc.InputURL, err)
-		return nil, nil, nil, nil, nil, "", fmt.Errorf("open input %s: %w", sc.InputURL, err)
+		logging.Errorf("initStream failed: open input %s: %v", sanitizedInputURL, err)
+		return nil, nil, nil, nil, nil, "", fmt.Errorf("open input %s: %w", sanitizedInputURL, err)
 	}
 	if sc != nil {
 		registerFFmpegFormatContext(ifc, sc.StreamUID)
@@ -302,7 +303,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 	if sc.EnableHLS {
 		segState = &hlswriter.SegmentState{}
 	}
-	logging.Infof("starting stream: %s (hls: %t, rtsp: %t)", sc.InputURL, sc.EnableHLS, sc.EnableRTSP)
+	logging.Infof("starting stream: %s (hls: %t, rtsp: %t)", sanitizedInputURL, sc.EnableHLS, sc.EnableRTSP)
 	return ifc, streams, gstreamOriginal, gstreamTranscode, segState, activeRTSPTransport, nil
 }
 
