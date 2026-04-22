@@ -11,6 +11,7 @@ import (
 	"videostream/internal/apihelper"
 	"videostream/internal/archivestorage"
 	"videostream/internal/config"
+	"videostream/internal/hlsarchive"
 	"videostream/internal/hlswriter"
 	"videostream/internal/logging"
 	"videostream/internal/offload"
@@ -69,6 +70,7 @@ func main() {
 		})
 	})
 	archivestorage.DefaultResolver = resolver
+	hlsarchive.SetStorageResolver(resolver)
 	if err := stream.Run(cfg); err != nil {
 		logging.Fatalf("run failed: %v", err)
 	}

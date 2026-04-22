@@ -52,8 +52,11 @@ func setCleanupResolver(t *testing.T, remotes ...archivestorage.WritableBackend)
 	t.Helper()
 	prevResolver := archivestorage.DefaultResolver
 	local := &cleanupDeleteBackend{name: archiveindex.LocalBackendName}
-	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(local, remotes...)
+	resolver := archivestorage.NewWritableResolver(local, remotes...)
+	archivestorage.DefaultResolver = resolver
+	SetStorageResolver(resolver)
 	t.Cleanup(func() {
+		SetStorageResolver(nil)
 		archivestorage.DefaultResolver = prevResolver
 	})
 }
