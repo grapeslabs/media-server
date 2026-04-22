@@ -287,6 +287,28 @@ func newTestS3Backend(t *testing.T, client s3API) *S3Backend {
 }
 
 func TestS3BackendOpen(t *testing.T) {
+	t.Run("payload over read limit returns error", func(t *testing.T) {
+		prevLimit := maxRemoteOpenReadBytes
+		maxRemoteOpenReadBytes = 4
+		t.Cleanup(func() {
+			maxRemoteOpenReadBytes = prevLimit
+		})
+
+		backend := newTestS3Backend(t, &fakeS3Client{
+			getFn: func(context.Context, *s3.GetObjectInput) (*s3.GetObjectOutput, error) {
+				return &s3.GetObjectOutput{
+					Body:          io.NopCloser(bytes.NewReader([]byte("payload"))),
+					ContentLength: aws.Int64(7),
+				}, nil
+			},
+		})
+
+		_, err := backend.Open(nil, ObjectRef{ObjectKey: "segment.ts"})
+		if err == nil || !strings.Contains(err.Error(), "exceeds read limit") {
+			t.Fatalf("Open() error = %v, want read limit violation", err)
+		}
+	})
+
 	notFoundBackend := newTestS3Backend(t, &fakeS3Client{
 		getFn: func(context.Context, *s3.GetObjectInput) (*s3.GetObjectOutput, error) {
 			return nil, &testAPIError{code: "NoSuchKey", msg: "not found", status: 404}

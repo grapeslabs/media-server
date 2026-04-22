@@ -2,6 +2,7 @@ package archivestorage
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -9,6 +10,8 @@ import (
 )
 
 var ErrNotFound = errors.New("segment not found")
+
+var maxRemoteOpenReadBytes int64 = 256 * 1024 * 1024
 
 type retryableError interface {
 	Retryable() bool
@@ -60,6 +63,44 @@ func IsRetryable(err error) bool {
 		return marked.Retryable()
 	}
 	return false
+}
+
+func readRemotePayloadBounded(r io.Reader) ([]byte, error) {
+	if r == nil {
+		return nil, fmt.Errorf("nil reader")
+	}
+
+	limit := maxRemoteOpenReadBytes
+	if limit <= 0 {
+		limit = 256 * 1024 * 1024
+	}
+
+	limited := &io.LimitedReader{
+		R: r,
+		N: limit + 1,
+	}
+	payload, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(payload)) > limit {
+		return nil, fmt.Errorf("remote payload exceeds read limit: max_bytes=%d", limit)
+	}
+	return payload, nil
+}
+
+func validateRemotePayloadSize(sizeBytes int64) error {
+	if sizeBytes <= 0 {
+		return nil
+	}
+	limit := maxRemoteOpenReadBytes
+	if limit <= 0 {
+		limit = 256 * 1024 * 1024
+	}
+	if sizeBytes > limit {
+		return fmt.Errorf("remote payload exceeds read limit: size_bytes=%d max_bytes=%d", sizeBytes, limit)
+	}
+	return nil
 }
 
 type SegmentObject struct {

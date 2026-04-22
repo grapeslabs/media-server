@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"sort"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"videostream/internal/archiveindex"
 	"videostream/internal/archivestorage"
 	"videostream/internal/config"
+	"videostream/internal/logging"
 )
 
 const defaultLeaseTTL = 10 * time.Minute
@@ -423,7 +423,7 @@ func (d *Dispatcher) executeStream(key string) {
 
 	store, err := d.acquireStore(registration.config.OutputDir)
 	if err != nil {
-		log.Printf("[WARN] offload.dispatcher.store_open_failed stream_uid=%s output_dir=%s err=%v",
+		logging.Warnf("offload.dispatcher.store_open_failed stream_uid=%s output_dir=%s err=%v",
 			registration.config.StreamUID,
 			registration.config.OutputDir,
 			err,
@@ -449,7 +449,7 @@ func (d *Dispatcher) executeStream(key string) {
 		now = d.now().UTC()
 		jobs, claimErr := store.ClaimDueOffloadJobs(context.Background(), now, claimLimit, d.leaseOwner, d.leaseTTL)
 		if claimErr != nil {
-			log.Printf("[WARN] offload.dispatcher.claim_due_failed stream_uid=%s output_dir=%s claim_limit=%d err=%v",
+			logging.Warnf("offload.dispatcher.claim_due_failed stream_uid=%s output_dir=%s claim_limit=%d err=%v",
 				registration.config.StreamUID,
 				registration.config.OutputDir,
 				claimLimit,
@@ -669,7 +669,7 @@ func (d *Dispatcher) executeRetentionTransitions(store ArchiveIndexStore, sc con
 
 	candidates, err := store.ListRetentionTransitionCandidates(context.Background(), verifiedBefore, d.pendingLimit)
 	if err != nil {
-		log.Printf("[WARN] offload.dispatcher.retention_candidates_failed stream_uid=%s output_dir=%s retention_hours=%d err=%v",
+		logging.Warnf("offload.dispatcher.retention_candidates_failed stream_uid=%s output_dir=%s retention_hours=%d err=%v",
 			sc.StreamUID,
 			sc.OutputDir,
 			retentionHours,
@@ -684,7 +684,7 @@ func (d *Dispatcher) executeRetentionTransitions(store ArchiveIndexStore, sc con
 		candidate := candidates[i]
 		remoteReady, verifyErr := d.verifyRemoteRetentionCandidate(store, sc, candidate)
 		if verifyErr != nil {
-			log.Printf("[WARN] offload.dispatcher.retention_remote_verify_failed stream_uid=%s output_dir=%s segment_id=%d rel_path=%s err=%v",
+			logging.Warnf("offload.dispatcher.retention_remote_verify_failed stream_uid=%s output_dir=%s segment_id=%d rel_path=%s err=%v",
 				sc.StreamUID,
 				sc.OutputDir,
 				candidate.SegmentID,
@@ -694,7 +694,7 @@ func (d *Dispatcher) executeRetentionTransitions(store ArchiveIndexStore, sc con
 			continue
 		}
 		if !remoteReady {
-			log.Printf("[WARN] offload.dispatcher.retention_remote_missing stream_uid=%s output_dir=%s segment_id=%d rel_path=%s",
+			logging.Warnf("offload.dispatcher.retention_remote_missing stream_uid=%s output_dir=%s segment_id=%d rel_path=%s",
 				sc.StreamUID,
 				sc.OutputDir,
 				candidate.SegmentID,
@@ -704,7 +704,7 @@ func (d *Dispatcher) executeRetentionTransitions(store ArchiveIndexStore, sc con
 		}
 		localPath, resolveErr := archivestorage.ResolveLocalSegmentPath(sc.OutputDir, candidate.RelativePath)
 		if resolveErr != nil {
-			log.Printf("[WARN] offload.dispatcher.retention_resolve_path_failed stream_uid=%s output_dir=%s segment_id=%d rel_path=%s err=%v",
+			logging.Warnf("offload.dispatcher.retention_resolve_path_failed stream_uid=%s output_dir=%s segment_id=%d rel_path=%s err=%v",
 				sc.StreamUID,
 				sc.OutputDir,
 				candidate.SegmentID,
@@ -715,7 +715,7 @@ func (d *Dispatcher) executeRetentionTransitions(store ArchiveIndexStore, sc con
 		}
 		removeErr := os.Remove(localPath)
 		if removeErr != nil && !os.IsNotExist(removeErr) {
-			log.Printf("[WARN] offload.dispatcher.retention_delete_local_failed stream_uid=%s output_dir=%s segment_id=%d path=%s err=%v",
+			logging.Warnf("offload.dispatcher.retention_delete_local_failed stream_uid=%s output_dir=%s segment_id=%d path=%s err=%v",
 				sc.StreamUID,
 				sc.OutputDir,
 				candidate.SegmentID,
@@ -726,7 +726,7 @@ func (d *Dispatcher) executeRetentionTransitions(store ArchiveIndexStore, sc con
 		}
 
 		if err := store.CompleteRetentionTransition(context.Background(), candidate.SegmentID); err != nil {
-			log.Printf("[WARN] offload.dispatcher.retention_transition_failed stream_uid=%s output_dir=%s segment_id=%d err=%v",
+			logging.Warnf("offload.dispatcher.retention_transition_failed stream_uid=%s output_dir=%s segment_id=%d err=%v",
 				sc.StreamUID,
 				sc.OutputDir,
 				candidate.SegmentID,
@@ -810,7 +810,7 @@ func (d *Dispatcher) markJobFailure(store ArchiveIndexStore, sc config.StreamCon
 	retryable := archivestorage.IsRetryable(err)
 	result, markErr := store.MarkOffloadJobRetry(context.Background(), job.ID, reason, retryable, now)
 	if markErr != nil {
-		log.Printf("[WARN] offload.dispatcher.mark_retry_failed stream_uid=%s output_dir=%s segment_id=%d backend=%s attempts=%d last_error=%s retryable=%t persist_err=%v",
+		logging.Warnf("offload.dispatcher.mark_retry_failed stream_uid=%s output_dir=%s segment_id=%d backend=%s attempts=%d last_error=%s retryable=%t persist_err=%v",
 			sc.StreamUID,
 			sc.OutputDir,
 			job.SegmentID,
@@ -822,7 +822,7 @@ func (d *Dispatcher) markJobFailure(store ArchiveIndexStore, sc config.StreamCon
 		)
 		return
 	}
-	log.Printf("[WARN] offload.dispatcher.job_failed stream_uid=%s output_dir=%s segment_id=%d backend=%s attempts=%d next_retry_at=%s state=%s retryable=%t last_error=%s",
+	logging.Warnf("offload.dispatcher.job_failed stream_uid=%s output_dir=%s segment_id=%d backend=%s attempts=%d next_retry_at=%s state=%s retryable=%t last_error=%s",
 		sc.StreamUID,
 		sc.OutputDir,
 		job.SegmentID,
@@ -894,7 +894,7 @@ func (d *Dispatcher) emitSummary() {
 
 		store, err := d.acquireStore(sc.OutputDir)
 		if err != nil {
-			log.Printf("[WARN] offload.dispatcher.status_summary_store_open_failed stream_uid=%s output_dir=%s segment_id=0 backend=%s attempts=0 last_error=%s",
+			logging.Warnf("offload.dispatcher.status_summary_store_open_failed stream_uid=%s output_dir=%s segment_id=0 backend=%s attempts=0 last_error=%s",
 				sc.StreamUID,
 				sc.OutputDir,
 				backendName,
@@ -905,7 +905,7 @@ func (d *Dispatcher) emitSummary() {
 		rows, listErr := store.ListOffloadStatusByBackend(context.Background(), now)
 		_ = d.releaseStore(sc.OutputDir)
 		if listErr != nil {
-			log.Printf("[WARN] offload.dispatcher.status_summary_query_failed stream_uid=%s output_dir=%s segment_id=0 backend=%s attempts=0 last_error=%s",
+			logging.Warnf("offload.dispatcher.status_summary_query_failed stream_uid=%s output_dir=%s segment_id=0 backend=%s attempts=0 last_error=%s",
 				sc.StreamUID,
 				sc.OutputDir,
 				backendName,
@@ -971,7 +971,7 @@ func (d *Dispatcher) emitSummary() {
 			errorRate = float64(throughput.Failed) * 100 / float64(attempts)
 		}
 
-		log.Printf("[INFO] offload.dispatcher.status_summary backend=%s backlog=%d pending=%d retry_wait=%d degraded=%d retry_due=%d error_rows=%d throughput_ok=%d throughput_failed=%d error_rate_pct=%.2f interval_sec=%d",
+		logging.Infof("offload.dispatcher.status_summary backend=%s backlog=%d pending=%d retry_wait=%d degraded=%d retry_due=%d error_rows=%d throughput_ok=%d throughput_failed=%d error_rate_pct=%.2f interval_sec=%d",
 			backendName,
 			backlog,
 			status.PendingBacklog,

@@ -174,7 +174,11 @@ func deleteRemotePayloadWithRetryCap(sc *config.StreamConfig, idx *archiveindex.
 		return true, nil
 	}
 
-	delErr := archivestorage.DefaultResolver.DeleteWithHints(sc, archivestorage.OpenRequest{
+	resolver := activeStorageResolver()
+	if resolver == nil {
+		return false, fmt.Errorf("storage resolver is not configured")
+	}
+	delErr := resolver.DeleteWithHints(sc, archivestorage.OpenRequest{
 		RelativePath: seg.RelativePath,
 		Hints:        []archivestorage.BackendHint{hint},
 	})

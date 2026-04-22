@@ -226,7 +226,13 @@ func (b *S3Backend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObject
 	}
 	defer output.Body.Close()
 
-	body, err := io.ReadAll(output.Body)
+	if output.ContentLength != nil {
+		if err := validateRemotePayloadSize(*output.ContentLength); err != nil {
+			return nil, b.wrapS3Error("open", key, err)
+		}
+	}
+
+	body, err := readRemotePayloadBounded(output.Body)
 	if err != nil {
 		return nil, b.wrapS3Error("open", key, err)
 	}

@@ -249,7 +249,7 @@ func (b *FTPBackend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObjec
 		}
 		return nil, b.wrapFTPError("open", key, err)
 	}
-	payload, readErr := io.ReadAll(reader)
+	payload, readErr := readRemotePayloadBounded(reader)
 	closeErr := reader.Close()
 	if readErr == nil {
 		readErr = closeErr
