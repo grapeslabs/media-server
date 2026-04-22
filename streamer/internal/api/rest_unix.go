@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -258,6 +257,11 @@ func handleAddStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	expectedRevision := cm.CurrentStreamRevision(stored.StreamUID)
 	if err := cm.SaveToDisk(); err != nil {
 		logging.Errorf("api.stream.add save_config_err uid=%s remote=%s err=%v", uid, r.RemoteAddr, err)
+		if removed := cm.RemoveStream(stored.StreamUID); !removed {
+			logging.Errorf("api.stream.add rollback_remove_failed uid=%s remote=%s", uid, r.RemoteAddr)
+		}
+		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "failed to persist config"})
+		return
 	}
 	if isNew {
 		go apihelper.StartStreamWithSnapshot(cm, stored, expectedRevision)
@@ -425,6 +429,11 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 	expectedRevision := cm.CurrentStreamRevision(stored.StreamUID)
 	if err := cm.SaveToDisk(); err != nil {
 		logging.Errorf("api.stream.update save_config_err uid=%s remote=%s err=%v", input.StreamUID, r.RemoteAddr, err)
+		if _, _, rollbackErr := cm.SaveStream(prev, apihelper.StreamSaveModeUpdateReplace); rollbackErr != nil {
+			logging.Errorf("api.stream.update rollback_restore_failed uid=%s remote=%s err=%v", input.StreamUID, r.RemoteAddr, rollbackErr)
+		}
+		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "failed to persist config"})
+		return
 	}
 	syncOffloadStreamRegistration(stored)
 	go apihelper.StartStreamWithSnapshot(cm, stored, expectedRevision)
@@ -454,19 +463,11 @@ func handleDeleteStreamHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "stream_uid required"})
 			return
 		}
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			logging.Debugf("api.stream.del body_read_err remote=%s err=%v", r.RemoteAddr, err)
+		if err := readJSONBody(r, &in); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json"})
+			return
 		}
-		if len(bytes.TrimSpace(body)) > 0 {
-			tmpReq := r.Clone(r.Context())
-			tmpReq.Body = io.NopCloser(bytes.NewReader(body))
-			if err := readJSONBody(tmpReq, &in); err != nil {
-				writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json"})
-				return
-			}
-			uid = in.StreamUID
-		}
+		uid = in.StreamUID
 	}
 	if uid == "" {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "stream_uid required"})
@@ -477,21 +478,31 @@ func handleDeleteStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sc, scFound := cm.FindStreamByUID(uid)
-	var outDir string
-	if scFound {
-		outDir = sc.OutputDir
+	if !scFound {
+		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
+		return
 	}
-	syncOffloadStreamRemoval(uid, outDir)
+	var outDir string
+	outDir = sc.OutputDir
+	removed := cm.RemoveStream(uid)
+	if !removed {
+		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
+		return
+	}
+	if err := cm.SaveToDisk(); err != nil {
+		logging.Errorf("api.stream.del save_config_err uid=%s remote=%s err=%v", uid, r.RemoteAddr, err)
+		if _, _, rollbackErr := cm.SaveStream(sc, apihelper.StreamSaveModeAdd); rollbackErr != nil {
+			logging.Errorf("api.stream.del rollback_restore_failed uid=%s remote=%s err=%v", uid, r.RemoteAddr, rollbackErr)
+		}
+		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "failed to persist config"})
+		return
+	}
 
+	syncOffloadStreamRemoval(uid, outDir)
 	if sf := currentStreamFactory(); sf != nil {
 		sf.RemoveCompletely(uid)
 	}
 	hlsbitrate.DeleteBitrate(uid)
-
-	cm.RemoveStream(uid)
-	if err := cm.SaveToDisk(); err != nil {
-		logging.Errorf("api.stream.del save_config_err uid=%s remote=%s err=%v", uid, r.RemoteAddr, err)
-	}
 
 	if outDir != "" {
 		go removeArchiveDirInBackground(uid, outDir)
