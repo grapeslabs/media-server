@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -17,6 +16,7 @@ import (
 	"strings"
 	"time"
 	"videostream/internal/archivestorage"
+	"videostream/internal/hlswriter"
 	"videostream/internal/logging"
 
 	"videostream/internal/config"
@@ -116,13 +116,13 @@ func splitUIDAndRest(path string) (uid, rest string) {
 
 // serves the current live HLS manifest for a stream.
 func handleLiveManifest(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig) {
-	data, err := os.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
-	if err != nil {
-		logging.Debugf("timeshift.live.missing uid=%s err=%v", sc.StreamUID, err)
+	content, ok := hlswriter.LoadLiveManifestContent(sc)
+	if !ok {
+		logging.Debugf("timeshift.live.missing uid=%s", sc.StreamUID)
 		http.Error(w, "Live manifest not found", http.StatusNotFound)
 		return
 	}
-	serveM3u8(w, string(data))
+	serveM3u8(w, content)
 }
 
 func handleTimeshiftRel(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, sub string) {
@@ -150,11 +150,7 @@ func handleTimeshiftRel(w http.ResponseWriter, r *http.Request, sc *config.Strea
 		end = start + 60
 	}
 
-	baseData, err := os.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
-	if err != nil {
-		logging.Debugf("timeshift.timeshift_rel.base_manifest_read uid=%s err=%v", sc.StreamUID, err)
-	}
-	m3u8 := buildFilteredManifest(sc, string(baseData), start, end, 4, 10, true)
+	m3u8 := buildFilteredManifest(sc, start, end, 4, 10, true)
 	if m3u8 == "" {
 		logging.Debugf("timeshift.timeshift_rel.no_segments uid=%s offset=%d", sc.StreamUID, offset)
 		http.Error(w, "No segments found in the requested time range", http.StatusNotFound)
@@ -169,12 +165,7 @@ func handleFilteredManifest(w http.ResponseWriter, r *http.Request, sc *config.S
 		http.Error(w, "archive disabled", http.StatusBadRequest)
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
-	base := ""
-	if err == nil {
-		base = string(data)
-	}
-	m3u8 := buildFilteredManifest(sc, base, ts, ts+int64(dur), 0, sc.SegmentDuration, false)
+	m3u8 := buildFilteredManifest(sc, ts, ts+int64(dur), 0, sc.SegmentDuration, false)
 	if m3u8 == "" {
 		logging.Debugf("timeshift.filtered.no_segments uid=%s ts=%d dur=%d", sc.StreamUID, ts, dur)
 		http.Error(w, "No segments in the requested time range", http.StatusNotFound)
@@ -184,7 +175,7 @@ func handleFilteredManifest(w http.ResponseWriter, r *http.Request, sc *config.S
 }
 
 // constructs a continuous HLS playlist from archived segments.
-func buildFilteredManifest(sc *config.StreamConfig, baseManifest string, startTs, endTs int64, maxSegs, forceTarget int, isLive bool) string {
+func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSegs, forceTarget int, isLive bool) string {
 	enableGapTags := true
 	if cm := currentConfigManager(); cm != nil {
 		enableGapTags = cm.GetConfig().HLSGapTags

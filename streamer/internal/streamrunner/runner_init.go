@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"videostream/internal/archiveindex"
@@ -75,7 +76,7 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 	}
 
 	var idx *archiveindex.Store
-	if sc.EnableHLS && !sc.ArchiveDisabled {
+	if sc.EnableHLS && strings.TrimSpace(sc.OutputDir) != "" {
 		idx, err = archiveindex.Acquire(sc.OutputDir)
 		if err != nil {
 			return nil, fmt.Errorf("open archive index for stream %s: %w", sc.StreamUID, err)

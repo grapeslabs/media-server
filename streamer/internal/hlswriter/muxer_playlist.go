@@ -34,38 +34,18 @@ func lastNonEmptyLine(lines []string) string {
 }
 
 func loadLivePlaylistIfExists(seg *SegmentState, sc *config.StreamConfig) {
-	if seg == nil || sc == nil || sc.OutputDir == "" {
+	if seg == nil || sc == nil {
 		return
 	}
-	playlistPath := filepath.Join(sc.OutputDir, "index.m3u8")
-	data, err := os.ReadFile(playlistPath)
-	if err != nil {
-		InitLivePlaylist(seg, sc.SegmentDuration)
-		seg.Resumed = false
+	if restoreLivePlaylistFromStoreOrIndex(seg, sc) {
+		headerEnd := findFirstExtinfIndex(seg.LivePlaylist)
+		seg.LivePlaylist = cleanDiscontinuities(seg.LivePlaylist, headerEnd)
+		ensureLiveTargetDuration(seg, sc)
+		seg.Resumed = true
 		return
 	}
-	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	trimmed := make([]string, 0, len(lines))
-	for _, l := range lines {
-		if l == "" {
-			continue
-		}
-		trimmed = append(trimmed, l)
-	}
-	headerEnd := findFirstExtinfIndex(trimmed)
-	cleaned := cleanDiscontinuities(trimmed, headerEnd)
-	seg.LivePlaylist = cleaned
-	seg.Resumed = true
-
-	for _, l := range cleaned {
-		if strings.HasPrefix(l, "#EXT-X-MEDIA-SEQUENCE:") {
-			var seq int64
-			if _, err := fmt.Sscanf(l, "#EXT-X-MEDIA-SEQUENCE:%d", &seq); err == nil {
-				seg.MediaSequence = seq
-			}
-			break
-		}
-	}
+	InitLivePlaylist(seg, sc.SegmentDuration)
+	seg.Resumed = false
 }
 
 func findFirstExtinfIndex(pl []string) int {
@@ -288,28 +268,15 @@ func buildHourRel(t time.Time) string {
 	return fmt.Sprintf("%04d/%02d/%02d/%02d", year, int(month), day, hour)
 }
 
-// saves the live HLS manifest to disk atomically.
+// updates the live HLS manifest snapshot in memory.
 func WriteLivePlaylist(seg *SegmentState, sc *config.StreamConfig) {
-	if seg == nil || sc == nil || sc.OutputDir == "" {
+	if seg == nil || sc == nil {
 		return
 	}
-	if !dirExists(sc.OutputDir) {
+	if strings.TrimSpace(sc.StreamUID) == "" {
 		return
 	}
 	ensureLiveTargetDuration(seg, sc)
-	playlistPath := filepath.Join(sc.OutputDir, "index.m3u8")
-	content := strings.Join(seg.LivePlaylist, "\n") + "\n"
-
-	tmp := playlistPath + tmpSuffix
-	if err := os.WriteFile(tmp, []byte(content), 0644); err != nil {
-		logging.Errorf("hls.playlist.write_tmp_err uid=%s path=%s tmp=%s err=%v", sc.StreamUID, playlistPath, tmp, err)
-		_ = os.Remove(tmp)
-		return
-	}
-	if err := os.Rename(tmp, playlistPath); err != nil {
-		logging.Errorf("hls.playlist.rename_err uid=%s path=%s tmp=%s err=%v", sc.StreamUID, playlistPath, tmp, err)
-		_ = os.Remove(tmp)
-		return
-	}
-	logging.Debugf("hls.playlist.updated uid=%s path=%s", sc.StreamUID, playlistPath)
+	GlobalLivePlaylistStore.Store(sc.StreamUID, seg.LivePlaylist, seg.MediaSequence)
+	logging.Debugf("hls.playlist.updated uid=%s source=memory", sc.StreamUID)
 }

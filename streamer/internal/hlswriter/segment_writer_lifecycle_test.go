@@ -32,8 +32,13 @@ func newLifecycleTestPacket(t *testing.T, payload []byte) *astiav.Packet {
 func newLifecycleTestConfig(t *testing.T, name string, archiveDisabled bool) *config.StreamConfig {
 	t.Helper()
 
+	streamUID := strings.ReplaceAll(name, "/", "_")
+	t.Cleanup(func() {
+		DeleteLivePlaylistSnapshot(streamUID)
+	})
+
 	return &config.StreamConfig{
-		StreamUID:       strings.ReplaceAll(name, "/", "_"),
+		StreamUID:       streamUID,
 		OutputDir:       t.TempDir(),
 		SegmentDuration: 4,
 		ArchiveDisabled: archiveDisabled,
@@ -259,12 +264,10 @@ func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
 			t.Fatalf("segment counters and start flags must reset after publish")
 		}
 
-		playlistPath := filepath.Join(sc.OutputDir, "index.m3u8")
-		playlistData, err := os.ReadFile(playlistPath)
-		if err != nil {
-			t.Fatalf("ReadFile(%q) failed: %v", playlistPath, err)
+		playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID)
+		if !ok {
+			t.Fatalf("live playlist snapshot missing for stream %q", sc.StreamUID)
 		}
-		playlist := string(playlistData)
 		if !strings.Contains(playlist, "#EXT-X-DISCONTINUITY\n#EXTINF:4.000,") {
 			t.Fatalf("playlist must include discontinuity before published segment, got:\n%s", playlist)
 		}
@@ -297,12 +300,12 @@ func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
 		CloseCurrentSegment(state, sc, 24.0)
 
 		finalPath := strings.TrimSuffix(tmpPath, tmpSuffix)
-		playlistData, err := os.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
-		if err != nil {
-			t.Fatalf("ReadFile(index.m3u8) failed: %v", err)
+		playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID)
+		if !ok {
+			t.Fatalf("live playlist snapshot missing for stream %q", sc.StreamUID)
 		}
-		if !strings.Contains(string(playlistData), "#EXT-X-DISCONTINUITY") {
-			t.Fatalf("codec signature change must force discontinuity, got:\n%s", string(playlistData))
+		if !strings.Contains(playlist, "#EXT-X-DISCONTINUITY") {
+			t.Fatalf("codec signature change must force discontinuity, got:\n%s", playlist)
 		}
 
 		entries := loadArchiveEntries(t, state, sc)
@@ -326,11 +329,10 @@ func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
 		CloseCurrentSegment(state, sc, 34.0)
 
 		finalPath := strings.TrimSuffix(tmpPath, tmpSuffix)
-		playlistData, err := os.ReadFile(filepath.Join(sc.OutputDir, "index.m3u8"))
-		if err != nil {
-			t.Fatalf("ReadFile(index.m3u8) failed: %v", err)
+		playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID)
+		if !ok {
+			t.Fatalf("live playlist snapshot missing for stream %q", sc.StreamUID)
 		}
-		playlist := string(playlistData)
 		if strings.Contains(playlist, "#EXT-X-DISCONTINUITY") {
 			t.Fatalf("clean publish must not add discontinuity marker, got:\n%s", playlist)
 		}

@@ -9,7 +9,7 @@ func (r *StreamRunner) CloseArchiveResources() {
 	if r == nil || r.SC == nil {
 		return
 	}
-	if !r.SC.EnableHLS || r.SC.ArchiveDisabled || r.SC.OutputDir == "" {
+	if !r.SC.EnableHLS || r.SC.OutputDir == "" {
 		return
 	}
 	if err := archiveindex.Release(r.SC.OutputDir); err != nil {

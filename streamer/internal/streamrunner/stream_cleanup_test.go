@@ -2,7 +2,6 @@ package streamrunner
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +249,7 @@ func TestCleanupStreamRunnerResourcesResetsTransientState(t *testing.T) {
 		},
 	}
 	runner.Generation.Store(7)
+	hlswriter.GlobalLivePlaylistStore.Store(sc.StreamUID, []string{"#EXTM3U"}, 0)
 
 	runner.CleanupStreamRunnerResources()
 
@@ -340,8 +340,7 @@ func TestCleanupStreamRunnerResourcesResetsTransientState(t *testing.T) {
 	if firstStream.InputStream != nil || secondStream.InputStream != nil {
 		t.Fatalf("stream close must clear input stream pointers")
 	}
-	playlistPath := filepath.Join(sc.OutputDir, "index.m3u8")
-	if _, err := os.Stat(playlistPath); err == nil {
-		t.Fatalf("cleanup abort path must not publish a playlist at %q", playlistPath)
+	if _, ok := hlswriter.GlobalLivePlaylistStore.Load(sc.StreamUID); ok {
+		t.Fatalf("live playlist snapshot must be deleted on stream cleanup for %q", sc.StreamUID)
 	}
 }
