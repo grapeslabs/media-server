@@ -38,9 +38,9 @@ func TestHandleCameraScanStartAndStatus(t *testing.T) {
 	m := newCameraScanTestManager(t)
 	defer m.Stop()
 
-	prev := GlobalCameraScanManager
-	GlobalCameraScanManager = m
-	defer func() { GlobalCameraScanManager = prev }()
+	prev := getCameraScanManager()
+	setCameraScanManager(m)
+	defer setCameraScanManager(prev)
 
 	body := []byte(`{"networkRange":"127.0.0.1"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/camera-scan/start", bytes.NewReader(body))
@@ -78,9 +78,9 @@ func TestHandleCameraScanStartInvalidRange(t *testing.T) {
 	m := newCameraScanTestManager(t)
 	defer m.Stop()
 
-	prev := GlobalCameraScanManager
-	GlobalCameraScanManager = m
-	defer func() { GlobalCameraScanManager = prev }()
+	prev := getCameraScanManager()
+	setCameraScanManager(m)
+	defer setCameraScanManager(prev)
 
 	body := []byte(`{"networkRange":"999.999.999.999"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/camera-scan/start", bytes.NewReader(body))
@@ -95,9 +95,9 @@ func TestHandleCameraScanCancelUnknown(t *testing.T) {
 	m := newCameraScanTestManager(t)
 	defer m.Stop()
 
-	prev := GlobalCameraScanManager
-	GlobalCameraScanManager = m
-	defer func() { GlobalCameraScanManager = prev }()
+	prev := getCameraScanManager()
+	setCameraScanManager(m)
+	defer setCameraScanManager(prev)
 
 	body := []byte(`{"scan_id":"scan_missing"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/camera-scan/cancel", bytes.NewReader(body))
@@ -112,9 +112,9 @@ func TestHandleCameraScanScreenshotNotFound(t *testing.T) {
 	m := newCameraScanTestManager(t)
 	defer m.Stop()
 
-	prev := GlobalCameraScanManager
-	GlobalCameraScanManager = m
-	defer func() { GlobalCameraScanManager = prev }()
+	prev := getCameraScanManager()
+	setCameraScanManager(m)
+	defer setCameraScanManager(prev)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/camera-scan/screenshot?scan_id=scan1&camera_id=cam1", nil)
 	rr := httptest.NewRecorder()

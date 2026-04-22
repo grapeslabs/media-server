@@ -15,7 +15,7 @@ func setupArchiveContractEnv(t *testing.T) func() {
 	t.Helper()
 
 	prevCfgMgr := apihelper.GlobalConfigManager
-	prevArchiveMgr := GlobalArchiveManager
+	prevArchiveMgr := getArchiveManager()
 
 	base := t.TempDir()
 	cfg := &config.Config{
@@ -32,10 +32,10 @@ func setupArchiveContractEnv(t *testing.T) func() {
 	if err := apihelper.InitConfigManager(filepath.Join(base, "config.toml"), cfg); err != nil {
 		t.Fatalf("InitConfigManager() failed: %v", err)
 	}
-	GlobalArchiveManager = archive.NewManager(cfg)
+	setArchiveManager(archive.NewManager(cfg))
 
 	return func() {
-		GlobalArchiveManager = prevArchiveMgr
+		setArchiveManager(prevArchiveMgr)
 		apihelper.GlobalConfigManager = prevCfgMgr
 	}
 }
@@ -95,7 +95,7 @@ func TestArchiveStatusIsScopedByStreamUID(t *testing.T) {
 	cleanup := setupArchiveContractEnv(t)
 	defer cleanup()
 
-	task, err := GlobalArchiveManager.CreateTask("stream_exists", time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute))
+	task, err := getArchiveManager().CreateTask("stream_exists", time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute))
 	if err != nil {
 		t.Fatalf("CreateTask() failed: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestArchiveDownloadIsScopedByStreamUID(t *testing.T) {
 	cleanup := setupArchiveContractEnv(t)
 	defer cleanup()
 
-	task, err := GlobalArchiveManager.CreateTask("stream_exists", time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute))
+	task, err := getArchiveManager().CreateTask("stream_exists", time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute))
 	if err != nil {
 		t.Fatalf("CreateTask() failed: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestArchiveDeleteIsScopedByStreamUID(t *testing.T) {
 	cleanup := setupArchiveContractEnv(t)
 	defer cleanup()
 
-	task, err := GlobalArchiveManager.CreateTask("stream_exists", time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute))
+	task, err := getArchiveManager().CreateTask("stream_exists", time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute))
 	if err != nil {
 		t.Fatalf("CreateTask() failed: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestArchiveDeleteIsScopedByStreamUID(t *testing.T) {
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for cross-stream delete, got %d body=%s", rr.Code, rr.Body.String())
 	}
-	if _, getErr := GlobalArchiveManager.GetTask(task.RequestID); getErr != nil {
+	if _, getErr := getArchiveManager().GetTask(task.RequestID); getErr != nil {
 		t.Fatalf("task must remain after denied cross-stream delete: %v", getErr)
 	}
 }
