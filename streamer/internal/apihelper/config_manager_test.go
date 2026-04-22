@@ -1,8 +1,10 @@
 package apihelper
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"videostream/internal/config"
 )
@@ -338,5 +340,69 @@ func TestRemoveFindHelpers(t *testing.T) {
 	}
 	if ok := cm.RemoveStream("stream_missing"); ok {
 		t.Fatal("expected remove missing stream to return false")
+	}
+}
+
+func TestConfigManagerConcurrentSaveAndRemove(t *testing.T) {
+	cm := newTestConfigManager(t)
+	uid := "stream-race"
+
+	makeStream := func(seq int) config.StreamConfig {
+		return config.StreamConfig{
+			StreamUID:       uid,
+			InputURL:        fmt.Sprintf("rtsp://example.com/%d", seq),
+			EnableRTSP:      true,
+			MountPath:       "/cam/race",
+			SegmentDuration: 10,
+		}
+	}
+
+	if _, _, err := cm.SaveStream(makeStream(0), StreamSaveModeAdd); err != nil {
+		t.Fatalf("initial SaveStream(add) failed: %v", err)
+	}
+
+	isExpected := func(err error) bool {
+		if err == nil {
+			return true
+		}
+		msg := err.Error()
+		return strings.Contains(msg, "stream not found") || strings.Contains(msg, "stream_uid already exists")
+	}
+
+	var wg sync.WaitGroup
+	const workers = 6
+	const iterations = 250
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				sc := makeStream(worker*iterations + i + 1)
+				if _, _, err := cm.SaveStream(sc, StreamSaveModeUpdateReplace); err != nil {
+					if !isExpected(err) {
+						t.Errorf("SaveStream(update) unexpected error: %v", err)
+					}
+					if _, _, addErr := cm.SaveStream(sc, StreamSaveModeAdd); addErr != nil && !isExpected(addErr) {
+						t.Errorf("SaveStream(add) unexpected error: %v", addErr)
+					}
+				}
+
+				if i%5 == 0 {
+					_ = cm.RemoveStream(uid)
+					if _, _, addErr := cm.SaveStream(sc, StreamSaveModeAdd); addErr != nil && !isExpected(addErr) {
+						t.Errorf("SaveStream(add after remove) unexpected error: %v", addErr)
+					}
+				}
+			}
+		}(w)
+	}
+
+	wg.Wait()
+
+	if !cm.IsStreamExists(uid) {
+		if _, _, err := cm.SaveStream(makeStream(999999), StreamSaveModeAdd); err != nil {
+			t.Fatalf("final SaveStream(add) failed: %v", err)
+		}
 	}
 }

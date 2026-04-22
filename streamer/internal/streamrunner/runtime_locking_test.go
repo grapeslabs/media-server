@@ -1,6 +1,7 @@
 package streamrunner
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/bluenviron/gortsplib/v5"
@@ -58,3 +59,50 @@ func TestSwapRTSPStreamPointers(t *testing.T) {
 	}
 }
 
+func TestLookupStreamStateConcurrentWithReplacement(t *testing.T) {
+	const (
+		readers     = 8
+		readerIters = 2000
+		writeIters  = 4000
+	)
+
+	runner := &StreamRunner{
+		Streams: map[int]*StreamState{
+			0: {},
+		},
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < readerIters; j++ {
+				_ = runner.LookupStreamState(0)
+				_ = runner.LookupStreamState(1)
+				_ = runner.StreamStates()
+			}
+		}()
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < writeIters; i++ {
+			runner.StreamsMu.Lock()
+			if i%2 == 0 {
+				runner.Streams = map[int]*StreamState{
+					0: {},
+					1: {},
+				}
+			} else {
+				runner.Streams = map[int]*StreamState{
+					0: {},
+				}
+			}
+			runner.StreamsMu.Unlock()
+		}
+	}()
+
+	wg.Wait()
+}

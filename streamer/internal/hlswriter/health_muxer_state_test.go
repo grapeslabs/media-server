@@ -1,6 +1,8 @@
 package hlswriter
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +143,80 @@ func TestMarkCorruptInputPacketTriggersReconnect(t *testing.T) {
 	}
 	if !strings.Contains(state.NeedInputReconnectInfo, "repeated corrupt input packets") {
 		t.Fatalf("unexpected reconnect reason: %q", state.NeedInputReconnectInfo)
+	}
+}
+
+func TestForceCloseSegmentResetsRuntimeAndRemovesTmp(t *testing.T) {
+	tmpDir := t.TempDir()
+	tmpPath := filepath.Join(tmpDir, "segment.ts.tmp")
+	if err := os.WriteFile(tmpPath, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("WriteFile(tmp) failed: %v", err)
+	}
+	f, err := os.OpenFile(tmpPath, os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatalf("OpenFile(tmp) failed: %v", err)
+	}
+
+	ctx := astiav.AllocFormatContext()
+	if ctx == nil {
+		f.Close()
+		t.Fatalf("AllocFormatContext() returned nil")
+	}
+	defer func() {
+		if ctx != nil {
+			ctx.Free()
+		}
+	}()
+
+	state := &SegmentState{
+		Ctx:              ctx,
+		File:             f,
+		TmpPath:          tmpPath,
+		BytesWritten:     128,
+		SegmentStartTime: time.Now().Add(-time.Second),
+		LastWriteTime:    time.Now().Add(-500 * time.Millisecond),
+		StreamMap:        map[int]*astiav.Stream{0: nil},
+		OutStreamMedia:   map[int]astiav.MediaType{0: astiav.MediaTypeVideo},
+		LastPtsUnits:     map[int]int64{0: 42},
+		LastMuxerDts:     map[int]int64{0: 40},
+		LastMuxerPts:     map[int]int64{0: 41},
+		LastParamHash:    map[int]uint64{0: 123},
+		SegmentVideoPkts: 3,
+		SegmentAudioPkts: 2,
+	}
+
+	ForceCloseSegment(state, &config.StreamConfig{StreamUID: "uid_force_close"}, "watchdog-test")
+	ctx = nil
+
+	if state.Ctx != nil {
+		t.Fatalf("Ctx must be cleared after force-close")
+	}
+	if state.File != nil {
+		t.Fatalf("File must be cleared after force-close")
+	}
+	if state.TmpPath != "" {
+		t.Fatalf("TmpPath must be cleared after force-close")
+	}
+	if _, statErr := os.Stat(tmpPath); !os.IsNotExist(statErr) {
+		t.Fatalf("tmp segment must be removed, stat err=%v", statErr)
+	}
+	if state.StreamMap != nil || state.OutStreamMedia != nil {
+		t.Fatalf("stream maps must be cleared")
+	}
+	if state.LastPtsUnits != nil || state.LastMuxerDts != nil || state.LastMuxerPts != nil || state.LastParamHash != nil {
+		t.Fatalf("muxer state maps must be cleared")
+	}
+	if state.BytesWritten != 0 {
+		t.Fatalf("BytesWritten = %d, want 0", state.BytesWritten)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("PendingDiscontinuity must be true")
+	}
+	if !state.NeedInputReconnect {
+		t.Fatalf("NeedInputReconnect must be true")
+	}
+	if !strings.Contains(state.NeedInputReconnectInfo, "watchdog-test") {
+		t.Fatalf("NeedInputReconnectInfo = %q, want watchdog reason", state.NeedInputReconnectInfo)
 	}
 }
 

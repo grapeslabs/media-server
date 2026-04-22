@@ -3,6 +3,7 @@ package archive
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 	"videostream/internal/config"
@@ -209,4 +210,60 @@ func TestGetTaskReturnsDefensiveCopy(t *testing.T) {
 	if loadedAgain.Error != nil {
 		t.Fatalf("second read error must remain nil, got %q", *loadedAgain.Error)
 	}
+}
+
+func TestTaskStatusPollingConcurrentWithUpdates(t *testing.T) {
+	m := newTestArchiveManager(t)
+	start := time.Now().Add(-10 * time.Minute)
+	end := time.Now().Add(-5 * time.Minute)
+
+	task, err := m.CreateTask("stream_poll", start, end)
+	if err != nil {
+		t.Fatalf("CreateTask() failed: %v", err)
+	}
+
+	statuses := []TaskStatus{
+		StatusStarted,
+		StatusInProgress,
+		StatusCompleted,
+		StatusFailed,
+	}
+	allowed := map[TaskStatus]struct{}{
+		StatusStarted:    {},
+		StatusInProgress: {},
+		StatusCompleted:  {},
+		StatusFailed:     {},
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1200; i++ {
+			st := statuses[i%len(statuses)]
+			errText := ""
+			if st == StatusFailed {
+				errText = "conversion failed"
+			}
+			m.UpdateTaskStatus(task.RequestID, st, errText)
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1200; i++ {
+			got, getErr := m.GetTask(task.RequestID)
+			if getErr != nil {
+				t.Errorf("GetTask() failed during polling: %v", getErr)
+				return
+			}
+			if _, ok := allowed[got.Status]; !ok {
+				t.Errorf("unexpected task status during polling: %s", got.Status)
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
 }

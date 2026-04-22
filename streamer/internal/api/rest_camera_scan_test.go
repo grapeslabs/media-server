@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -122,4 +123,41 @@ func TestHandleCameraScanScreenshotNotFound(t *testing.T) {
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d body=%s", rr.Code, rr.Body.String())
 	}
+}
+
+func TestHandleCameraScanStatusDuringShutdown(t *testing.T) {
+	m := newCameraScanTestManager(t)
+	defer m.Stop()
+
+	prev := getCameraScanManager()
+	setCameraScanManager(m)
+	defer setCameraScanManager(prev)
+	defer ShutdownCameraScanManager()
+
+	task, err := m.StartScan("127.0.0.1")
+	if err != nil {
+		t.Fatalf("StartScan() failed: %v", err)
+	}
+
+	const requests = 64
+	var wg sync.WaitGroup
+	for i := 0; i < requests; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/camera-scan/status?scan_id="+task.ScanID, nil)
+			rr := httptest.NewRecorder()
+			handleCameraScanStatus(rr, req)
+
+			switch rr.Code {
+			case http.StatusOK, http.StatusNotFound, http.StatusInternalServerError:
+				// Allowed outcomes while manager shutdown races with request handling.
+			default:
+				t.Errorf("unexpected status code during shutdown race: %d body=%s", rr.Code, rr.Body.String())
+			}
+		}()
+	}
+
+	ShutdownCameraScanManager()
+	wg.Wait()
 }
