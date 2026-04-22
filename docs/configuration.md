@@ -23,7 +23,7 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 | `rtsp_address` | string | `":8554"` | yes | RTSP listen address for internal RTSP server. |
 | `rtsp_write_queue_size` | integer | `16384` | no | RTSP per-client outbound queue size (packets), must be power of two. Memory impact is approximately `queue_size × avg_packet_size × clients`. |
 | `api_type` | string | `"unix"` | yes | `unix` or `tcp`. |
-| `api_unix_socket` | string | `"/tmp/videostream.sock"` | when `api_type=unix` | HTTP over UNIX socket. |
+| `api_unix_socket` | string | `"/tmp/videostream.sock"` | when `api_type=unix` | HTTP over UNIX socket. Socket file permissions are set to `0660` at startup. |
 | `api_listen_addr` | string | `":8555"` | when `api_type=tcp` | HTTP over TCP, e.g. `0.0.0.0:1111`. |
 | `log_level` | string | `"info"` | no | `debug`, `info`, `warn`, `error`, `critical`. |
 | `base_archive_dir` | string | `"/var/www"` | yes | Base dir for auto-generated stream output dirs. |
