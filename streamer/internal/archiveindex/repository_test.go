@@ -2,6 +2,7 @@ package archiveindex
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -945,6 +946,9 @@ func TestClaimDueOffloadJobsLeasesEligibleRows(t *testing.T) {
 		if claimed[i].LeaseOwner != leaseOwner {
 			t.Fatalf("claim[%d] lease_owner = %q, want %q", i, claimed[i].LeaseOwner, leaseOwner)
 		}
+		if strings.TrimSpace(claimed[i].LeaseToken) == "" {
+			t.Fatalf("claim[%d] lease_token must be set", i)
+		}
 		if claimed[i].LeaseExpiresAt == nil || !claimed[i].LeaseExpiresAt.Equal(base.Add(leaseTTL)) {
 			t.Fatalf("claim[%d] lease_expires_at = %v, want %v", i, claimed[i].LeaseExpiresAt, base.Add(leaseTTL))
 		}
@@ -1019,6 +1023,9 @@ func TestClaimDueOffloadJobsReclaimsExpiredLease(t *testing.T) {
 	}
 	if claimed[0].LeaseOwner != "worker-new" {
 		t.Fatalf("lease owner = %q, want worker-new", claimed[0].LeaseOwner)
+	}
+	if strings.TrimSpace(claimed[0].LeaseToken) == "" {
+		t.Fatal("lease token must be set after claim")
 	}
 	if claimed[0].LeaseExpiresAt == nil || !claimed[0].LeaseExpiresAt.Equal(base.Add(2*time.Minute)) {
 		t.Fatalf("lease expiry = %v, want %v", claimed[0].LeaseExpiresAt, base.Add(2*time.Minute))
@@ -1111,6 +1118,20 @@ func readJobLease(t *testing.T, store *Store, jobID int64) (sql.NullString, sql.
 		jobID,
 	).Scan(&leaseOwner, &expiresAt)
 	return leaseOwner, expiresAt, err
+}
+
+func readJobLeaseDetails(t *testing.T, store *Store, jobID int64) (sql.NullString, sql.NullString, sql.NullInt64, error) {
+	t.Helper()
+	var (
+		leaseOwner sql.NullString
+		leaseToken sql.NullString
+		expiresAt  sql.NullInt64
+	)
+	err := store.db.QueryRow(
+		`SELECT lease_owner, lease_token, lease_expires_at FROM offload_jobs WHERE id = ?`,
+		jobID,
+	).Scan(&leaseOwner, &leaseToken, &expiresAt)
+	return leaseOwner, leaseToken, expiresAt, err
 }
 
 func TestCommitVerifiedOffloadTransaction(t *testing.T) {
@@ -1263,6 +1284,123 @@ func TestCommitVerifiedOffloadRollback(t *testing.T) {
 	}
 	if jobState != offloadJobStatePending {
 		t.Fatalf("offload job state = %q, want %q", jobState, offloadJobStatePending)
+	}
+}
+
+func TestCommitVerifiedOffloadLeaseFence(t *testing.T) {
+	store := openTestStore(t)
+	base := time.Date(2026, 4, 8, 10, 0, 0, 0, time.UTC)
+	segmentID := mustInsertSegment(t, store, SegmentInsert{
+		StartTime:    base,
+		EndTime:      base.Add(2 * time.Second),
+		DurationMS:   2000,
+		RelativePath: "2026/04/08/10/segment_commit_lease_fence.ts",
+		SizeBytes:    1024,
+	})
+	jobID, err := store.InsertOffloadJob(nil, OffloadJobInsert{
+		SegmentID:     segmentID,
+		TargetBackend: "s3_primary",
+		State:         offloadJobStatePending,
+	})
+	if err != nil {
+		t.Fatalf("InsertOffloadJob() failed: %v", err)
+	}
+
+	claimA, err := store.ClaimDueOffloadJobs(nil, base, 1, "worker-a", 30*time.Second)
+	if err != nil {
+		t.Fatalf("ClaimDueOffloadJobs(worker-a) failed: %v", err)
+	}
+	if len(claimA) != 1 {
+		t.Fatalf("claimA jobs = %d, want 1", len(claimA))
+	}
+	claimB, err := store.ClaimDueOffloadJobs(nil, base.Add(31*time.Second), 1, "worker-b", 30*time.Second)
+	if err != nil {
+		t.Fatalf("ClaimDueOffloadJobs(worker-b) failed: %v", err)
+	}
+	if len(claimB) != 1 {
+		t.Fatalf("claimB jobs = %d, want 1", len(claimB))
+	}
+
+	err = store.CommitVerifiedOffload(nil, CommitVerifiedOffloadInput{
+		JobID:      jobID,
+		SegmentID:  segmentID,
+		LeaseOwner: claimA[0].LeaseOwner,
+		LeaseToken: claimA[0].LeaseToken,
+		Remote: VerifiedStorageObject{
+			BackendName: "s3_primary",
+			ObjectKey:   "remote/2026/04/08/10/segment_commit_lease_fence.ts",
+			SizeBytes:   1024,
+			Checksum:    "etag-a",
+			VerifiedAt:  base.Add(1 * time.Minute),
+		},
+	})
+	if !errors.Is(err, ErrOffloadJobLeaseStale) {
+		t.Fatalf("stale commit error = %v, want ErrOffloadJobLeaseStale", err)
+	}
+
+	err = store.CommitVerifiedOffload(nil, CommitVerifiedOffloadInput{
+		JobID:      jobID,
+		SegmentID:  segmentID,
+		LeaseOwner: claimB[0].LeaseOwner,
+		LeaseToken: claimB[0].LeaseToken,
+		Remote: VerifiedStorageObject{
+			BackendName: "s3_primary",
+			ObjectKey:   "remote/2026/04/08/10/segment_commit_lease_fence.ts",
+			SizeBytes:   1024,
+			Checksum:    "etag-b",
+			VerifiedAt:  base.Add(2 * time.Minute),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CommitVerifiedOffload(worker-b) failed: %v", err)
+	}
+}
+
+func TestMarkOffloadJobRetryOwnedLeaseFence(t *testing.T) {
+	store := openTestStore(t)
+	base := time.Date(2026, 4, 8, 10, 30, 0, 0, time.UTC)
+	segmentID := mustInsertSegment(t, store, SegmentInsert{
+		StartTime:    base,
+		EndTime:      base.Add(2 * time.Second),
+		DurationMS:   2000,
+		RelativePath: "2026/04/08/10/segment_retry_lease_fence.ts",
+		SizeBytes:    1024,
+	})
+	jobID, err := store.InsertOffloadJob(nil, OffloadJobInsert{
+		SegmentID:     segmentID,
+		TargetBackend: "s3_primary",
+		State:         offloadJobStatePending,
+	})
+	if err != nil {
+		t.Fatalf("InsertOffloadJob() failed: %v", err)
+	}
+
+	claimA, err := store.ClaimDueOffloadJobs(nil, base, 1, "worker-a", 30*time.Second)
+	if err != nil {
+		t.Fatalf("ClaimDueOffloadJobs(worker-a) failed: %v", err)
+	}
+	if len(claimA) != 1 {
+		t.Fatalf("claimA jobs = %d, want 1", len(claimA))
+	}
+	claimB, err := store.ClaimDueOffloadJobs(nil, base.Add(31*time.Second), 1, "worker-b", 30*time.Second)
+	if err != nil {
+		t.Fatalf("ClaimDueOffloadJobs(worker-b) failed: %v", err)
+	}
+	if len(claimB) != 1 {
+		t.Fatalf("claimB jobs = %d, want 1", len(claimB))
+	}
+
+	_, err = store.MarkOffloadJobRetryOwned(nil, jobID, claimA[0].LeaseOwner, claimA[0].LeaseToken, "network timeout", true, base.Add(40*time.Second))
+	if !errors.Is(err, ErrOffloadJobLeaseStale) {
+		t.Fatalf("stale retry error = %v, want ErrOffloadJobLeaseStale", err)
+	}
+
+	result, err := store.MarkOffloadJobRetryOwned(nil, jobID, claimB[0].LeaseOwner, claimB[0].LeaseToken, "network timeout", true, base.Add(40*time.Second))
+	if err != nil {
+		t.Fatalf("MarkOffloadJobRetryOwned(worker-b) failed: %v", err)
+	}
+	if result.State != offloadJobStateRetryWait {
+		t.Fatalf("retry result state = %q, want %q", result.State, offloadJobStateRetryWait)
 	}
 }
 

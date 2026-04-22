@@ -35,6 +35,7 @@ type ArchiveIndexStore interface {
 	ListRetentionTransitionCandidates(ctx context.Context, verifiedBefore time.Time, limit int) ([]archiveindex.RetentionTransitionCandidate, error)
 	CompleteRetentionTransition(ctx context.Context, segmentID int64) error
 	MarkOffloadJobRetry(ctx context.Context, jobID int64, reason string, retryable bool, now time.Time) (archiveindex.OffloadJobRetryResult, error)
+	MarkOffloadJobRetryOwned(ctx context.Context, jobID int64, leaseOwner string, leaseToken string, reason string, retryable bool, now time.Time) (archiveindex.OffloadJobRetryResult, error)
 }
 
 type DispatcherOptions struct {

@@ -725,6 +725,7 @@ func ensureOffloadJobsSchema(db *sql.DB) error {
 			created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
 			next_retry_at    INTEGER,
 			lease_owner      TEXT,
+			lease_token      TEXT,
 			lease_expires_at INTEGER,
 			updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
 			CHECK(length(trim(target_backend)) > 0),
@@ -741,6 +742,11 @@ func ensureOffloadJobsSchema(db *sql.DB) error {
 		if !containsString(columns, "lease_owner") {
 			if _, err := db.Exec(`ALTER TABLE offload_jobs ADD COLUMN lease_owner TEXT`); err != nil {
 				return fmt.Errorf("archiveindex: add offload_jobs.lease_owner failed: %w", err)
+			}
+		}
+		if !containsString(columns, "lease_token") {
+			if _, err := db.Exec(`ALTER TABLE offload_jobs ADD COLUMN lease_token TEXT`); err != nil {
+				return fmt.Errorf("archiveindex: add offload_jobs.lease_token failed: %w", err)
 			}
 		}
 		if !containsString(columns, "lease_expires_at") {

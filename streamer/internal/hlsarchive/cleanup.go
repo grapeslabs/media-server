@@ -78,9 +78,15 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 		}
 
 		for _, seg := range candidates {
-			if warnErr := warnExpiredBeforeOffloadComplete(sc, idx, seg); warnErr != nil {
+			hasActiveLease, warnErr := warnExpiredBeforeOffloadComplete(sc, idx, seg)
+			if warnErr != nil {
 				logging.Warnf("CleanupArchive: inspect offload state failed stream_uid=%s segment_id=%d relative_path=%s backend=%s attempts=%d last_error=%s",
 					streamUID(sc), seg.ID, seg.RelativePath, "<unknown>", 0, strings.TrimSpace(warnErr.Error()))
+			}
+			if hasActiveLease {
+				logging.Debugf("CleanupArchive: skip segment with active offload lease stream_uid=%s segment_id=%d relative_path=%s",
+					streamUID(sc), seg.ID, seg.RelativePath)
+				continue
 			}
 
 			ready, remoteErr := deleteRemotePayloadsForSegment(sc, idx, seg)
@@ -113,11 +119,12 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 	}
 }
 
-func warnExpiredBeforeOffloadComplete(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord) error {
+func warnExpiredBeforeOffloadComplete(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord) (bool, error) {
 	jobs, err := idx.ListOffloadJobsBySegment(nil, seg.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
+	hasActiveLease := false
 	for _, job := range jobs {
 		state := strings.TrimSpace(job.State)
 		if state != offloadJobStatePending &&
@@ -125,6 +132,9 @@ func warnExpiredBeforeOffloadComplete(sc *config.StreamConfig, idx *archiveindex
 			state != offloadJobStateInProgress &&
 			state != offloadJobStateDegraded {
 			continue
+		}
+		if state == offloadJobStateInProgress && job.LeaseExpiresAt != nil && job.LeaseExpiresAt.After(time.Now().UTC()) {
+			hasActiveLease = true
 		}
 		backend := strings.TrimSpace(job.TargetBackend)
 		if backend == "" {
@@ -139,7 +149,7 @@ func warnExpiredBeforeOffloadComplete(sc *config.StreamConfig, idx *archiveindex
 			strings.TrimSpace(job.LastError),
 		)
 	}
-	return nil
+	return hasActiveLease, nil
 }
 
 func deleteRemotePayloadsForSegment(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord) (bool, error) {
