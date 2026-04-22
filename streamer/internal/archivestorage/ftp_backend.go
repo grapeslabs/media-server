@@ -45,6 +45,11 @@ type ftpClient interface {
 
 type ftpSessionFactory func() (ftpClient, func(), error)
 
+type ftpPooledSession struct {
+	client  ftpClient
+	closeFn func()
+}
+
 type ftpClientAdapter struct {
 	client *ftp.ServerConn
 }
@@ -97,6 +102,7 @@ type FTPBackend struct {
 	tlsConfig *tls.Config
 
 	sessionFactory ftpSessionFactory
+	sessionPool    chan ftpPooledSession
 }
 
 func NewFTPBackendFromConfig(cfg config.StorageBackendConfig) (*FTPBackend, error) {
@@ -148,6 +154,12 @@ func newFTPBackendFromConfigWithSessionFactory(cfg config.StorageBackendConfig, 
 		}
 	}
 
+	poolSize := cfg.MaxConcurrentUploads
+	var sessionPool chan ftpPooledSession
+	if poolSize > 0 {
+		sessionPool = make(chan ftpPooledSession, poolSize)
+	}
+
 	backend := &FTPBackend{
 		name:           name,
 		host:           host,
@@ -157,6 +169,7 @@ func newFTPBackendFromConfigWithSessionFactory(cfg config.StorageBackendConfig, 
 		basePath:       basePath,
 		dialMode:       dialMode,
 		tlsConfig:      tlsConfig,
+		sessionPool:    sessionPool,
 		sessionFactory: factory,
 	}
 	if backend.sessionFactory == nil {
@@ -236,18 +249,23 @@ func (b *FTPBackend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObjec
 		return nil, err
 	}
 
-	client, closeFn, err := b.openSession()
+	client, releaseFn, err := b.openSession()
 	if err != nil {
 		return nil, b.wrapFTPError("open", key, err)
 	}
-	defer closeFn()
+	reuseSession := true
+	defer func() {
+		releaseFn(reuseSession)
+	}()
 
 	reader, err := client.Retr(key)
 	if err != nil {
 		if isFTPNotFound(err) {
 			return nil, ErrNotFound
 		}
-		return nil, b.wrapFTPError("open", key, err)
+		wrapped := b.wrapFTPError("open", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return nil, wrapped
 	}
 	payload, readErr := readRemotePayloadBounded(reader)
 	closeErr := reader.Close()
@@ -255,7 +273,9 @@ func (b *FTPBackend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObjec
 		readErr = closeErr
 	}
 	if readErr != nil {
-		return nil, b.wrapFTPError("open", key, readErr)
+		wrapped := b.wrapFTPError("open", key, readErr)
+		reuseSession = !IsRetryable(wrapped)
+		return nil, wrapped
 	}
 
 	stat, err := b.statWithClient(client, key)
@@ -292,14 +312,19 @@ func (b *FTPBackend) Put(sc *config.StreamConfig, ref ObjectRef, r io.Reader, me
 		return ObjectStat{}, err
 	}
 
-	client, closeFn, err := b.openSession()
+	client, releaseFn, err := b.openSession()
 	if err != nil {
 		return ObjectStat{}, b.wrapFTPError("put", key, err)
 	}
-	defer closeFn()
+	reuseSession := true
+	defer func() {
+		releaseFn(reuseSession)
+	}()
 
 	if err := b.ensureParentDirectories(client, key); err != nil {
-		return ObjectStat{}, b.wrapFTPError("put", key, err)
+		wrapped := b.wrapFTPError("put", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return ObjectStat{}, wrapped
 	}
 
 	contentType := strings.TrimSpace(meta.ContentType)
@@ -312,7 +337,9 @@ func (b *FTPBackend) Put(sc *config.StreamConfig, ref ObjectRef, r io.Reader, me
 				return stat, nil
 			}
 		}
-		return ObjectStat{}, b.wrapFTPError("put", key, err)
+		wrapped := b.wrapFTPError("put", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return ObjectStat{}, wrapped
 	}
 
 	if err := client.Rename(tempKey, key); err != nil {
@@ -322,7 +349,9 @@ func (b *FTPBackend) Put(sc *config.StreamConfig, ref ObjectRef, r io.Reader, me
 				return stat, nil
 			}
 		}
-		return ObjectStat{}, b.wrapFTPError("put", key, err)
+		wrapped := b.wrapFTPError("put", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return ObjectStat{}, wrapped
 	}
 
 	stat, err := b.statWithClient(client, key)
@@ -348,13 +377,20 @@ func (b *FTPBackend) Stat(sc *config.StreamConfig, ref ObjectRef) (ObjectStat, e
 		return ObjectStat{}, err
 	}
 
-	client, closeFn, err := b.openSession()
+	client, releaseFn, err := b.openSession()
 	if err != nil {
 		return ObjectStat{}, b.wrapFTPError("stat", key, err)
 	}
-	defer closeFn()
+	reuseSession := true
+	defer func() {
+		releaseFn(reuseSession)
+	}()
 
-	return b.statWithClient(client, key)
+	stat, statErr := b.statWithClient(client, key)
+	if statErr != nil {
+		reuseSession = !IsRetryable(statErr)
+	}
+	return stat, statErr
 }
 
 func (b *FTPBackend) Delete(sc *config.StreamConfig, ref ObjectRef) error {
@@ -365,16 +401,20 @@ func (b *FTPBackend) Delete(sc *config.StreamConfig, ref ObjectRef) error {
 		return err
 	}
 
-	client, closeFn, err := b.openSession()
+	client, releaseFn, err := b.openSession()
 	if err != nil {
 		return b.wrapFTPError("delete", key, err)
 	}
-	defer closeFn()
+	reuseSession := true
+	defer func() {
+		releaseFn(reuseSession)
+	}()
 
 	if _, err := b.statWithClient(client, key); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return ErrNotFound
 		}
+		reuseSession = !IsRetryable(err)
 		return err
 	}
 
@@ -382,15 +422,30 @@ func (b *FTPBackend) Delete(sc *config.StreamConfig, ref ObjectRef) error {
 		if isFTPNotFound(err) {
 			return ErrNotFound
 		}
-		return b.wrapFTPError("delete", key, err)
+		wrapped := b.wrapFTPError("delete", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return wrapped
 	}
 	return nil
 }
 
-func (b *FTPBackend) openSession() (ftpClient, func(), error) {
+func (b *FTPBackend) openSession() (ftpClient, func(bool), error) {
 	if b == nil || b.sessionFactory == nil {
 		return nil, nil, fmt.Errorf("ftp backend is not initialized")
 	}
+	if b.sessionPool != nil {
+		select {
+		case session := <-b.sessionPool:
+			if session.client != nil {
+				if session.closeFn == nil {
+					session.closeFn = func() {}
+				}
+				return session.client, b.wrapSessionRelease(session.client, session.closeFn), nil
+			}
+		default:
+		}
+	}
+
 	client, closeFn, err := b.sessionFactory()
 	if err != nil {
 		return nil, nil, err
@@ -398,7 +453,25 @@ func (b *FTPBackend) openSession() (ftpClient, func(), error) {
 	if closeFn == nil {
 		closeFn = func() {}
 	}
-	return client, closeFn, nil
+	return client, b.wrapSessionRelease(client, closeFn), nil
+}
+
+func (b *FTPBackend) wrapSessionRelease(client ftpClient, closeFn func()) func(bool) {
+	return func(reuse bool) {
+		if client == nil {
+			closeFn()
+			return
+		}
+		if !reuse || b.sessionPool == nil {
+			closeFn()
+			return
+		}
+		select {
+		case b.sessionPool <- ftpPooledSession{client: client, closeFn: closeFn}:
+		default:
+			closeFn()
+		}
+	}
 }
 
 func (b *FTPBackend) tempObjectKey(finalKey string) string {

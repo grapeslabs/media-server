@@ -42,6 +42,11 @@ type sftpClient interface {
 
 type sftpSessionFactory func() (sftpClient, func(), error)
 
+type sftpPooledSession struct {
+	client  sftpClient
+	closeFn func()
+}
+
 type sftpClientAdapter struct {
 	client *sftp.Client
 }
@@ -82,6 +87,7 @@ type SFTPBackend struct {
 	sshConfig *ssh.ClientConfig
 
 	sessionFactory sftpSessionFactory
+	sessionPool    chan sftpPooledSession
 }
 
 func NewSFTPBackendFromConfig(cfg config.StorageBackendConfig) (*SFTPBackend, error) {
@@ -131,6 +137,12 @@ func newSFTPBackendFromConfigWithSessionFactory(cfg config.StorageBackendConfig,
 		return nil, fmt.Errorf("backend %q: port must be in range [1..65535]", name)
 	}
 
+	poolSize := cfg.MaxConcurrentUploads
+	var sessionPool chan sftpPooledSession
+	if poolSize > 0 {
+		sessionPool = make(chan sftpPooledSession, poolSize)
+	}
+
 	backend := &SFTPBackend{
 		name:     name,
 		host:     host,
@@ -142,6 +154,7 @@ func newSFTPBackendFromConfigWithSessionFactory(cfg config.StorageBackendConfig,
 			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 			Timeout:         defaultSFTPDialTimeout,
 		},
+		sessionPool: sessionPool,
 	}
 	if factory != nil {
 		backend.sessionFactory = factory
@@ -239,18 +252,23 @@ func (b *SFTPBackend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObje
 		return nil, err
 	}
 
-	client, closeFn, err := b.openSession()
+	client, releaseFn, err := b.openSession()
 	if err != nil {
 		return nil, b.wrapSFTPError("open", key, err)
 	}
-	defer closeFn()
+	reuseSession := true
+	defer func() {
+		releaseFn(reuseSession)
+	}()
 
 	file, err := client.Open(key)
 	if err != nil {
 		if isSFTPNotFound(err) {
 			return nil, ErrNotFound
 		}
-		return nil, b.wrapSFTPError("open", key, err)
+		wrapped := b.wrapSFTPError("open", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return nil, wrapped
 	}
 	defer file.Close()
 
@@ -259,7 +277,9 @@ func (b *SFTPBackend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObje
 		if isSFTPNotFound(err) {
 			return nil, ErrNotFound
 		}
-		return nil, b.wrapSFTPError("open", key, err)
+		wrapped := b.wrapSFTPError("open", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return nil, wrapped
 	}
 
 	if err := validateRemotePayloadSize(info.Size()); err != nil {
@@ -268,7 +288,9 @@ func (b *SFTPBackend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObje
 
 	payload, err := readRemotePayloadBounded(file)
 	if err != nil {
-		return nil, b.wrapSFTPError("open", key, err)
+		wrapped := b.wrapSFTPError("open", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return nil, wrapped
 	}
 
 	size := info.Size()
@@ -296,23 +318,30 @@ func (b *SFTPBackend) Put(sc *config.StreamConfig, ref ObjectRef, r io.Reader, m
 		return ObjectStat{}, err
 	}
 
-	client, closeFn, err := b.openSession()
+	client, releaseFn, err := b.openSession()
 	if err != nil {
 		return ObjectStat{}, b.wrapSFTPError("put", key, err)
 	}
-	defer closeFn()
+	reuseSession := true
+	defer func() {
+		releaseFn(reuseSession)
+	}()
 
 	parentDir := path.Dir(key)
 	if parentDir != "" && parentDir != "." {
 		if err := client.MkdirAll(parentDir); err != nil {
-			return ObjectStat{}, b.wrapSFTPError("put", key, err)
+			wrapped := b.wrapSFTPError("put", key, err)
+			reuseSession = !IsRetryable(wrapped)
+			return ObjectStat{}, wrapped
 		}
 	}
 
 	tempKey := b.tempObjectKey(key)
 	tempFile, err := client.OpenFile(tempKey, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
-		return ObjectStat{}, b.wrapSFTPError("put", key, err)
+		wrapped := b.wrapSFTPError("put", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return ObjectStat{}, wrapped
 	}
 
 	expectedSize, hasExpectedSize := detectReaderSize(r)
@@ -329,7 +358,9 @@ func (b *SFTPBackend) Put(sc *config.StreamConfig, ref ObjectRef, r io.Reader, m
 				return stat, nil
 			}
 		}
-		return ObjectStat{}, b.wrapSFTPError("put", key, writeErr)
+		wrapped := b.wrapSFTPError("put", key, writeErr)
+		reuseSession = !IsRetryable(wrapped)
+		return ObjectStat{}, wrapped
 	}
 
 	if err := client.Rename(tempKey, key); err != nil {
@@ -343,7 +374,9 @@ func (b *SFTPBackend) Put(sc *config.StreamConfig, ref ObjectRef, r io.Reader, m
 				return stat, nil
 			}
 		}
-		return ObjectStat{}, b.wrapSFTPError("put", key, err)
+		wrapped := b.wrapSFTPError("put", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return ObjectStat{}, wrapped
 	}
 
 	stat, err := b.statWithClient(client, key)
@@ -369,13 +402,20 @@ func (b *SFTPBackend) Stat(sc *config.StreamConfig, ref ObjectRef) (ObjectStat, 
 		return ObjectStat{}, err
 	}
 
-	client, closeFn, err := b.openSession()
+	client, releaseFn, err := b.openSession()
 	if err != nil {
 		return ObjectStat{}, b.wrapSFTPError("stat", key, err)
 	}
-	defer closeFn()
+	reuseSession := true
+	defer func() {
+		releaseFn(reuseSession)
+	}()
 
-	return b.statWithClient(client, key)
+	stat, statErr := b.statWithClient(client, key)
+	if statErr != nil {
+		reuseSession = !IsRetryable(statErr)
+	}
+	return stat, statErr
 }
 
 func (b *SFTPBackend) Delete(sc *config.StreamConfig, ref ObjectRef) error {
@@ -386,16 +426,20 @@ func (b *SFTPBackend) Delete(sc *config.StreamConfig, ref ObjectRef) error {
 		return err
 	}
 
-	client, closeFn, err := b.openSession()
+	client, releaseFn, err := b.openSession()
 	if err != nil {
 		return b.wrapSFTPError("delete", key, err)
 	}
-	defer closeFn()
+	reuseSession := true
+	defer func() {
+		releaseFn(reuseSession)
+	}()
 
 	if _, err := b.statWithClient(client, key); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return ErrNotFound
 		}
+		reuseSession = !IsRetryable(err)
 		return err
 	}
 
@@ -403,15 +447,30 @@ func (b *SFTPBackend) Delete(sc *config.StreamConfig, ref ObjectRef) error {
 		if isSFTPNotFound(err) {
 			return ErrNotFound
 		}
-		return b.wrapSFTPError("delete", key, err)
+		wrapped := b.wrapSFTPError("delete", key, err)
+		reuseSession = !IsRetryable(wrapped)
+		return wrapped
 	}
 	return nil
 }
 
-func (b *SFTPBackend) openSession() (sftpClient, func(), error) {
+func (b *SFTPBackend) openSession() (sftpClient, func(bool), error) {
 	if b == nil || b.sessionFactory == nil {
 		return nil, nil, fmt.Errorf("sftp backend is not initialized")
 	}
+	if b.sessionPool != nil {
+		select {
+		case session := <-b.sessionPool:
+			if session.client != nil {
+				if session.closeFn == nil {
+					session.closeFn = func() {}
+				}
+				return session.client, b.wrapSessionRelease(session.client, session.closeFn), nil
+			}
+		default:
+		}
+	}
+
 	client, closeFn, err := b.sessionFactory()
 	if err != nil {
 		return nil, nil, err
@@ -419,7 +478,25 @@ func (b *SFTPBackend) openSession() (sftpClient, func(), error) {
 	if closeFn == nil {
 		closeFn = func() {}
 	}
-	return client, closeFn, nil
+	return client, b.wrapSessionRelease(client, closeFn), nil
+}
+
+func (b *SFTPBackend) wrapSessionRelease(client sftpClient, closeFn func()) func(bool) {
+	return func(reuse bool) {
+		if client == nil {
+			closeFn()
+			return
+		}
+		if !reuse || b.sessionPool == nil {
+			closeFn()
+			return
+		}
+		select {
+		case b.sessionPool <- sftpPooledSession{client: client, closeFn: closeFn}:
+		default:
+			closeFn()
+		}
+	}
 }
 
 func (b *SFTPBackend) tempObjectKey(finalKey string) string {

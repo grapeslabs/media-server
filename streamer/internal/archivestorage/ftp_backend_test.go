@@ -98,16 +98,20 @@ func TestFTPBackendTLSModes(t *testing.T) {
 	if plainBackend.tlsConfig != nil {
 		t.Fatalf("plainBackend.tlsConfig = %#v, want nil", plainBackend.tlsConfig)
 	}
+	if plainBackend.sessionPool != nil {
+		t.Fatalf("session pool must be nil when max_concurrent_uploads is unset")
+	}
 
 	tlsBackend, err := NewFTPBackendFromConfig(config.StorageBackendConfig{
-		Name:     "archive-ftp-tls",
-		Type:     "ftp",
-		Host:     "ftp-tls.example.com",
-		Username: "archive-user",
-		Password: "secret",
-		Port:     2121,
-		BasePath: "archive",
-		UseTLS:   true,
+		Name:                 "archive-ftp-tls",
+		Type:                 "ftp",
+		Host:                 "ftp-tls.example.com",
+		Username:             "archive-user",
+		Password:             "secret",
+		Port:                 2121,
+		BasePath:             "archive",
+		UseTLS:               true,
+		MaxConcurrentUploads: 4,
 	})
 	if err != nil {
 		t.Fatalf("NewFTPBackendFromConfig() tls error = %v", err)
@@ -126,6 +130,82 @@ func TestFTPBackendTLSModes(t *testing.T) {
 	}
 	if tlsBackend.tlsConfig.MinVersion != tls.VersionTLS12 {
 		t.Fatalf("tlsBackend.tlsConfig.MinVersion = %d, want %d", tlsBackend.tlsConfig.MinVersion, tls.VersionTLS12)
+	}
+	if cap(tlsBackend.sessionPool) != 4 {
+		t.Fatalf("session pool cap = %d, want %d", cap(tlsBackend.sessionPool), 4)
+	}
+}
+
+func TestFTPBackendSessionPoolReusesHealthySession(t *testing.T) {
+	factoryCalls := 0
+	client := &fakeFTPClient{
+		files: map[string][]byte{
+			"archive/segment.ts": []byte("payload"),
+		},
+	}
+	backend, err := newFTPBackendFromConfigWithSessionFactory(config.StorageBackendConfig{
+		Name:                 "archive-ftp",
+		Type:                 "ftp",
+		Host:                 "ftp.example.com",
+		Username:             "archive-user",
+		Password:             "secret",
+		BasePath:             "archive",
+		MaxConcurrentUploads: 1,
+	}, func() (ftpClient, func(), error) {
+		factoryCalls++
+		return client, func() {}, nil
+	})
+	if err != nil {
+		t.Fatalf("newFTPBackendFromConfigWithSessionFactory() error = %v", err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if _, err := backend.Open(nil, ObjectRef{ObjectKey: "segment.ts"}); err != nil {
+			t.Fatalf("Open() call %d error = %v", i+1, err)
+		}
+	}
+	if factoryCalls != 1 {
+		t.Fatalf("session factory calls = %d, want 1", factoryCalls)
+	}
+}
+
+func TestFTPBackendSessionPoolDropsRetryableFailures(t *testing.T) {
+	factoryCalls := 0
+	backend, err := newFTPBackendFromConfigWithSessionFactory(config.StorageBackendConfig{
+		Name:                 "archive-ftp",
+		Type:                 "ftp",
+		Host:                 "ftp.example.com",
+		Username:             "archive-user",
+		Password:             "secret",
+		BasePath:             "archive",
+		MaxConcurrentUploads: 1,
+	}, func() (ftpClient, func(), error) {
+		factoryCalls++
+		if factoryCalls == 1 {
+			return &fakeFTPClient{
+				retrErrByPath: map[string]error{
+					"archive/segment.ts": &testNetError{msg: "timeout", timeout: true},
+				},
+			}, func() {}, nil
+		}
+		return &fakeFTPClient{
+			files: map[string][]byte{
+				"archive/segment.ts": []byte("payload"),
+			},
+		}, func() {}, nil
+	})
+	if err != nil {
+		t.Fatalf("newFTPBackendFromConfigWithSessionFactory() error = %v", err)
+	}
+
+	if _, err := backend.Open(nil, ObjectRef{ObjectKey: "segment.ts"}); err == nil {
+		t.Fatal("Open() first call expected error")
+	}
+	if _, err := backend.Open(nil, ObjectRef{ObjectKey: "segment.ts"}); err != nil {
+		t.Fatalf("Open() second call error = %v", err)
+	}
+	if factoryCalls != 2 {
+		t.Fatalf("session factory calls = %d, want 2", factoryCalls)
 	}
 }
 

@@ -65,6 +65,7 @@ port = 22
 # Optional base prefix for remote object keys: <base_path>/<relative-segment-path>.
 base_path = "/srv/media/archive"
 # Uploads are partial-transfer-safe: write <key>.part.<nonce> in destination directory, then atomic rename.
+# Also sets reusable SFTP session pool cap when offload is enabled.
 max_concurrent_uploads = 2
 
 [[storage_backends]]
@@ -78,6 +79,7 @@ base_path = "/incoming/archive"
 # `use_tls=true` enables explicit TLS FTP mode (recommended for production).
 # Set `use_tls=false` only for trusted internal plaintext-only FTP endpoints.
 use_tls = true
+# Also sets reusable FTP session pool cap when offload is enabled.
 max_concurrent_uploads = 2
 
 [[streams]]

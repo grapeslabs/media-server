@@ -91,6 +91,9 @@ func TestSFTPBackendConstructor(t *testing.T) {
 		if backend.sshConfig == nil || len(backend.sshConfig.Auth) != 1 {
 			t.Fatalf("auth methods = %d, want 1", len(backend.sshConfig.Auth))
 		}
+		if backend.sessionPool != nil {
+			t.Fatalf("session pool must be nil when max_concurrent_uploads is unset")
+		}
 	})
 
 	t.Run("supports private-key auth with password fallback", func(t *testing.T) {
@@ -100,6 +103,7 @@ func TestSFTPBackendConstructor(t *testing.T) {
 		cfg.KeyPath = privateKeyPath
 		cfg.Port = 22022
 		cfg.BasePath = "archive"
+		cfg.MaxConcurrentUploads = 3
 
 		backend, err := NewSFTPBackendFromConfig(cfg)
 		if err != nil {
@@ -114,7 +118,85 @@ func TestSFTPBackendConstructor(t *testing.T) {
 		if backend.sshConfig == nil || len(backend.sshConfig.Auth) != 2 {
 			t.Fatalf("auth methods = %d, want 2", len(backend.sshConfig.Auth))
 		}
+		if cap(backend.sessionPool) != 3 {
+			t.Fatalf("session pool cap = %d, want %d", cap(backend.sessionPool), 3)
+		}
 	})
+}
+
+func TestSFTPBackendSessionPoolReusesHealthySession(t *testing.T) {
+	factoryCalls := 0
+	client := &fakeSFTPClient{
+		files: map[string][]byte{
+			"archive/segment.ts": []byte("payload"),
+		},
+	}
+
+	backend, err := newSFTPBackendFromConfigWithSessionFactory(config.StorageBackendConfig{
+		Name:                 "archive-sftp",
+		Type:                 "sftp",
+		Host:                 "sftp.example.com",
+		Username:             "archive-user",
+		Password:             "secret",
+		BasePath:             "archive",
+		MaxConcurrentUploads: 1,
+	}, func() (sftpClient, func(), error) {
+		factoryCalls++
+		return client, func() {}, nil
+	})
+	if err != nil {
+		t.Fatalf("newSFTPBackendFromConfigWithSessionFactory() error = %v", err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if _, err := backend.Open(nil, ObjectRef{ObjectKey: "segment.ts"}); err != nil {
+			t.Fatalf("Open() call %d error = %v", i+1, err)
+		}
+	}
+
+	if factoryCalls != 1 {
+		t.Fatalf("session factory calls = %d, want 1", factoryCalls)
+	}
+}
+
+func TestSFTPBackendSessionPoolDropsRetryableFailures(t *testing.T) {
+	factoryCalls := 0
+	backend, err := newSFTPBackendFromConfigWithSessionFactory(config.StorageBackendConfig{
+		Name:                 "archive-sftp",
+		Type:                 "sftp",
+		Host:                 "sftp.example.com",
+		Username:             "archive-user",
+		Password:             "secret",
+		BasePath:             "archive",
+		MaxConcurrentUploads: 1,
+	}, func() (sftpClient, func(), error) {
+		factoryCalls++
+		if factoryCalls == 1 {
+			return &fakeSFTPClient{
+				openErrByPath: map[string]error{
+					"archive/segment.ts": &testNetError{msg: "timeout", timeout: true},
+				},
+			}, func() {}, nil
+		}
+		return &fakeSFTPClient{
+			files: map[string][]byte{
+				"archive/segment.ts": []byte("payload"),
+			},
+		}, func() {}, nil
+	})
+	if err != nil {
+		t.Fatalf("newSFTPBackendFromConfigWithSessionFactory() error = %v", err)
+	}
+
+	if _, err := backend.Open(nil, ObjectRef{ObjectKey: "segment.ts"}); err == nil {
+		t.Fatal("Open() first call expected error")
+	}
+	if _, err := backend.Open(nil, ObjectRef{ObjectKey: "segment.ts"}); err != nil {
+		t.Fatalf("Open() second call error = %v", err)
+	}
+	if factoryCalls != 2 {
+		t.Fatalf("session factory calls = %d, want 2", factoryCalls)
+	}
 }
 
 func TestSFTPObjectKeyNormalization(t *testing.T) {

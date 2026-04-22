@@ -84,6 +84,7 @@ Backend registry is configured in `config.toml`.
 - `name` and `type` are required for every backend.
 - Supported `type` values: `s3`, `sftp`, `ftp`.
 - `max_concurrent_uploads` is optional and must be `> 0` when provided.
+- For `sftp` and `ftp`, `max_concurrent_uploads` also enables reusable transport sessions with the same cap.
 - Keys from other backend types are rejected (cross-type leakage is not allowed).
 
 ### Offload dispatcher runtime controls
