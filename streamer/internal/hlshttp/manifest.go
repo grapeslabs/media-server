@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"time"
 	"videostream/internal/archivestorage"
 	"videostream/internal/logging"
@@ -12,6 +11,7 @@ import (
 
 	"videostream/internal/config"
 	"videostream/internal/hlsarchive"
+	"videostream/internal/hlswriter"
 )
 
 // sends a JSON error response with the given status code.
@@ -23,8 +23,13 @@ func writeJSONError(w http.ResponseWriter, status int, errStr string) {
 
 // serves the current live HLS manifest.
 func ServeLiveManifest(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig) {
-	path := filepath.Join(sc.OutputDir, "index.m3u8")
-	http.ServeFile(w, r, path)
+	content, ok := hlswriter.LoadLiveManifestContent(sc)
+	if !ok {
+		http.Error(w, "Live manifest not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	_, _ = w.Write([]byte(content))
 }
 
 // generates and serves an HLS manifest based on a time range.

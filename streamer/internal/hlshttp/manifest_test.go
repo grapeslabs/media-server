@@ -15,6 +15,7 @@ import (
 	"videostream/internal/archiveindex"
 	"videostream/internal/archivestorage"
 	"videostream/internal/config"
+	"videostream/internal/hlswriter"
 )
 
 func openManifestIndex(t *testing.T, outputDir string) *archiveindex.Store {
@@ -179,6 +180,74 @@ func TestServeSegmentUsesHintedResolverLocalFirst(t *testing.T) {
 	}
 	if hinted.calls[0].ObjectKey != "bucket/manifest/segment.ts" {
 		t.Fatalf("hinted object key = %q, want %q", hinted.calls[0].ObjectKey, "bucket/manifest/segment.ts")
+	}
+}
+
+func TestServeLiveManifestUsesInMemoryStore(t *testing.T) {
+	sc := &config.StreamConfig{
+		StreamUID: "manifest_live_memory_store",
+		OutputDir: t.TempDir(),
+	}
+	hlswriter.GlobalLivePlaylistStore.Store(sc.StreamUID, []string{
+		"#EXTM3U",
+		"#EXT-X-VERSION:8",
+		"#EXT-X-TARGETDURATION:4",
+		"#EXT-X-MEDIA-SEQUENCE:10",
+		"#EXTINF:4.000,",
+		"2026/04/07/16/segment.ts",
+	}, 10)
+	t.Cleanup(func() {
+		hlswriter.DeleteLivePlaylistSnapshot(sc.StreamUID)
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/stream/"+sc.StreamUID+"/live/index.m3u8", nil)
+	rec := httptest.NewRecorder()
+	ServeLiveManifest(rec, req, sc)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "#EXT-X-MEDIA-SEQUENCE:10") {
+		t.Fatalf("live manifest missing media sequence, body=\n%s", body)
+	}
+	if !strings.Contains(body, "2026/04/07/16/segment.ts") {
+		t.Fatalf("live manifest missing segment path, body=\n%s", body)
+	}
+}
+
+func TestServeLiveManifestBootstrapsFromArchiveIndex(t *testing.T) {
+	sc := &config.StreamConfig{
+		StreamUID:       "manifest_live_bootstrap",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 4,
+	}
+	hlswriter.DeleteLivePlaylistSnapshot(sc.StreamUID)
+	t.Cleanup(func() {
+		hlswriter.DeleteLivePlaylistSnapshot(sc.StreamUID)
+	})
+
+	idx := openManifestIndex(t, sc.OutputDir)
+	start := time.Date(2026, 4, 7, 16, 0, 0, 0, time.UTC)
+	relPath := "2026/04/07/16/segment_2026-04-07_16-00-00.ts"
+	insertManifestSegment(t, idx, start, relPath)
+	if err := idx.UpsertLiveMediaSequence(nil, 33); err != nil {
+		t.Fatalf("UpsertLiveMediaSequence() failed: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/stream/"+sc.StreamUID+"/live/index.m3u8", nil)
+	rec := httptest.NewRecorder()
+	ServeLiveManifest(rec, req, sc)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "#EXT-X-MEDIA-SEQUENCE:33") {
+		t.Fatalf("live bootstrap manifest missing persisted media sequence, body=\n%s", body)
+	}
+	if !strings.Contains(body, relPath) {
+		t.Fatalf("live bootstrap manifest missing segment path %q, body=\n%s", relPath, body)
 	}
 }
 

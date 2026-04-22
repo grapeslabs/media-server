@@ -72,5 +72,7 @@ afterDrain:
 	r.Generation.Add(1)
 	r.StreamsMu.Unlock()
 
+	hlswriter.DeleteLivePlaylistSnapshot(r.SC.StreamUID)
+
 	logging.Debugf("CleanupStreamRunnerResources COMPLETE: freed %d streams (uid:%s)", streamCount, r.SC.StreamUID)
 }

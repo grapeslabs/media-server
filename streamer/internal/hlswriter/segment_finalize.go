@@ -112,6 +112,29 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 	}
 	WriteLivePlaylist(state, sc)
 
+	idx := state.ArchiveIndex
+	release := func() {}
+	if idx == nil && strings.TrimSpace(sc.OutputDir) != "" {
+		var err error
+		idx, err = archiveindex.Acquire(sc.OutputDir)
+		if err != nil {
+			logging.Errorf("archive.index.acquire_err: uid=%s output=%s err=%v", sc.StreamUID, sc.OutputDir, err)
+		} else {
+			release = func() {
+				if relErr := archiveindex.Release(sc.OutputDir); relErr != nil {
+					logging.Warnf("archive.index.release_err: uid=%s err=%v", sc.StreamUID, relErr)
+				}
+			}
+		}
+	}
+	if idx != nil {
+		defer release()
+		content, _ := GlobalLivePlaylistStore.Load(sc.StreamUID)
+		if err := idx.UpsertLiveState(context.Background(), state.MediaSequence, content); err != nil {
+			logging.Warnf("archive.index.live_state_write_err: uid=%s sequence=%d err=%v", sc.StreamUID, state.MediaSequence, err)
+		}
+	}
+
 	if !sc.ArchiveDisabled {
 		durationMS := int64(math.Round(dur * 1000.0))
 		if durationMS <= 0 {
@@ -123,23 +146,7 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 		}
 		segmentEnd := segmentStart.Add(time.Duration(durationMS) * time.Millisecond)
 
-		idx := state.ArchiveIndex
-		release := func() {}
-		if idx == nil {
-			var err error
-			idx, err = archiveindex.Acquire(sc.OutputDir)
-			if err != nil {
-				logging.Errorf("archive.index.acquire_err: uid=%s output=%s err=%v", sc.StreamUID, sc.OutputDir, err)
-			} else {
-				release = func() {
-					if relErr := archiveindex.Release(sc.OutputDir); relErr != nil {
-						logging.Warnf("archive.index.release_err: uid=%s err=%v", sc.StreamUID, relErr)
-					}
-				}
-			}
-		}
 		if idx != nil {
-			defer release()
 			targetBackend := strings.TrimSpace(sc.ArchiveOffloadBackend)
 			writeResult, err := idx.InsertSegmentWithOptionalOffload(context.Background(), archiveindex.SegmentInsert{
 				StartTime:     segmentStart,
