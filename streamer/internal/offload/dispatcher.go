@@ -598,8 +598,10 @@ func (d *Dispatcher) executeJob(store ArchiveIndexStore, sc config.StreamConfig,
 
 	commitNow := d.now().UTC()
 	err = store.CommitVerifiedOffload(context.Background(), archiveindex.CommitVerifiedOffloadInput{
-		JobID:     job.ID,
-		SegmentID: segment.ID,
+		JobID:      job.ID,
+		SegmentID:  segment.ID,
+		LeaseOwner: strings.TrimSpace(job.LeaseOwner),
+		LeaseToken: strings.TrimSpace(job.LeaseToken),
 		Remote: archiveindex.VerifiedStorageObject{
 			BackendName: verifiedBackend,
 			ObjectKey:   objectKey,
@@ -609,6 +611,17 @@ func (d *Dispatcher) executeJob(store ArchiveIndexStore, sc config.StreamConfig,
 		},
 	})
 	if err != nil {
+		if errors.Is(err, archiveindex.ErrOffloadJobLeaseStale) {
+			logging.Debugf("offload.dispatcher.commit_skipped_stale_lease stream_uid=%s output_dir=%s segment_id=%d backend=%s job_id=%d lease_owner=%s",
+				sc.StreamUID,
+				sc.OutputDir,
+				job.SegmentID,
+				backendName,
+				job.ID,
+				strings.TrimSpace(job.LeaseOwner),
+			)
+			return
+		}
 		d.markJobFailure(store, sc, job, backendName, fmt.Errorf("commit verified offload state: %w", err))
 		return
 	}
@@ -808,8 +821,27 @@ func (d *Dispatcher) markJobFailure(store ArchiveIndexStore, sc config.StreamCon
 	}
 	now := d.now().UTC()
 	retryable := archivestorage.IsRetryable(err)
-	result, markErr := store.MarkOffloadJobRetry(context.Background(), job.ID, reason, retryable, now)
+	result, markErr := store.MarkOffloadJobRetryOwned(
+		context.Background(),
+		job.ID,
+		strings.TrimSpace(job.LeaseOwner),
+		strings.TrimSpace(job.LeaseToken),
+		reason,
+		retryable,
+		now,
+	)
 	if markErr != nil {
+		if errors.Is(markErr, archiveindex.ErrOffloadJobLeaseStale) {
+			logging.Debugf("offload.dispatcher.mark_retry_skipped_stale_lease stream_uid=%s output_dir=%s segment_id=%d backend=%s job_id=%d lease_owner=%s",
+				sc.StreamUID,
+				sc.OutputDir,
+				job.SegmentID,
+				backendName,
+				job.ID,
+				strings.TrimSpace(job.LeaseOwner),
+			)
+			return
+		}
 		logging.Warnf("offload.dispatcher.mark_retry_failed stream_uid=%s output_dir=%s segment_id=%d backend=%s attempts=%d last_error=%s retryable=%t persist_err=%v",
 			sc.StreamUID,
 			sc.OutputDir,

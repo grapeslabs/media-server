@@ -3,6 +3,7 @@ package archiveindex
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -21,6 +22,8 @@ const (
 	offloadRetryMaxDelay   = 30 * time.Minute
 	offloadDegradedAttempt = 5
 )
+
+var ErrOffloadJobLeaseStale = errors.New("archiveindex: offload job lease is stale")
 
 type StorageObjectRecord struct {
 	ID             int64
@@ -54,6 +57,7 @@ type OffloadJobRecord struct {
 	UpdatedAt      time.Time
 	NextRetryAt    *time.Time
 	LeaseOwner     string
+	LeaseToken     string
 	LeaseExpiresAt *time.Time
 }
 
@@ -100,9 +104,11 @@ type VerifiedStorageObject struct {
 }
 
 type CommitVerifiedOffloadInput struct {
-	JobID     int64
-	SegmentID int64
-	Remote    VerifiedStorageObject
+	JobID      int64
+	SegmentID  int64
+	LeaseOwner string
+	LeaseToken string
+	Remote     VerifiedStorageObject
 }
 
 type RetentionTransitionCandidate struct {
@@ -294,7 +300,7 @@ func (s *Store) ListPendingOffloadJobs(ctx context.Context, now time.Time, limit
 
 	rows, err := s.db.QueryContext(
 		ctx,
-		`SELECT id, segment_id, target_backend, state, attempts, last_error, created_at, updated_at, next_retry_at, lease_owner, lease_expires_at
+		`SELECT id, segment_id, target_backend, state, attempts, last_error, created_at, updated_at, next_retry_at, lease_owner, lease_token, lease_expires_at
 		   FROM offload_jobs
 		  WHERE (
 		          (state = ? AND (next_retry_at IS NULL OR next_retry_at <= ?))
@@ -326,6 +332,7 @@ func (s *Store) ListPendingOffloadJobs(ctx context.Context, now time.Time, limit
 			updatedAt   sql.NullInt64
 			nextRetryAt sql.NullInt64
 			leaseOwner  sql.NullString
+			leaseToken  sql.NullString
 			leaseExpiry sql.NullInt64
 		)
 		if err := rows.Scan(
@@ -339,6 +346,7 @@ func (s *Store) ListPendingOffloadJobs(ctx context.Context, now time.Time, limit
 			&updatedAt,
 			&nextRetryAt,
 			&leaseOwner,
+			&leaseToken,
 			&leaseExpiry,
 		); err != nil {
 			return nil, fmt.Errorf("archiveindex: scan pending offload jobs: %w", err)
@@ -353,6 +361,7 @@ func (s *Store) ListPendingOffloadJobs(ctx context.Context, now time.Time, limit
 			record.NextRetryAt = &v
 		}
 		record.LeaseOwner = strings.TrimSpace(leaseOwner.String)
+		record.LeaseToken = strings.TrimSpace(leaseToken.String)
 		if leaseExpiry.Valid {
 			v := time.UnixMilli(leaseExpiry.Int64).UTC()
 			record.LeaseExpiresAt = &v
@@ -378,7 +387,7 @@ func (s *Store) ListOffloadJobsBySegment(ctx context.Context, segmentID int64) (
 
 	rows, err := s.db.QueryContext(
 		ctx,
-		`SELECT id, segment_id, target_backend, state, attempts, last_error, created_at, updated_at, next_retry_at, lease_owner, lease_expires_at
+		`SELECT id, segment_id, target_backend, state, attempts, last_error, created_at, updated_at, next_retry_at, lease_owner, lease_token, lease_expires_at
 		   FROM offload_jobs
 		  WHERE segment_id = ?
 		  ORDER BY id ASC`,
@@ -398,6 +407,7 @@ func (s *Store) ListOffloadJobsBySegment(ctx context.Context, segmentID int64) (
 			updatedAt   sql.NullInt64
 			nextRetryAt sql.NullInt64
 			leaseOwner  sql.NullString
+			leaseToken  sql.NullString
 			leaseExpiry sql.NullInt64
 		)
 		if err := rows.Scan(
@@ -411,6 +421,7 @@ func (s *Store) ListOffloadJobsBySegment(ctx context.Context, segmentID int64) (
 			&updatedAt,
 			&nextRetryAt,
 			&leaseOwner,
+			&leaseToken,
 			&leaseExpiry,
 		); err != nil {
 			return nil, fmt.Errorf("archiveindex: scan offload jobs by segment: %w", err)
@@ -425,6 +436,7 @@ func (s *Store) ListOffloadJobsBySegment(ctx context.Context, segmentID int64) (
 			record.NextRetryAt = &v
 		}
 		record.LeaseOwner = strings.TrimSpace(leaseOwner.String)
+		record.LeaseToken = strings.TrimSpace(leaseToken.String)
 		if leaseExpiry.Valid {
 			v := time.UnixMilli(leaseExpiry.Int64).UTC()
 			record.LeaseExpiresAt = &v
@@ -548,10 +560,11 @@ func (s *Store) ClaimDueOffloadJobs(ctx context.Context, now time.Time, limit in
 		UPDATE offload_jobs
 		   SET state = ?,
 		       lease_owner = ?,
+		       lease_token = lower(hex(randomblob(16))),
 		       lease_expires_at = ?,
 		       updated_at = ?
 		 WHERE id IN (SELECT id FROM due)
-		RETURNING id, segment_id, target_backend, state, attempts, last_error, created_at, updated_at, next_retry_at, lease_owner, lease_expires_at`,
+		RETURNING id, segment_id, target_backend, state, attempts, last_error, created_at, updated_at, next_retry_at, lease_owner, lease_token, lease_expires_at`,
 		offloadJobStatePending,
 		now.UnixMilli(),
 		offloadJobStateRetryWait,
@@ -580,6 +593,7 @@ func (s *Store) ClaimDueOffloadJobs(ctx context.Context, now time.Time, limit in
 			updatedAt   sql.NullInt64
 			nextRetryAt sql.NullInt64
 			rowLease    sql.NullString
+			rowToken    sql.NullString
 			rowExpiry   sql.NullInt64
 		)
 		if err := rows.Scan(
@@ -593,6 +607,7 @@ func (s *Store) ClaimDueOffloadJobs(ctx context.Context, now time.Time, limit in
 			&updatedAt,
 			&nextRetryAt,
 			&rowLease,
+			&rowToken,
 			&rowExpiry,
 		); err != nil {
 			return nil, fmt.Errorf("archiveindex: scan claimed offload jobs: %w", err)
@@ -607,6 +622,7 @@ func (s *Store) ClaimDueOffloadJobs(ctx context.Context, now time.Time, limit in
 			record.NextRetryAt = &v
 		}
 		record.LeaseOwner = strings.TrimSpace(rowLease.String)
+		record.LeaseToken = strings.TrimSpace(rowToken.String)
 		if rowExpiry.Valid {
 			v := time.UnixMilli(rowExpiry.Int64).UTC()
 			record.LeaseExpiresAt = &v
@@ -653,6 +669,7 @@ func (s *Store) MarkOffloadJobCompleted(ctx context.Context, jobID int64) error 
 		        last_error = '',
 		        next_retry_at = NULL,
 		        lease_owner = NULL,
+		        lease_token = NULL,
 		        lease_expires_at = NULL,
 		        updated_at = ?
 		  WHERE id = ?`,
@@ -679,6 +696,11 @@ func (s *Store) CommitVerifiedOffload(ctx context.Context, in CommitVerifiedOffl
 	}
 	if in.SegmentID <= 0 {
 		return fmt.Errorf("archiveindex: invalid segment id")
+	}
+	leaseOwner := strings.TrimSpace(in.LeaseOwner)
+	leaseToken := strings.TrimSpace(in.LeaseToken)
+	if (leaseOwner == "") != (leaseToken == "") {
+		return fmt.Errorf("archiveindex: commit verified offload lease_owner and lease_token must be provided together")
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -750,26 +772,61 @@ func (s *Store) CommitVerifiedOffload(ctx context.Context, in CommitVerifiedOffl
 		return fmt.Errorf("archiveindex: update segment storage state: segment %d not found", in.SegmentID)
 	}
 
-	jobRes, err := tx.ExecContext(
-		ctx,
-		`UPDATE offload_jobs
-		    SET state = ?,
-		        last_error = '',
-		        next_retry_at = NULL,
-		        lease_owner = NULL,
-		        lease_expires_at = NULL,
-		        updated_at = ?
-		  WHERE id = ? AND segment_id = ? AND target_backend = ?`,
-		offloadJobStateCompleted,
-		verifiedAt.Unix(),
-		in.JobID,
-		in.SegmentID,
-		backendName,
-	)
+	var jobRes sql.Result
+	if leaseOwner != "" && leaseToken != "" {
+		jobRes, err = tx.ExecContext(
+			ctx,
+			`UPDATE offload_jobs
+			    SET state = ?,
+			        last_error = '',
+			        next_retry_at = NULL,
+			        lease_owner = NULL,
+			        lease_token = NULL,
+			        lease_expires_at = NULL,
+			        updated_at = ?
+			  WHERE id = ? AND segment_id = ? AND target_backend = ? AND state = ? AND lease_owner = ? AND lease_token = ?`,
+			offloadJobStateCompleted,
+			verifiedAt.Unix(),
+			in.JobID,
+			in.SegmentID,
+			backendName,
+			offloadJobStateInProgress,
+			leaseOwner,
+			leaseToken,
+		)
+	} else {
+		jobRes, err = tx.ExecContext(
+			ctx,
+			`UPDATE offload_jobs
+			    SET state = ?,
+			        last_error = '',
+			        next_retry_at = NULL,
+			        lease_owner = NULL,
+			        lease_token = NULL,
+			        lease_expires_at = NULL,
+			        updated_at = ?
+			  WHERE id = ?
+			    AND segment_id = ?
+			    AND target_backend = ?
+			    AND state IN (?, ?, ?, ?)`,
+			offloadJobStateCompleted,
+			verifiedAt.Unix(),
+			in.JobID,
+			in.SegmentID,
+			backendName,
+			offloadJobStatePending,
+			offloadJobStateInProgress,
+			offloadJobStateRetryWait,
+			offloadJobStateDegraded,
+		)
+	}
 	if err != nil {
 		return fmt.Errorf("archiveindex: mark verified offload job completed: %w", err)
 	}
 	if rows, rowsErr := jobRes.RowsAffected(); rowsErr == nil && rows == 0 {
+		if leaseOwner != "" && leaseToken != "" {
+			return fmt.Errorf("%w: commit verified offload job %d segment %d backend %q", ErrOffloadJobLeaseStale, in.JobID, in.SegmentID, backendName)
+		}
 		return fmt.Errorf("archiveindex: mark verified offload job completed: job %d not found for segment %d backend %q", in.JobID, in.SegmentID, backendName)
 	}
 
@@ -998,6 +1055,10 @@ func (s *Store) MarkOffloadJobFailure(ctx context.Context, jobID int64, lastErro
 }
 
 func (s *Store) MarkOffloadJobRetry(ctx context.Context, jobID int64, lastError string, retryable bool, now time.Time) (OffloadJobRetryResult, error) {
+	return s.MarkOffloadJobRetryOwned(ctx, jobID, "", "", lastError, retryable, now)
+}
+
+func (s *Store) MarkOffloadJobRetryOwned(ctx context.Context, jobID int64, leaseOwner string, leaseToken string, lastError string, retryable bool, now time.Time) (OffloadJobRetryResult, error) {
 	var result OffloadJobRetryResult
 
 	if s == nil || s.db == nil {
@@ -1013,6 +1074,11 @@ func (s *Store) MarkOffloadJobRetry(ctx context.Context, jobID int64, lastError 
 		now = time.Now().UTC()
 	} else {
 		now = now.UTC()
+	}
+	leaseOwner = strings.TrimSpace(leaseOwner)
+	leaseToken = strings.TrimSpace(leaseToken)
+	if (leaseOwner == "") != (leaseToken == "") {
+		return result, fmt.Errorf("archiveindex: mark offload job retry lease_owner and lease_token must be provided together")
 	}
 	errorText := strings.TrimSpace(lastError)
 	if errorText == "" {
@@ -1030,14 +1096,38 @@ func (s *Store) MarkOffloadJobRetry(ctx context.Context, jobID int64, lastError 
 	}()
 
 	var attempts int
-	if err = tx.QueryRowContext(
-		ctx,
-		`SELECT attempts
-		   FROM offload_jobs
-		  WHERE id = ?`,
-		jobID,
-	).Scan(&attempts); err != nil {
+	if leaseOwner != "" && leaseToken != "" {
+		err = tx.QueryRowContext(
+			ctx,
+			`SELECT attempts
+			   FROM offload_jobs
+			  WHERE id = ? AND state = ? AND lease_owner = ? AND lease_token = ?`,
+			jobID,
+			offloadJobStateInProgress,
+			leaseOwner,
+			leaseToken,
+		).Scan(&attempts)
+	} else {
+		err = tx.QueryRowContext(
+			ctx,
+			`SELECT attempts
+			   FROM offload_jobs
+			  WHERE id = ?`,
+			jobID,
+		).Scan(&attempts)
+	}
+	if err != nil {
 		if err == sql.ErrNoRows {
+			if leaseOwner != "" && leaseToken != "" {
+				var exists int
+				existsErr := tx.QueryRowContext(ctx, `SELECT 1 FROM offload_jobs WHERE id = ?`, jobID).Scan(&exists)
+				if existsErr == nil {
+					return result, fmt.Errorf("%w: mark offload job retry %d", ErrOffloadJobLeaseStale, jobID)
+				}
+				if existsErr != nil && existsErr != sql.ErrNoRows {
+					return result, fmt.Errorf("archiveindex: mark offload job retry lease check: %w", existsErr)
+				}
+			}
 			return result, fmt.Errorf("archiveindex: mark offload job retry: job %d not found", jobID)
 		}
 		return result, fmt.Errorf("archiveindex: mark offload job retry load attempts: %w", err)
@@ -1050,29 +1140,59 @@ func (s *Store) MarkOffloadJobRetry(ctx context.Context, jobID int64, lastError 
 		nextState = offloadJobStateDegraded
 	}
 
-	res, err := tx.ExecContext(
-		ctx,
-		`UPDATE offload_jobs
-		    SET state = ?,
-		        attempts = ?,
-		        last_error = ?,
-		        next_retry_at = ?,
-		        lease_owner = NULL,
-		        lease_expires_at = NULL,
-		        updated_at = ?
-		  WHERE id = ?`,
-		nextState,
-		nextAttempts,
-		errorText,
-		nextRetryAt.UnixMilli(),
-		now.Unix(),
-		jobID,
-	)
+	var res sql.Result
+	if leaseOwner != "" && leaseToken != "" {
+		res, err = tx.ExecContext(
+			ctx,
+			`UPDATE offload_jobs
+			    SET state = ?,
+			        attempts = ?,
+			        last_error = ?,
+			        next_retry_at = ?,
+			        lease_owner = NULL,
+			        lease_token = NULL,
+			        lease_expires_at = NULL,
+			        updated_at = ?
+			  WHERE id = ? AND state = ? AND lease_owner = ? AND lease_token = ?`,
+			nextState,
+			nextAttempts,
+			errorText,
+			nextRetryAt.UnixMilli(),
+			now.Unix(),
+			jobID,
+			offloadJobStateInProgress,
+			leaseOwner,
+			leaseToken,
+		)
+	} else {
+		res, err = tx.ExecContext(
+			ctx,
+			`UPDATE offload_jobs
+			    SET state = ?,
+			        attempts = ?,
+			        last_error = ?,
+			        next_retry_at = ?,
+			        lease_owner = NULL,
+			        lease_token = NULL,
+			        lease_expires_at = NULL,
+			        updated_at = ?
+			  WHERE id = ?`,
+			nextState,
+			nextAttempts,
+			errorText,
+			nextRetryAt.UnixMilli(),
+			now.Unix(),
+			jobID,
+		)
+	}
 	if err != nil {
 		return result, fmt.Errorf("archiveindex: mark offload job retry update: %w", err)
 	}
 	rows, err := res.RowsAffected()
 	if err == nil && rows == 0 {
+		if leaseOwner != "" && leaseToken != "" {
+			return result, fmt.Errorf("%w: mark offload job retry %d", ErrOffloadJobLeaseStale, jobID)
+		}
 		return result, fmt.Errorf("archiveindex: mark offload job retry: job %d not found", jobID)
 	}
 	if err = tx.Commit(); err != nil {

@@ -481,6 +481,57 @@ func TestCleanupArchiveWarnsExpiredBeforeOffloadComplete(t *testing.T) {
 	}
 }
 
+func TestCleanupArchiveSkipsSegmentWithActiveInProgressLease(t *testing.T) {
+	outputDir := t.TempDir()
+	idx := openTestIndex(t, outputDir)
+	now := time.Now().UTC().Truncate(time.Second)
+	oldEnd := now.Add(-6 * time.Hour)
+	relPath := filepath.ToSlash(filepath.Join(oldEnd.Format("2006/01/02/15"), "segment_skip_active_lease.ts"))
+	localPath := writeCleanupPayload(t, outputDir, relPath)
+	segmentID := insertCleanupSegment(t, idx, oldEnd, relPath, "local")
+	jobID, err := idx.InsertOffloadJob(nil, archiveindex.OffloadJobInsert{
+		SegmentID:     segmentID,
+		TargetBackend: "archive-s3",
+		State:         "pending",
+	})
+	if err != nil {
+		t.Fatalf("InsertOffloadJob() failed: %v", err)
+	}
+	claimed, err := idx.ClaimDueOffloadJobs(nil, now, 1, "worker-active", 30*time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimDueOffloadJobs() failed: %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != jobID {
+		t.Fatalf("claimed jobs = %+v, want job id %d", claimed, jobID)
+	}
+
+	CleanupArchive(&config.StreamConfig{
+		StreamUID: "stream-cleanup-skip-active-lease",
+		OutputDir: outputDir,
+	}, 2)
+
+	if _, err := os.Stat(localPath); err != nil {
+		t.Fatalf("local payload must remain when in_progress lease is active, err=%v", err)
+	}
+	segmentRow, err := idx.FindSegmentByID(nil, segmentID)
+	if err != nil {
+		t.Fatalf("FindSegmentByID() failed: %v", err)
+	}
+	if segmentRow == nil {
+		t.Fatal("segment must remain when active lease exists")
+	}
+	jobs, err := idx.ListOffloadJobsBySegment(nil, segmentID)
+	if err != nil {
+		t.Fatalf("ListOffloadJobsBySegment() failed: %v", err)
+	}
+	if len(jobs) != 1 {
+		t.Fatalf("offload jobs count = %d, want 1", len(jobs))
+	}
+	if jobs[0].State != "in_progress" {
+		t.Fatalf("offload job state = %q, want in_progress", jobs[0].State)
+	}
+}
+
 func TestCleanupArchiveMarkerReasonIncludesDiagnostics(t *testing.T) {
 	outputDir := t.TempDir()
 	idx := openTestIndex(t, outputDir)

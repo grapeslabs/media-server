@@ -3,6 +3,7 @@ package offload
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -811,6 +812,7 @@ func (s *fakeIndexStore) ClaimDueOffloadJobs(_ context.Context, now time.Time, l
 		job := &s.jobs[idx]
 		job.State = "in_progress"
 		job.LeaseOwner = leaseOwner
+		job.LeaseToken = fmt.Sprintf("%s-%d-%d", leaseOwner, now.UnixNano(), job.ID)
 		expiry := leaseExpiresAt
 		job.LeaseExpiresAt = &expiry
 		s.trackJobAttemptsLocked(*job)
@@ -915,10 +917,16 @@ func (s *fakeIndexStore) CommitVerifiedOffload(_ context.Context, in archiveinde
 	s.commitCalls++
 	s.commitCallsLog = append(s.commitCallsLog, fakeCommitCall{Input: in})
 	if idx, ok := s.findJobIndexLocked(in.JobID); ok {
+		if strings.TrimSpace(in.LeaseOwner) != "" || strings.TrimSpace(in.LeaseToken) != "" {
+			if s.jobs[idx].LeaseOwner != strings.TrimSpace(in.LeaseOwner) || s.jobs[idx].LeaseToken != strings.TrimSpace(in.LeaseToken) {
+				return archiveindex.ErrOffloadJobLeaseStale
+			}
+		}
 		s.jobs[idx].State = "completed"
 		s.jobs[idx].LastError = ""
 		s.jobs[idx].NextRetryAt = nil
 		s.jobs[idx].LeaseOwner = ""
+		s.jobs[idx].LeaseToken = ""
 		s.jobs[idx].LeaseExpiresAt = nil
 	}
 	return nil
@@ -957,6 +965,10 @@ func (s *fakeIndexStore) CompleteRetentionTransition(_ context.Context, segmentI
 }
 
 func (s *fakeIndexStore) MarkOffloadJobRetry(_ context.Context, jobID int64, reason string, retryable bool, now time.Time) (archiveindex.OffloadJobRetryResult, error) {
+	return s.MarkOffloadJobRetryOwned(context.Background(), jobID, "", "", reason, retryable, now)
+}
+
+func (s *fakeIndexStore) MarkOffloadJobRetryOwned(_ context.Context, jobID int64, leaseOwner string, leaseToken string, reason string, retryable bool, now time.Time) (archiveindex.OffloadJobRetryResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	result := archiveindex.OffloadJobRetryResult{}
@@ -994,12 +1006,18 @@ func (s *fakeIndexStore) MarkOffloadJobRetry(_ context.Context, jobID int64, rea
 		Result:    result,
 	})
 	if idx, ok := s.findJobIndexLocked(jobID); ok {
+		if strings.TrimSpace(leaseOwner) != "" || strings.TrimSpace(leaseToken) != "" {
+			if s.jobs[idx].LeaseOwner != strings.TrimSpace(leaseOwner) || s.jobs[idx].LeaseToken != strings.TrimSpace(leaseToken) {
+				return result, archiveindex.ErrOffloadJobLeaseStale
+			}
+		}
 		s.jobs[idx].State = result.State
 		s.jobs[idx].Attempts = result.Attempts
 		s.jobs[idx].LastError = result.LastError
 		nextRetry := result.NextRetryAt.UTC()
 		s.jobs[idx].NextRetryAt = &nextRetry
 		s.jobs[idx].LeaseOwner = ""
+		s.jobs[idx].LeaseToken = ""
 		s.jobs[idx].LeaseExpiresAt = nil
 	}
 	return result, nil
