@@ -2,13 +2,17 @@ package streamarchive
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"videostream/internal/archivestorage"
 	"videostream/internal/logging"
 	"videostream/internal/rtputil"
 
@@ -102,7 +106,24 @@ func StartArchiveStream(host Host, sc *config.StreamConfig, startTs int64, durat
 		return "", fmt.Errorf("no segments found in the requested range")
 	}
 
-	desc, err := buildDescriptionFromSegment(host, filepath.Join(sc.OutputDir, segments[0].Path))
+	stagingRoot, err := os.MkdirTemp(sc.OutputDir, ".archive-rtsp-stage-*")
+	if err != nil {
+		return "", fmt.Errorf("create staging dir: %w", err)
+	}
+	keepStaging := false
+	defer func() {
+		if keepStaging {
+			return
+		}
+		_ = os.RemoveAll(stagingRoot)
+	}()
+
+	firstResolved, err := resolveArchiveSegmentPath(sc, segments[0], stagingRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve first segment path: %w", err)
+	}
+
+	desc, err := buildDescriptionFromSegment(host, firstResolved.path)
 	if err != nil {
 		return "", fmt.Errorf("build description: %w", err)
 	}
@@ -119,15 +140,23 @@ func StartArchiveStream(host Host, sc *config.StreamConfig, startTs int64, durat
 	host.AddStream(mountPath, stream, sc.StreamUID)
 	logging.Infof("ArchiveStream: RTSP mount created /%s", mountPath)
 
-	go runArchiveStream(host, sc, segments, stream, mountPath)
+	keepStaging = true
+	go runArchiveStream(host, sc, segments, stream, mountPath, stagingRoot, firstResolved)
 
 	return mountPath, nil
 }
 
 type archiveSegment struct {
-	Ts   int64
-	Dur  float64
-	Path string
+	Ts    int64
+	Dur   float64
+	Path  string
+	Hints []archivestorage.BackendHint
+}
+
+type resolvedArchiveSegment struct {
+	path     string
+	staged   bool
+	sizeByte int64
 }
 
 func collectSegments(sc *config.StreamConfig, startTs, duration int64) ([]archiveSegment, error) {
@@ -135,7 +164,7 @@ func collectSegments(sc *config.StreamConfig, startTs, duration int64) ([]archiv
 	startTimeLocal := time.Unix(startTs, 0).In(time.Local)
 	endTimeLocal := time.Unix(endTs, 0).In(time.Local)
 
-	records, err := hlsarchive.QuerySegmentsInRange(sc, startTimeLocal, endTimeLocal)
+	records, err := hlsarchive.QueryReadableSegmentCandidatesInRange(sc, startTimeLocal, endTimeLocal)
 	if err != nil {
 		return nil, err
 	}
@@ -146,14 +175,91 @@ func collectSegments(sc *config.StreamConfig, startTs, duration int64) ([]archiv
 		segEndTs := rec.EndTime.Unix()
 		if ts < endTs && segEndTs > startTs {
 			segments = append(segments, archiveSegment{
-				Ts:   ts,
-				Dur:  float64(rec.DurationMS) / 1000.0,
-				Path: filepath.ToSlash(rec.RelativePath),
+				Ts:    ts,
+				Dur:   float64(rec.DurationMS) / 1000.0,
+				Path:  filepath.ToSlash(rec.RelativePath),
+				Hints: append([]archivestorage.BackendHint(nil), rec.ResolverHints...),
 			})
 		}
 	}
 	sort.Slice(segments, func(i, j int) bool { return segments[i].Ts < segments[j].Ts })
 	return segments, nil
+}
+
+func resolveArchiveSegmentPath(sc *config.StreamConfig, seg archiveSegment, stagingRoot string) (resolvedArchiveSegment, error) {
+	if sc == nil {
+		return resolvedArchiveSegment{}, fmt.Errorf("nil stream config")
+	}
+	relPath := filepath.ToSlash(strings.TrimSpace(seg.Path))
+	if relPath == "" {
+		return resolvedArchiveSegment{}, fmt.Errorf("empty segment path")
+	}
+
+	localPath, err := archivestorage.ResolveLocalSegmentPath(sc.OutputDir, relPath)
+	if err != nil {
+		return resolvedArchiveSegment{}, err
+	}
+	if info, statErr := os.Stat(localPath); statErr == nil {
+		if info.IsDir() {
+			return resolvedArchiveSegment{}, fmt.Errorf("segment path points to directory: %s", localPath)
+		}
+		return resolvedArchiveSegment{
+			path:     localPath,
+			staged:   false,
+			sizeByte: info.Size(),
+		}, nil
+	} else if !os.IsNotExist(statErr) {
+		return resolvedArchiveSegment{}, statErr
+	}
+
+	resolver := archivestorage.DefaultResolver
+	if resolver == nil {
+		return resolvedArchiveSegment{}, fmt.Errorf("storage resolver is not configured")
+	}
+
+	object, err := resolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
+		RelativePath: relPath,
+		Hints:        seg.Hints,
+	})
+	if err != nil {
+		return resolvedArchiveSegment{}, err
+	}
+	if object == nil || object.Reader == nil {
+		return resolvedArchiveSegment{}, fmt.Errorf("resolver returned empty object for %s", relPath)
+	}
+	defer object.Reader.Close()
+
+	stagePath, err := archivestorage.ResolvePathWithinOutput(stagingRoot, relPath)
+	if err != nil {
+		return resolvedArchiveSegment{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(stagePath), 0o755); err != nil {
+		return resolvedArchiveSegment{}, err
+	}
+	tmpPath := stagePath + ".tmp"
+	stageFile, err := os.Create(tmpPath)
+	if err != nil {
+		return resolvedArchiveSegment{}, err
+	}
+	written, copyErr := io.Copy(stageFile, object.Reader)
+	closeErr := stageFile.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmpPath)
+		return resolvedArchiveSegment{}, copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return resolvedArchiveSegment{}, closeErr
+	}
+	if err := os.Rename(tmpPath, stagePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return resolvedArchiveSegment{}, err
+	}
+	return resolvedArchiveSegment{
+		path:     stagePath,
+		staged:   true,
+		sizeByte: written,
+	}, nil
 }
 
 func buildDescriptionFromSegment(host Host, path string) (*description.Session, error) {
@@ -172,8 +278,14 @@ func buildDescriptionFromSegment(host Host, path string) (*description.Session, 
 	return host.BuildDescription(ifc, &config.StreamConfig{}, false), nil
 }
 
-func runArchiveStream(host Host, sc *config.StreamConfig, segments []archiveSegment, stream *gortsplib.ServerStream, mountPath string) {
+func runArchiveStream(host Host, sc *config.StreamConfig, segments []archiveSegment, stream *gortsplib.ServerStream, mountPath string, stagingRoot string, firstResolved resolvedArchiveSegment) {
 	var streams map[int]*StreamState
+	var stagedFiles int64
+	var stagedBytes int64
+	if firstResolved.staged {
+		stagedFiles = 1
+		stagedBytes = firstResolved.sizeByte
+	}
 	activeSessions := atomic.AddInt64(&archiveActiveSessions, 1)
 	if logging.Enabled(logging.LevelDebug) {
 		logging.Debugf("archive.mem session_open mount=%s active_sessions=%d", mountPath, activeSessions)
@@ -192,6 +304,14 @@ func runArchiveStream(host Host, sc *config.StreamConfig, segments []archiveSegm
 			host.RemoveStream(mountPath)
 		}
 		stream.Close()
+		if strings.TrimSpace(stagingRoot) != "" {
+			if err := os.RemoveAll(stagingRoot); err != nil {
+				logging.Warnf("ArchiveStream: cleanup staging dir failed mount=%s dir=%s err=%v", mountPath, stagingRoot, err)
+			}
+		}
+		if stagedFiles > 0 {
+			logging.Infof("ArchiveStream: cleaned staged remote payloads mount=%s files=%d bytes=%d", mountPath, stagedFiles, stagedBytes)
+		}
 		logging.Debugf("RTSP: removed stream for mount: /%s", mountPath)
 		logArchiveMemStats("after_cleanup", mountPath)
 		remaining := atomic.AddInt64(&archiveActiveSessions, -1)
@@ -209,7 +329,7 @@ func runArchiveStream(host Host, sc *config.StreamConfig, segments []archiveSegm
 	}
 
 	var err error
-	streams, err = initEncoders(filepath.Join(sc.OutputDir, segments[0].Path), stream)
+	streams, err = initEncoders(firstResolved.path, stream)
 	if err != nil {
 		logging.Errorf("ArchiveStream: initEncoders error: %v", err)
 		return
@@ -229,10 +349,28 @@ func runArchiveStream(host Host, sc *config.StreamConfig, segments []archiveSegm
 	var cumulativeDuration time.Duration
 
 	for segIdx, seg := range segments {
-		segDur, err := streamSegment(host, filepath.Join(sc.OutputDir, seg.Path), stream, streams, pkt, startTime, cumulativeDuration)
+		resolved := firstResolved
+		if segIdx > 0 {
+			resolved, err = resolveArchiveSegmentPath(sc, seg, stagingRoot)
+			if err != nil {
+				logging.Errorf("ArchiveStream: resolve segment path error %s: %v", seg.Path, err)
+				return
+			}
+			if resolved.staged {
+				stagedFiles++
+				stagedBytes += resolved.sizeByte
+			}
+		}
+
+		segDur, err := streamSegment(host, resolved.path, stream, streams, pkt, startTime, cumulativeDuration)
 		if err != nil {
 			logging.Errorf("ArchiveStream: error streaming segment %s: %v", seg.Path, err)
 			return
+		}
+		if resolved.staged {
+			if rmErr := os.Remove(resolved.path); rmErr != nil && !os.IsNotExist(rmErr) {
+				logging.Warnf("ArchiveStream: cleanup staged segment failed path=%s err=%v", resolved.path, rmErr)
+			}
 		}
 		cumulativeDuration += segDur
 
