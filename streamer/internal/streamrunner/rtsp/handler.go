@@ -28,6 +28,15 @@ type Handler struct {
 	IsTranscode bool
 }
 
+func safeTimeBase(tb astiav.Rational) (num int64, den int64) {
+	num = int64(tb.Num())
+	den = int64(tb.Den())
+	if num <= 0 || den <= 0 {
+		return 1, 90000
+	}
+	return num, den
+}
+
 // HandlePacket encodes and sends media packets to RTSP clients.
 func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r Runtime) {
 	if r == nil {
@@ -84,16 +93,20 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 
 	pts := pkt.Pts()
 	tb := s.CachedTimeBase
+	num, den := safeTimeBase(tb)
 
 	if pts <= s.LastPts || pts < 0 {
 		inc := int64(1)
 		if packetType == astiav.MediaTypeVideo {
 			fr := s.InputStream.AvgFrameRate()
-			fps := float64(fr.Num()) / float64(fr.Den())
+			fps := 0.0
+			if fr.Den() != 0 {
+				fps = float64(fr.Num()) / float64(fr.Den())
+			}
 			if fps > 999 || fps <= 0 {
 				fps = 30
 			}
-			inc = int64(tb.Den()) / int64(tb.Num()) / int64(fps)
+			inc = den / num / int64(fps)
 			if inc == 0 {
 				inc = 1
 			}
@@ -104,9 +117,9 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 			}
 			frameSize := int64(s.InputStream.CodecParameters().FrameSize())
 			if frameSize > 0 {
-				inc = int64(tb.Den()) * frameSize / int64(tb.Num()) / sr
+				inc = den * frameSize / num / sr
 			} else {
-				inc = int64(tb.Den()) / int64(tb.Num()) / 30
+				inc = den / num / 30
 			}
 			if inc == 0 {
 				inc = 1
@@ -128,7 +141,7 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 			clock = 8000
 		}
 	}
-	rtpTs := uint32((pts * clock * int64(tb.Num()) / int64(tb.Den())) & 0xffffffff)
+	rtpTs := uint32((pts * clock * num / den) & 0xffffffff)
 	data := pkt.Data()
 
 	var pkts []*rtp.Packet

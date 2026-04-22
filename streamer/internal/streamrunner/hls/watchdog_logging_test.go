@@ -3,6 +3,7 @@ package hls
 import (
 	"bytes"
 	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -186,5 +187,24 @@ func TestWatchdogLockHangRequestsHardReconnectReason(t *testing.T) {
 	}
 	if !strings.Contains(host.hardReasons[0], "watchdog lock hang") {
 		t.Fatalf("expected lock hang reconnect reason, got %q", host.hardReasons[0])
+	}
+}
+
+func TestWatchdogLockHangDoesNotCloseSegmentFileOutsideWriterLock(t *testing.T) {
+	now := time.Now()
+	host := newWatchdogTestHost()
+	host.tryLock = false
+	tmpFile, err := os.CreateTemp(t.TempDir(), "watchdog-segment-*.tmp")
+	if err != nil {
+		t.Fatalf("CreateTemp() failed: %v", err)
+	}
+	defer tmpFile.Close()
+
+	host.segState = &hlswriter.SegmentState{File: tmpFile}
+
+	_ = maybeRequestLockHangRecovery(now, host, host.segState, now.Add(-46*time.Second))
+
+	if _, err := tmpFile.Write([]byte("still-open")); err != nil {
+		t.Fatalf("watchdog must not close segment file outside writer lock: %v", err)
 	}
 }

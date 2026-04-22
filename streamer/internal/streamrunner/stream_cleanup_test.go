@@ -52,6 +52,20 @@ func (r *closeRecorder) Close() error {
 	return nil
 }
 
+type timeoutFlushHandler struct {
+	timeouts int64
+}
+
+func (h *timeoutFlushHandler) HandlePacket(pkt *astiav.Packet, s *StreamState, r *StreamRunner) {}
+
+func (h *timeoutFlushHandler) Flush(r *StreamRunner) {
+	h.timeouts++
+}
+
+func (h *timeoutFlushHandler) stopTimeouts() int64 {
+	return h.timeouts
+}
+
 func newCleanupTestPacket(t *testing.T, payload []byte) *astiav.Packet {
 	t.Helper()
 
@@ -384,5 +398,35 @@ func TestCleanupStreamRunnerResourcesDeletesBitrateOnlyOnFinalStop(t *testing.T)
 	reconnectingRunner.CleanupStreamRunnerResources()
 	if got := hlsbitrate.GetBitrateKbps(uid); got == 0 {
 		t.Fatal("bitrate state must survive reconnect cleanup")
+	}
+}
+
+func TestCleanupStreamRunnerResourcesSkipsDestructiveReleaseOnTranscodeStopTimeout(t *testing.T) {
+	segState := &hlswriter.SegmentState{}
+	sc := &config.StreamConfig{StreamUID: "uid_cleanup_timeout", EnableHLS: true}
+	closer := &closeRecorder{}
+	handler := &timeoutFlushHandler{}
+
+	runner := &StreamRunner{
+		SC:       sc,
+		SegState: segState,
+		HLSChan:  make(chan PacketWithGen, 1),
+		Handlers: []StreamHandler{handler},
+		Streams: map[int]*StreamState{
+			1: {RTPEncoder: closer},
+		},
+	}
+	runner.Generation.Store(10)
+
+	runner.CleanupStreamRunnerResources()
+
+	if closer.calls != 0 {
+		t.Fatalf("stream closers must be skipped when transcode stop timeout is detected, got %d", closer.calls)
+	}
+	if runner.Streams != nil {
+		t.Fatalf("Streams must still be detached from runner")
+	}
+	if runner.Generation.Load() != 11 {
+		t.Fatalf("Generation = %d, want 11", runner.Generation.Load())
 	}
 }

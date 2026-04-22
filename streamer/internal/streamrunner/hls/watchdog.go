@@ -184,9 +184,6 @@ func maybeRequestLockHangRecovery(now time.Time, host WatchdogHost, segState *hl
 	}
 	heldFor := now.Sub(lastSuccessLock).Seconds()
 	logging.Criticalf("HLS watchdog detected probable hang (uid:%s) - lock held for %.1fs. Forcing recovery.", uid, heldFor)
-	if segState != nil && segState.File != nil {
-		_ = segState.File.Close()
-	}
 	host.RequestInputReconnectHard(fmt.Sprintf("watchdog lock hang %.1fs", heldFor))
 	return now
 }
