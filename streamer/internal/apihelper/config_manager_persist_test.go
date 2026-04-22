@@ -32,6 +32,7 @@ func newRepresentativeConfigManager(t *testing.T) *ConfigManager {
 					Bucket:          "archive",
 					AccessKeyID:     "key",
 					SecretAccessKey: "secret",
+					UseSSL:          false,
 				},
 			},
 			Streams:                  []config.StreamConfig{},
@@ -283,6 +284,9 @@ func TestSaveToDiskRoundTripsThroughConfigLoad(t *testing.T) {
 		}
 		if gotBackend.SecretAccessKey != wantBackend.SecretAccessKey {
 			t.Fatalf("StorageBackends[0].SecretAccessKey = %q, want %q", gotBackend.SecretAccessKey, wantBackend.SecretAccessKey)
+		}
+		if gotBackend.UseSSL != wantBackend.UseSSL {
+			t.Fatalf("StorageBackends[0].UseSSL = %t, want %t", gotBackend.UseSSL, wantBackend.UseSSL)
 		}
 	}
 	if !reflect.DeepEqual(loaded.CameraScanCommonPorts, cm.cfg.CameraScanCommonPorts) {

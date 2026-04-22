@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,6 +12,112 @@ import (
 	"videostream/internal/apihelper"
 	"videostream/internal/config"
 )
+
+type saveFailConfigManager struct {
+	cfg           *config.Config
+	saveErr       error
+	revisions     map[string]uint64
+	saveCallCount int
+}
+
+func newSaveFailConfigManager(saveErr error) *saveFailConfigManager {
+	return &saveFailConfigManager{
+		cfg: &config.Config{
+			BaseArchiveDir: "/tmp/media_server_api_tests",
+			StorageBackends: []config.StorageBackendConfig{
+				{
+					Name:            "s3-main",
+					Type:            "s3",
+					Endpoint:        "s3.example.com",
+					Bucket:          "archive",
+					AccessKeyID:     "key",
+					SecretAccessKey: "secret",
+				},
+			},
+			Streams: []config.StreamConfig{
+				{
+					StreamUID:       "stream_exists",
+					InputURL:        "rtsp://example.com/live",
+					SegmentDuration: 10,
+					EnableRTSP:      true,
+					MountPath:       "existing",
+				},
+			},
+		},
+		saveErr:   saveErr,
+		revisions: map[string]uint64{"stream_exists": 1},
+	}
+}
+
+func (m *saveFailConfigManager) GetConfig() *config.Config {
+	cpy := *m.cfg
+	cpy.StorageBackends = append([]config.StorageBackendConfig(nil), m.cfg.StorageBackends...)
+	cpy.Streams = append([]config.StreamConfig(nil), m.cfg.Streams...)
+	return &cpy
+}
+
+func (m *saveFailConfigManager) SaveStream(sc config.StreamConfig, mode apihelper.StreamSaveMode) (bool, config.StreamConfig, error) {
+	switch mode {
+	case apihelper.StreamSaveModeAdd:
+		for i := range m.cfg.Streams {
+			if m.cfg.Streams[i].StreamUID == sc.StreamUID {
+				return false, config.StreamConfig{}, errors.New("stream_uid already exists")
+			}
+		}
+		m.cfg.Streams = append(m.cfg.Streams, sc)
+		m.revisions[sc.StreamUID]++
+		return true, sc, nil
+	case apihelper.StreamSaveModeUpdateReplace:
+		for i := range m.cfg.Streams {
+			if m.cfg.Streams[i].StreamUID == sc.StreamUID {
+				m.cfg.Streams[i] = sc
+				m.revisions[sc.StreamUID]++
+				return false, sc, nil
+			}
+		}
+		return false, config.StreamConfig{}, errors.New("stream not found")
+	default:
+		return false, config.StreamConfig{}, errors.New("unsupported save mode")
+	}
+}
+
+func (m *saveFailConfigManager) SaveToDisk() error {
+	m.saveCallCount++
+	return m.saveErr
+}
+
+func (m *saveFailConfigManager) IsStreamExists(uid string) bool {
+	for i := range m.cfg.Streams {
+		if m.cfg.Streams[i].StreamUID == uid {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *saveFailConfigManager) FindStreamByUID(uid string) (config.StreamConfig, bool) {
+	for i := range m.cfg.Streams {
+		if m.cfg.Streams[i].StreamUID == uid {
+			return m.cfg.Streams[i], true
+		}
+	}
+	return config.StreamConfig{}, false
+}
+
+func (m *saveFailConfigManager) CurrentStreamRevision(uid string) uint64 {
+	return m.revisions[uid]
+}
+
+func (m *saveFailConfigManager) RemoveStream(uid string) bool {
+	for i := range m.cfg.Streams {
+		if m.cfg.Streams[i].StreamUID == uid {
+			m.cfg.Streams = append(m.cfg.Streams[:i], m.cfg.Streams[i+1:]...)
+			m.revisions[uid]++
+			return true
+		}
+	}
+	return false
+}
 
 func setupStreamContractEnv(t *testing.T) (http.Handler, func()) {
 	t.Helper()
@@ -571,5 +678,82 @@ func TestStorageBackendCRUDRoutesNotExposedInHandlers(t *testing.T) {
 				t.Fatalf("expected 404 for %s %s, got %d body=%s", tc.method, tc.path, rr.Code, rr.Body.String())
 			}
 		})
+	}
+}
+
+func TestStreamAddReturns500OnSaveFailureAndRollsBack(t *testing.T) {
+	cm := newSaveFailConfigManager(errors.New("disk full"))
+	restore := setConfigManagerProviderForTest(func() configManager { return cm })
+	defer restore()
+
+	mux := http.NewServeMux()
+	registerHandlers(mux)
+
+	rr := performJSONRequest(t, mux, http.MethodPost, "/api/v1/stream/add", []byte(`{
+		"stream_uid":"stream_new",
+		"url":"rtsp://example.com/new",
+		"enable_hls":false,
+		"enable_rtsp":true,
+		"mount_path":"/new"
+	}`))
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("add save failure expected 500, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	resp := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, resp, "error", "failed to persist config")
+	if cm.IsStreamExists("stream_new") {
+		t.Fatal("stream_new must be rolled back from in-memory config after save failure")
+	}
+}
+
+func TestStreamUpdateReturns500OnSaveFailureAndRollsBack(t *testing.T) {
+	cm := newSaveFailConfigManager(errors.New("disk full"))
+	restore := setConfigManagerProviderForTest(func() configManager { return cm })
+	defer restore()
+
+	mux := http.NewServeMux()
+	registerHandlers(mux)
+
+	rr := performJSONRequest(t, mux, http.MethodPost, "/api/v1/stream/update", []byte(`{
+		"stream_uid":"stream_exists",
+		"url":"rtsp://example.com/live-updated",
+		"enable_hls":false,
+		"enable_rtsp":true,
+		"mount_path":"/updated"
+	}`))
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("update save failure expected 500, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	resp := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, resp, "error", "failed to persist config")
+
+	stored, ok := cm.FindStreamByUID("stream_exists")
+	if !ok {
+		t.Fatal("stream_exists must remain in config after rollback")
+	}
+	if stored.InputURL != "rtsp://example.com/live" {
+		t.Fatalf("rollback url mismatch: got=%q want=%q", stored.InputURL, "rtsp://example.com/live")
+	}
+	if stored.MountPath != "existing" {
+		t.Fatalf("rollback mount mismatch: got=%q want=%q", stored.MountPath, "existing")
+	}
+}
+
+func TestStreamDeleteReturns500OnSaveFailureAndRestoresConfig(t *testing.T) {
+	cm := newSaveFailConfigManager(errors.New("disk full"))
+	restore := setConfigManagerProviderForTest(func() configManager { return cm })
+	defer restore()
+
+	mux := http.NewServeMux()
+	registerHandlers(mux)
+
+	rr := performJSONRequest(t, mux, http.MethodDelete, "/api/v1/stream/del?stream_uid=stream_exists", nil)
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("delete save failure expected 500, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	resp := assertResponseEnvelope(t, rr, "error", "status", "error")
+	assertStringField(t, resp, "error", "failed to persist config")
+	if !cm.IsStreamExists("stream_exists") {
+		t.Fatal("stream_exists must be restored in config after delete save failure")
 	}
 }

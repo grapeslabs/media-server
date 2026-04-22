@@ -60,7 +60,9 @@ func (cm *ConfigManager) SaveToDisk() error {
 // SaveStream validates and stores a stream config in add/update-replace mode.
 // Returns a copy of the stored config, safe to use outside the lock.
 func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode) (bool, config.StreamConfig, error) {
-	cm.mu.RLock()
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
 	baseArchiveDir := cm.cfg.BaseArchiveDir
 	knownBackends := make(map[string]struct{}, len(cm.cfg.StorageBackends))
 	for i := range cm.cfg.StorageBackends {
@@ -70,15 +72,12 @@ func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode)
 		}
 		knownBackends[name] = struct{}{}
 	}
-	cm.mu.RUnlock()
 
-	sc, err := normalizeForAPI(sc, baseArchiveDir, knownBackends)
+	normalized, err := normalizeForAPI(sc, baseArchiveDir, knownBackends)
 	if err != nil {
 		return false, config.StreamConfig{}, err
 	}
-
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
+	sc = normalized
 
 	idx := -1
 	for i := range cm.cfg.Streams {

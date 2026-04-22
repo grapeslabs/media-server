@@ -109,9 +109,7 @@ func buildPersistedStorageBackends(backends []config.StorageBackendConfig) []per
 			if backend.Prefix != "" {
 				persisted.Prefix = stringPtr(backend.Prefix)
 			}
-			if backend.UseSSL {
-				persisted.UseSSL = boolPtr(true)
-			}
+			persisted.UseSSL = boolPtr(backend.UseSSL)
 			if backend.MaxConcurrentUploads > 0 {
 				persisted.MaxConcurrentUploads = intPtr(backend.MaxConcurrentUploads)
 			}
