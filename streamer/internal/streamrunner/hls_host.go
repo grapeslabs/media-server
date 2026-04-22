@@ -42,7 +42,16 @@ func (r *StreamRunner) StreamStates() map[int]*StreamState {
 	if r == nil {
 		return nil
 	}
-	return r.Streams
+	r.StreamsMu.RLock()
+	defer r.StreamsMu.RUnlock()
+	if len(r.Streams) == 0 {
+		return nil
+	}
+	snapshot := make(map[int]*StreamState, len(r.Streams))
+	for idx, state := range r.Streams {
+		snapshot[idx] = state
+	}
+	return snapshot
 }
 
 // LookupStreamState returns the stream state for a given index.

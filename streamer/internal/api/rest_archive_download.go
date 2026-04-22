@@ -17,7 +17,21 @@ import (
 var (
 	GlobalArchiveManager *archive.Manager
 	archiveInitOnce      sync.Once
+	archiveManagerMu     sync.RWMutex
 )
+
+func getArchiveManager() *archive.Manager {
+	archiveManagerMu.RLock()
+	mgr := GlobalArchiveManager
+	archiveManagerMu.RUnlock()
+	return mgr
+}
+
+func setArchiveManager(mgr *archive.Manager) {
+	archiveManagerMu.Lock()
+	GlobalArchiveManager = mgr
+	archiveManagerMu.Unlock()
+}
 
 func EnsureArchiveManager() {
 	archiveInitOnce.Do(func() {
@@ -32,8 +46,9 @@ func EnsureArchiveManager() {
 			return
 		}
 
-		GlobalArchiveManager = archive.NewManager(cfg)
-		GlobalArchiveManager.StartCleanupWorker()
+		mgr := archive.NewManager(cfg)
+		mgr.StartCleanupWorker()
+		setArchiveManager(mgr)
 		logging.Infof("archive.manager: initialized successfully")
 	})
 }
@@ -44,16 +59,21 @@ func InitArchiveManager() {
 
 // ShutdownArchiveManager stops any running archive conversion processes.
 func ShutdownArchiveManager() {
-	if GlobalArchiveManager == nil {
+	archiveManagerMu.Lock()
+	mgr := GlobalArchiveManager
+	GlobalArchiveManager = nil
+	archiveManagerMu.Unlock()
+	if mgr == nil {
 		return
 	}
-	GlobalArchiveManager.StopAllProcesses()
+	mgr.StopAllProcesses()
 }
 
 // HandleArchiveAPI manages archive download, status, and file retrieval.
 // rest is the path after /api/v1/stream/{uid}/archive/
 func HandleArchiveAPI(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, rest string) {
-	if GlobalArchiveManager == nil {
+	mgr := getArchiveManager()
+	if mgr == nil {
 		writeArchiveError(w, http.StatusInternalServerError, "archive manager not initialized")
 		return
 	}
@@ -78,7 +98,7 @@ func HandleArchiveAPI(w http.ResponseWriter, r *http.Request, sc *config.StreamC
 	switch action {
 	case "download":
 		if len(parts) == 1 {
-			handleCreateArchive(w, r, sc)
+			handleCreateArchive(w, r, sc, mgr)
 			return
 		}
 		if len(parts) != 2 || strings.TrimSpace(parts[1]) == "" {
@@ -91,11 +111,11 @@ func HandleArchiveAPI(w http.ResponseWriter, r *http.Request, sc *config.StreamC
 			return
 		}
 		if r.Method == http.MethodDelete {
-			handleDeleteArchive(w, sc, requestID)
+			handleDeleteArchive(w, sc, requestID, mgr)
 			return
 		}
 		if r.Method == http.MethodGet {
-			handleDownloadFile(w, r, sc, requestID)
+			handleDownloadFile(w, r, sc, requestID, mgr)
 			return
 		}
 		writeArchiveError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -110,14 +130,14 @@ func HandleArchiveAPI(w http.ResponseWriter, r *http.Request, sc *config.StreamC
 			writeArchiveError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		handleGetStatus(w, sc, archive.NormalizeRequestID(parts[1]))
+		handleGetStatus(w, sc, archive.NormalizeRequestID(parts[1]), mgr)
 		return
 	}
 
 	writeArchiveError(w, http.StatusNotFound, "not found")
 }
 
-func handleCreateArchive(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig) {
+func handleCreateArchive(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, mgr *archive.Manager) {
 	if r.Method != http.MethodPost {
 		writeArchiveError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -129,7 +149,7 @@ func handleCreateArchive(w http.ResponseWriter, r *http.Request, sc *config.Stre
 		return
 	}
 
-	task, err := GlobalArchiveManager.CreateTask(sc.StreamUID, start, end)
+	task, err := mgr.CreateTask(sc.StreamUID, start, end)
 	if err != nil {
 		logging.Errorf("archive.create_err: failed to create task for stream=%s: %v", sc.StreamUID, err)
 		writeArchiveError(w, http.StatusInternalServerError, "failed to create task")
@@ -138,7 +158,7 @@ func handleCreateArchive(w http.ResponseWriter, r *http.Request, sc *config.Stre
 	logging.Infof("archive.create ok stream=%s request=%s remote=%s start=%s end=%s",
 		sc.StreamUID, task.RequestID, r.RemoteAddr, start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339))
 
-	GlobalArchiveManager.StartConversion(task, sc)
+	mgr.StartConversion(task, sc)
 
 	writeArchiveJSON(w, http.StatusAccepted, map[string]string{
 		"requestId": task.RequestID,
@@ -147,13 +167,13 @@ func handleCreateArchive(w http.ResponseWriter, r *http.Request, sc *config.Stre
 	})
 }
 
-func handleGetStatus(w http.ResponseWriter, sc *config.StreamConfig, requestID string) {
+func handleGetStatus(w http.ResponseWriter, sc *config.StreamConfig, requestID string, mgr *archive.Manager) {
 	if !archive.IsValidRequestID(requestID) {
 		writeArchiveError(w, http.StatusBadRequest, "Invalid request_id format")
 		return
 	}
 
-	task, ok := getScopedArchiveTask(sc, requestID)
+	task, ok := getScopedArchiveTask(sc, requestID, mgr)
 	if !ok {
 		writeArchiveJSON(w, http.StatusNotFound, map[string]string{
 			"requestId": requestID,
@@ -164,8 +184,8 @@ func handleGetStatus(w http.ResponseWriter, sc *config.StreamConfig, requestID s
 
 	if task.Status == archive.StatusCompleted {
 		if _, statErr := os.Stat(task.Path); statErr != nil {
-			GlobalArchiveManager.UpdateTaskStatus(requestID, archive.StatusFailed, "Archive file missing")
-			if updatedTask, reloadErr := GlobalArchiveManager.GetTask(requestID); reloadErr == nil {
+			mgr.UpdateTaskStatus(requestID, archive.StatusFailed, "Archive file missing")
+			if updatedTask, reloadErr := mgr.GetTask(requestID); reloadErr == nil {
 				task = updatedTask
 			}
 		}
@@ -186,8 +206,8 @@ func handleGetStatus(w http.ResponseWriter, sc *config.StreamConfig, requestID s
 	writeArchiveJSON(w, http.StatusOK, resp)
 }
 
-func handleDownloadFile(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, requestID string) {
-	task, ok := getScopedArchiveTask(sc, requestID)
+func handleDownloadFile(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, requestID string, mgr *archive.Manager) {
+	task, ok := getScopedArchiveTask(sc, requestID, mgr)
 	if !ok {
 		writeArchiveError(w, http.StatusNotFound, "task not found")
 		return
@@ -206,12 +226,12 @@ func handleDownloadFile(w http.ResponseWriter, r *http.Request, sc *config.Strea
 	http.ServeFile(w, r, task.Path)
 }
 
-func handleDeleteArchive(w http.ResponseWriter, sc *config.StreamConfig, requestID string) {
-	if _, ok := getScopedArchiveTask(sc, requestID); !ok {
+func handleDeleteArchive(w http.ResponseWriter, sc *config.StreamConfig, requestID string, mgr *archive.Manager) {
+	if _, ok := getScopedArchiveTask(sc, requestID, mgr); !ok {
 		writeArchiveError(w, http.StatusNotFound, "task not found")
 		return
 	}
-	if err := GlobalArchiveManager.DeleteTask(requestID); err != nil {
+	if err := mgr.DeleteTask(requestID); err != nil {
 		logging.Errorf("archive.delete_err: failed for request=%s: %v", requestID, err)
 		writeArchiveError(w, http.StatusInternalServerError, "failed to delete task")
 		return
@@ -220,8 +240,8 @@ func handleDeleteArchive(w http.ResponseWriter, sc *config.StreamConfig, request
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func getScopedArchiveTask(sc *config.StreamConfig, requestID string) (*archive.DownloadTask, bool) {
-	task, err := GlobalArchiveManager.GetTask(requestID)
+func getScopedArchiveTask(sc *config.StreamConfig, requestID string, mgr *archive.Manager) (*archive.DownloadTask, bool) {
+	task, err := mgr.GetTask(requestID)
 	if err != nil {
 		return nil, false
 	}

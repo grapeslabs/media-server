@@ -22,6 +22,12 @@ func WritePacket(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 	return packet.WritePacket(pkt, s, r)
 }
 
+// WritePacketLocked forwards to the packet pipeline implementation and assumes
+// the caller already holds the runtime HLS write lock.
+func WritePacketLocked(pkt *astiav.Packet, s *StreamState, r Runtime) error {
+	return packet.WritePacketLocked(pkt, s, r)
+}
+
 // ApplyHLSDiscontinuityLocked forwards to the runtime discontinuity handler.
 func ApplyHLSDiscontinuityLocked(segState *hlswriter.SegmentState, sc *config.StreamConfig, waitForKeyframe bool, reason string) {
 	runtime.ApplyHLSDiscontinuityLocked(segState, sc, waitForKeyframe, reason)

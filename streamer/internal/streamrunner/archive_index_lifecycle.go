@@ -16,7 +16,9 @@ func (r *StreamRunner) CloseArchiveResources() {
 		logging.Warnf("archive.index.release_err uid=%s err=%v", r.SC.StreamUID, err)
 	}
 	r.ArchiveIndex = nil
+	r.HLSWriteMu.Lock()
 	if r.SegState != nil {
 		r.SegState.ArchiveIndex = nil
 	}
+	r.HLSWriteMu.Unlock()
 }

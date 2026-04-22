@@ -11,6 +11,21 @@ var (
 	ffmpegLogLast = map[string]time.Time{}
 )
 
+func clearFFmpegThrottleByUID(streamUID string) {
+	uid := strings.TrimSpace(streamUID)
+	if uid == "" {
+		return
+	}
+	prefix := uid + "|"
+	ffmpegLogMu.Lock()
+	for key := range ffmpegLogLast {
+		if strings.HasPrefix(key, prefix) {
+			delete(ffmpegLogLast, key)
+		}
+	}
+	ffmpegLogMu.Unlock()
+}
+
 func shouldLogFFmpegMessage(streamUID string, sourceLabel string, msg string) bool {
 	m := strings.TrimSpace(msg)
 	if m == "" {

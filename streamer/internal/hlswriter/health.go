@@ -43,13 +43,19 @@ func CheckSegmentHealth(state *SegmentState, sc *config.StreamConfig) (healthy b
 	return true, ""
 }
 
+// ForceCloseSegment forcibly tears down the current segment state.
+// Caller must hold the stream-level HLS writer lock while invoking this function.
 func ForceCloseSegment(state *SegmentState, sc *config.StreamConfig, reason string) {
 	if state == nil || state.Ctx == nil {
 		return
 	}
 	defer resetSegmentTransitionRuntime(state)
+	uid := ""
+	if sc != nil {
+		uid = sc.StreamUID
+	}
 
-	logging.Warnf("ForceCloseSegment: forcing segment close (uid:%s): %s", sc.StreamUID, reason)
+	logging.Warnf("ForceCloseSegment: forcing segment close (uid:%s): %s", uid, reason)
 
 	if state.Pb != nil {
 		state.Pb.Free()

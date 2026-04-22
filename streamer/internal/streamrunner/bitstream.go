@@ -23,7 +23,7 @@ import (
 )
 
 // filterBitStream applies bitstream filters to a packet and handles the output.
-func filterBitStream(pkt *astiav.Packet, s *StreamState, streams map[int]*StreamState, rtspStream *gortsplib.ServerStream, segState *hlswriter.SegmentState, sc *config.StreamConfig, r *StreamRunner) error {
+func filterBitStream(pkt *astiav.Packet, s *StreamState, segState *hlswriter.SegmentState, sc *config.StreamConfig, r *StreamRunner) error {
 	if s.BSFCtx == nil {
 		return nil
 	}

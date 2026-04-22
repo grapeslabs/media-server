@@ -26,6 +26,30 @@ func (r *StreamRunner) TranscodeStream() *gortsplib.ServerStream {
 	return r.GStreamTranscode
 }
 
+// SwapPrimaryStream replaces the primary RTSP stream pointer and returns the previous stream.
+func (r *StreamRunner) SwapPrimaryStream(next *gortsplib.ServerStream) *gortsplib.ServerStream {
+	if r == nil {
+		return nil
+	}
+	r.GStreamMu.Lock()
+	prev := r.GStream
+	r.GStream = next
+	r.GStreamMu.Unlock()
+	return prev
+}
+
+// SwapTranscodeStream replaces the transcode RTSP stream pointer and returns the previous stream.
+func (r *StreamRunner) SwapTranscodeStream(next *gortsplib.ServerStream) *gortsplib.ServerStream {
+	if r == nil {
+		return nil
+	}
+	r.GStreamTranscodeMu.Lock()
+	prev := r.GStreamTranscode
+	r.GStreamTranscode = next
+	r.GStreamTranscodeMu.Unlock()
+	return prev
+}
+
 // LockPrimaryStream guards access to the primary RTSP stream.
 func (r *StreamRunner) LockPrimaryStream() {
 	if r == nil {

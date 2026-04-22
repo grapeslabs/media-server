@@ -23,6 +23,16 @@ var (
 	ffmpegBadCseqByUID = map[string]*ffmpegErrorWindow{}
 )
 
+func clearFFmpegBadCseqByUID(streamUID string) {
+	uid := strings.TrimSpace(streamUID)
+	if uid == "" {
+		return
+	}
+	ffmpegBadCseqMu.Lock()
+	delete(ffmpegBadCseqByUID, uid)
+	ffmpegBadCseqMu.Unlock()
+}
+
 func isFFmpegBadCseq(msg string) bool {
 	m := strings.ToLower(strings.TrimSpace(msg))
 	if m == "" {

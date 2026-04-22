@@ -14,7 +14,30 @@ import (
 var (
 	GlobalCameraScanManager *cameradiscovery.Manager
 	cameraScanInitOnce      sync.Once
+	cameraScanManagerMu     sync.RWMutex
 )
+
+func getCameraScanManager() *cameradiscovery.Manager {
+	cameraScanManagerMu.RLock()
+	mgr := GlobalCameraScanManager
+	cameraScanManagerMu.RUnlock()
+	return mgr
+}
+
+func setCameraScanManager(mgr *cameradiscovery.Manager) {
+	cameraScanManagerMu.Lock()
+	GlobalCameraScanManager = mgr
+	cameraScanManagerMu.Unlock()
+}
+
+func ensureCameraScanManager() *cameradiscovery.Manager {
+	mgr := getCameraScanManager()
+	if mgr != nil {
+		return mgr
+	}
+	EnsureCameraScanManager()
+	return getCameraScanManager()
+}
 
 func EnsureCameraScanManager() {
 	cameraScanInitOnce.Do(func() {
@@ -61,7 +84,7 @@ func EnsureCameraScanManager() {
 			logging.Errorf("camera_scan.init_dirs_err: %v", err)
 		}
 		mgr.StartCleanupWorker()
-		GlobalCameraScanManager = mgr
+		setCameraScanManager(mgr)
 		logging.Infof("camera_scan.manager: initialized successfully")
 	})
 }
@@ -71,11 +94,14 @@ func InitCameraScanManager() {
 }
 
 func ShutdownCameraScanManager() {
-	if GlobalCameraScanManager == nil {
+	cameraScanManagerMu.Lock()
+	mgr := GlobalCameraScanManager
+	GlobalCameraScanManager = nil
+	cameraScanManagerMu.Unlock()
+	if mgr == nil {
 		return
 	}
-	GlobalCameraScanManager.Stop()
-	GlobalCameraScanManager = nil
+	mgr.Stop()
 }
 
 func registerCameraScanHandlers(mux *http.ServeMux) {
@@ -91,8 +117,8 @@ func handleCameraScanStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
 	}
-	EnsureCameraScanManager()
-	if GlobalCameraScanManager == nil {
+	mgr := ensureCameraScanManager()
+	if mgr == nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "camera scan manager not initialized"})
 		return
 	}
@@ -103,7 +129,7 @@ func handleCameraScanStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json: " + err.Error()})
 		return
 	}
-	task, err := GlobalCameraScanManager.StartScan(in.NetworkRange)
+	task, err := mgr.StartScan(in.NetworkRange)
 	if err != nil {
 		switch {
 		case errors.Is(err, cameradiscovery.ErrTooManyScans):
@@ -132,13 +158,13 @@ func handleCameraScanStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
 	}
-	EnsureCameraScanManager()
-	if GlobalCameraScanManager == nil {
+	mgr := ensureCameraScanManager()
+	if mgr == nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "camera scan manager not initialized"})
 		return
 	}
 	scanID := r.URL.Query().Get("scan_id")
-	task, err := GlobalCameraScanManager.GetScan(scanID)
+	task, err := mgr.GetScan(scanID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "scan not found"})
 		return
@@ -162,13 +188,13 @@ func handleCameraScanResults(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
 	}
-	EnsureCameraScanManager()
-	if GlobalCameraScanManager == nil {
+	mgr := ensureCameraScanManager()
+	if mgr == nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "camera scan manager not initialized"})
 		return
 	}
 	scanID := r.URL.Query().Get("scan_id")
-	task, err := GlobalCameraScanManager.GetScan(scanID)
+	task, err := mgr.GetScan(scanID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "scan not found"})
 		return
@@ -191,8 +217,8 @@ func handleCameraScanCancel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
 	}
-	EnsureCameraScanManager()
-	if GlobalCameraScanManager == nil {
+	mgr := ensureCameraScanManager()
+	if mgr == nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "camera scan manager not initialized"})
 		return
 	}
@@ -203,7 +229,7 @@ func handleCameraScanCancel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json: " + err.Error()})
 		return
 	}
-	err := GlobalCameraScanManager.CancelScan(in.ScanID)
+	err := mgr.CancelScan(in.ScanID)
 	if err != nil {
 		switch {
 		case errors.Is(err, cameradiscovery.ErrScanNotFound):
@@ -223,14 +249,14 @@ func handleCameraScanScreenshot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
 	}
-	EnsureCameraScanManager()
-	if GlobalCameraScanManager == nil {
+	mgr := ensureCameraScanManager()
+	if mgr == nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "camera scan manager not initialized"})
 		return
 	}
 	scanID := r.URL.Query().Get("scan_id")
 	cameraID := r.URL.Query().Get("camera_id")
-	path, err := GlobalCameraScanManager.ScreenshotPath(scanID, cameraID)
+	path, err := mgr.ScreenshotPath(scanID, cameraID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 		return

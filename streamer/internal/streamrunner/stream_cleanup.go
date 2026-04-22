@@ -52,15 +52,15 @@ afterDrain:
 		r.IFC = nil
 	}
 
-	if r.GStream != nil && r.Handler != nil && r.SC.MountPath != "" {
-		r.Handler.RemoveStreamIfMatch(r.SC.MountPath, r.GStream)
-		r.GStream.Close()
-		r.GStream = nil
+	primary := r.SwapPrimaryStream(nil)
+	if primary != nil && r.Handler != nil && r.SC.MountPath != "" {
+		r.Handler.RemoveStreamIfMatch(r.SC.MountPath, primary)
+		primary.Close()
 	}
-	if r.GStreamTranscode != nil && r.Handler != nil && r.SC.TranscodeMountPath != "" {
-		r.Handler.RemoveStreamIfMatch(r.SC.TranscodeMountPath, r.GStreamTranscode)
-		r.GStreamTranscode.Close()
-		r.GStreamTranscode = nil
+	transcode := r.SwapTranscodeStream(nil)
+	if transcode != nil && r.Handler != nil && r.SC.TranscodeMountPath != "" {
+		r.Handler.RemoveStreamIfMatch(r.SC.TranscodeMountPath, transcode)
+		transcode.Close()
 	}
 
 	r.StreamsMu.Lock()
@@ -73,6 +73,7 @@ afterDrain:
 	r.StreamsMu.Unlock()
 
 	hlswriter.DeleteLivePlaylistSnapshot(r.SC.StreamUID)
+	cleanupFFmpegRuntimeForUID(r.SC.StreamUID, r)
 
 	logging.Debugf("CleanupStreamRunnerResources COMPLETE: freed %d streams (uid:%s)", streamCount, r.SC.StreamUID)
 }
