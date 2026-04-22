@@ -190,18 +190,7 @@ func (b *S3Backend) Name() string {
 }
 
 func (b *S3Backend) normalizeObjectKey(ref ObjectRef) (string, error) {
-	raw := strings.TrimSpace(ref.ObjectKey)
-	if raw == "" {
-		raw = strings.TrimSpace(ref.RelativePath)
-	}
-	if strings.HasPrefix(raw, "/") {
-		return "", fmt.Errorf("absolute object key is forbidden")
-	}
-	key, err := normalizeS3Path(raw)
-	if err != nil {
-		return "", err
-	}
-	return joinRemotePrefix(b.prefix, key), nil
+	return normalizeBackendObjectKey(b.prefix, ref)
 }
 
 func (b *S3Backend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObject, error) {
