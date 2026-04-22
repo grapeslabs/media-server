@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -89,6 +90,8 @@ type StorageBackendConfig struct {
 	Username             string `toml:"username,omitempty"`
 	Password             string `toml:"password,omitempty"`
 	KeyPath              string `toml:"key_path,omitempty"`
+	KnownHostsPath       string `toml:"known_hosts_path,omitempty"`
+	HostKeySHA256        string `toml:"host_key_sha256,omitempty"`
 	Port                 int    `toml:"port,omitempty"`
 	BasePath             string `toml:"base_path,omitempty"`
 	UseTLS               bool   `toml:"use_tls,omitempty"`
@@ -169,6 +172,8 @@ type rawStorageBackendConfig struct {
 	Username             string `toml:"username"`
 	Password             string `toml:"password"`
 	KeyPath              string `toml:"key_path"`
+	KnownHostsPath       string `toml:"known_hosts_path"`
+	HostKeySHA256        string `toml:"host_key_sha256"`
 	Port                 *int   `toml:"port"`
 	BasePath             string `toml:"base_path"`
 	UseTLS               *bool  `toml:"use_tls"`
@@ -195,6 +200,8 @@ var storageBackendKnownKeys = map[string]struct{}{
 	"username":               {},
 	"password":               {},
 	"key_path":               {},
+	"known_hosts_path":       {},
+	"host_key_sha256":        {},
 	"port":                   {},
 	"base_path":              {},
 	"use_tls":                {},
@@ -223,6 +230,8 @@ var storageBackendAllowedKeys = map[string]map[string]struct{}{
 		"username":               {},
 		"password":               {},
 		"key_path":               {},
+		"known_hosts_path":       {},
+		"host_key_sha256":        {},
 		"port":                   {},
 		"base_path":              {},
 		"max_concurrent_uploads": {},
@@ -902,6 +911,8 @@ func normalizeStorageBackend(entry decodedStorageBackend) (StorageBackendConfig,
 		Username:             strings.TrimSpace(raw.Username),
 		Password:             strings.TrimSpace(raw.Password),
 		KeyPath:              strings.TrimSpace(raw.KeyPath),
+		KnownHostsPath:       strings.TrimSpace(raw.KnownHostsPath),
+		HostKeySHA256:        strings.TrimSpace(raw.HostKeySHA256),
 		Port:                 port,
 		BasePath:             strings.TrimSpace(raw.BasePath),
 		UseTLS:               useTLS,
@@ -951,6 +962,12 @@ func normalizeStorageBackend(entry decodedStorageBackend) (StorageBackendConfig,
 		if cfg.Password != "" && cfg.KeyPath != "" {
 			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: exactly one of password/key_path is required for type 'sftp'", entry.HumanIdx)
 		}
+		if cfg.KnownHostsPath != "" && cfg.HostKeySHA256 != "" {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: exactly one of known_hosts_path/host_key_sha256 may be set for type 'sftp'", entry.HumanIdx)
+		}
+		if cfg.HostKeySHA256 != "" && !isValidSFTPHostKeySHA256(cfg.HostKeySHA256) {
+			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: host_key_sha256 must be in format 'SHA256:<base64>' for type 'sftp'", entry.HumanIdx)
+		}
 	case "ftp":
 		if cfg.Host == "" {
 			return StorageBackendConfig{}, fmt.Errorf("storage_backends[%d]: host is required for type 'ftp'", entry.HumanIdx)
@@ -967,6 +984,26 @@ func normalizeStorageBackend(entry decodedStorageBackend) (StorageBackendConfig,
 	}
 
 	return cfg, nil
+}
+
+func isValidSFTPHostKeySHA256(value string) bool {
+	const prefix = "SHA256:"
+	if !strings.HasPrefix(value, prefix) {
+		return false
+	}
+	encoded := strings.TrimSpace(strings.TrimPrefix(value, prefix))
+	if encoded == "" {
+		return false
+	}
+
+	sum, err := base64.RawStdEncoding.DecodeString(encoded)
+	if err != nil {
+		sum, err = base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return false
+		}
+	}
+	return len(sum) == 32
 }
 
 func validateStreamOffloadConfig(streams []StreamConfig, backends []StorageBackendConfig) error {

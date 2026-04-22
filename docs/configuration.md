@@ -119,11 +119,12 @@ Required keys:
 
 Optional keys:
 
-- `port`, `max_concurrent_uploads`
+- `port`, `known_hosts_path`, `host_key_sha256`, `max_concurrent_uploads`
 
 Runtime behavior:
 
 - Supports writable backend contract: `Open`, `Put`, `Stat`, `Delete`.
+- Host key verification can use `known_hosts_path` or pinned `host_key_sha256`.
 - `Put` uses partial-transfer-safe semantics: upload to a same-directory temporary object (`<final>.part.<nonce>`) and finalize with atomic rename.
 - Missing remote object in `Open`/`Stat`/`Delete` maps to deterministic not-found behavior.
 - Ambiguous transient upload failures run post-failure `Stat`; if final object size matches expected bytes, upload is treated as successful to keep retries idempotent.
@@ -232,6 +233,8 @@ type = "sftp"
 host = "sftp.example.com"
 username = "media-uploader"
 key_path = "/etc/media-server/keys/archive_sftp_ed25519"
+# known_hosts_path = "/etc/ssh/ssh_known_hosts"
+# host_key_sha256 = "SHA256:REPLACE_WITH_SERVER_HOST_KEY_FINGERPRINT"
 port = 22
 base_path = "/srv/media/archive"
 max_concurrent_uploads = 2

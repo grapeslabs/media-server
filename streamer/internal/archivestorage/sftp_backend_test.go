@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path"
 	"strings"
@@ -15,6 +16,9 @@ import (
 	"time"
 
 	"videostream/internal/config"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func TestSFTPBackendConstructor(t *testing.T) {
@@ -120,6 +124,74 @@ func TestSFTPBackendConstructor(t *testing.T) {
 		}
 		if cap(backend.sessionPool) != 3 {
 			t.Fatalf("session pool cap = %d, want %d", cap(backend.sessionPool), 3)
+		}
+	})
+}
+
+func TestSFTPBackendHostKeyCallbacks(t *testing.T) {
+	base := config.StorageBackendConfig{
+		Name:     "archive-sftp",
+		Type:     "sftp",
+		Host:     "sftp.example.com",
+		Username: "archive-user",
+		Password: "secret",
+		BasePath: "archive",
+	}
+	primaryKey := newTestSSHPublicKey(t)
+	otherKey := newTestSSHPublicKey(t)
+	remote := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: defaultSFTPPort}
+
+	t.Run("host_key_sha256 pinning", func(t *testing.T) {
+		cfg := base
+		cfg.HostKeySHA256 = ssh.FingerprintSHA256(primaryKey)
+
+		backend, err := NewSFTPBackendFromConfig(cfg)
+		if err != nil {
+			t.Fatalf("NewSFTPBackendFromConfig() error = %v", err)
+		}
+
+		if err := backend.sshConfig.HostKeyCallback("sftp.example.com:22", remote, primaryKey); err != nil {
+			t.Fatalf("HostKeyCallback() match error = %v", err)
+		}
+		err = backend.sshConfig.HostKeyCallback("sftp.example.com:22", remote, otherKey)
+		if err == nil {
+			t.Fatal("HostKeyCallback() mismatch expected error")
+		}
+		if !strings.Contains(err.Error(), "mismatch") {
+			t.Fatalf("HostKeyCallback() mismatch error = %v", err)
+		}
+	})
+
+	t.Run("known_hosts verification", func(t *testing.T) {
+		knownHostsPath := path.Join(t.TempDir(), "known_hosts")
+		entry := knownhosts.Line([]string{"sftp.example.com"}, primaryKey)
+		if err := os.WriteFile(knownHostsPath, []byte(entry+"\n"), 0o600); err != nil {
+			t.Fatalf("os.WriteFile() error = %v", err)
+		}
+
+		cfg := base
+		cfg.KnownHostsPath = knownHostsPath
+
+		backend, err := NewSFTPBackendFromConfig(cfg)
+		if err != nil {
+			t.Fatalf("NewSFTPBackendFromConfig() error = %v", err)
+		}
+		if err := backend.sshConfig.HostKeyCallback("sftp.example.com:22", remote, primaryKey); err != nil {
+			t.Fatalf("HostKeyCallback() known_hosts match error = %v", err)
+		}
+		err = backend.sshConfig.HostKeyCallback("sftp.example.com:22", remote, otherKey)
+		if err == nil {
+			t.Fatal("HostKeyCallback() mismatch expected error")
+		}
+	})
+
+	t.Run("insecure fallback without host key options", func(t *testing.T) {
+		backend, err := NewSFTPBackendFromConfig(base)
+		if err != nil {
+			t.Fatalf("NewSFTPBackendFromConfig() error = %v", err)
+		}
+		if err := backend.sshConfig.HostKeyCallback("sftp.example.com:22", remote, primaryKey); err != nil {
+			t.Fatalf("HostKeyCallback() fallback error = %v", err)
 		}
 	})
 }
@@ -277,6 +349,20 @@ func writeTestPrivateKey(t *testing.T) string {
 		t.Fatalf("os.WriteFile() error = %v", err)
 	}
 	return keyPath
+}
+
+func newTestSSHPublicKey(t *testing.T) ssh.PublicKey {
+	t.Helper()
+
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey() error = %v", err)
+	}
+	publicKey, err := ssh.NewPublicKey(&privateKey.PublicKey)
+	if err != nil {
+		t.Fatalf("ssh.NewPublicKey() error = %v", err)
+	}
+	return publicKey
 }
 
 func TestSFTPBackendOpen(t *testing.T) {

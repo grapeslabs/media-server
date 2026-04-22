@@ -177,6 +177,94 @@ func TestStorageBackendsRejectInvalidMaxConcurrentUploads(t *testing.T) {
 	}
 }
 
+func TestStorageBackendsSFTPRejectsConflictingHostKeyOptions(t *testing.T) {
+	_, err := validateStorageBackends([]decodedStorageBackend{
+		{
+			HumanIdx: 1,
+			Raw: rawStorageBackendConfig{
+				Name:           "sftp-main",
+				Type:           "sftp",
+				Host:           "sftp.example.com",
+				Username:       "user",
+				Password:       "secret",
+				BasePath:       "/archive",
+				KnownHostsPath: "/etc/ssh/known_hosts",
+				HostKeySHA256:  "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			},
+			Keys: keySet("name", "type", "host", "username", "password", "base_path", "known_hosts_path", "host_key_sha256"),
+		},
+	})
+	if err == nil {
+		t.Fatalf("expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "exactly one of known_hosts_path/host_key_sha256 may be set for type 'sftp'") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestStorageBackendsSFTPRejectsInvalidHostKeySHA256(t *testing.T) {
+	_, err := validateStorageBackends([]decodedStorageBackend{
+		{
+			HumanIdx: 1,
+			Raw: rawStorageBackendConfig{
+				Name:          "sftp-main",
+				Type:          "sftp",
+				Host:          "sftp.example.com",
+				Username:      "user",
+				Password:      "secret",
+				BasePath:      "/archive",
+				HostKeySHA256: "sha256:bad-format",
+			},
+			Keys: keySet("name", "type", "host", "username", "password", "base_path", "host_key_sha256"),
+		},
+	})
+	if err == nil {
+		t.Fatalf("expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "host_key_sha256 must be in format 'SHA256:<base64>' for type 'sftp'") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestStorageBackendsSFTPAcceptsHostKeyPinningOptions(t *testing.T) {
+	tests := []decodedStorageBackend{
+		{
+			HumanIdx: 1,
+			Raw: rawStorageBackendConfig{
+				Name:          "sftp-main",
+				Type:          "sftp",
+				Host:          "sftp.example.com",
+				Username:      "user",
+				Password:      "secret",
+				BasePath:      "/archive",
+				HostKeySHA256: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU",
+			},
+			Keys: keySet("name", "type", "host", "username", "password", "base_path", "host_key_sha256"),
+		},
+		{
+			HumanIdx: 2,
+			Raw: rawStorageBackendConfig{
+				Name:           "sftp-known-hosts",
+				Type:           "sftp",
+				Host:           "sftp.example.com",
+				Username:       "user",
+				Password:       "secret",
+				BasePath:       "/archive",
+				KnownHostsPath: "/etc/ssh/known_hosts",
+			},
+			Keys: keySet("name", "type", "host", "username", "password", "base_path", "known_hosts_path"),
+		},
+	}
+
+	backends, err := validateStorageBackends(tests)
+	if err != nil {
+		t.Fatalf("expected nil error, got: %v", err)
+	}
+	if len(backends) != 2 {
+		t.Fatalf("backends = %d, want 2", len(backends))
+	}
+}
+
 func TestStreamOffloadValidationDefaultsLocalOnlyWhenBackendEmpty(t *testing.T) {
 	streams := []StreamConfig{
 		{

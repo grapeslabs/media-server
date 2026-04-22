@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"videostream/internal/config"
+	"videostream/internal/logging"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 const (
@@ -128,6 +130,10 @@ func newSFTPBackendFromConfigWithSessionFactory(cfg config.StorageBackendConfig,
 	if err != nil {
 		return nil, fmt.Errorf("backend %q: %w", name, err)
 	}
+	hostKeyCallback, err := buildSFTPHostKeyCallback(name, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("backend %q: %w", name, err)
+	}
 
 	port := cfg.Port
 	if port == 0 {
@@ -151,7 +157,7 @@ func newSFTPBackendFromConfigWithSessionFactory(cfg config.StorageBackendConfig,
 		sshConfig: &ssh.ClientConfig{
 			User:            username,
 			Auth:            authMethods,
-			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			HostKeyCallback: hostKeyCallback,
 			Timeout:         defaultSFTPDialTimeout,
 		},
 		sessionPool: sessionPool,
@@ -189,6 +195,31 @@ func buildSFTPAuthMethods(password string, keyPath string) ([]ssh.AuthMethod, er
 	}
 
 	return methods, nil
+}
+
+func buildSFTPHostKeyCallback(backendName string, cfg config.StorageBackendConfig) (ssh.HostKeyCallback, error) {
+	knownHostsPath := strings.TrimSpace(cfg.KnownHostsPath)
+	if knownHostsPath != "" {
+		callback, err := knownhosts.New(knownHostsPath)
+		if err != nil {
+			return nil, fmt.Errorf("invalid known_hosts_path %q: %w", knownHostsPath, err)
+		}
+		return callback, nil
+	}
+
+	pinnedFingerprint := strings.TrimSpace(cfg.HostKeySHA256)
+	if pinnedFingerprint != "" {
+		return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			got := ssh.FingerprintSHA256(key)
+			if got != pinnedFingerprint {
+				return fmt.Errorf("host key fingerprint mismatch: got %q, expected %q", got, pinnedFingerprint)
+			}
+			return nil
+		}, nil
+	}
+
+	logging.Warnf("sftp backend %q: host key verification is disabled; set known_hosts_path or host_key_sha256", backendName)
+	return ssh.InsecureIgnoreHostKey(), nil
 }
 
 func normalizeSFTPBasePath(raw string) (string, error) {

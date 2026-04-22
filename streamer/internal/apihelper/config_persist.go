@@ -40,6 +40,8 @@ type persistedStorageBackend struct {
 	Username             *string `toml:"username,omitempty"`
 	Password             *string `toml:"password,omitempty"`
 	KeyPath              *string `toml:"key_path,omitempty"`
+	KnownHostsPath       *string `toml:"known_hosts_path,omitempty"`
+	HostKeySHA256        *string `toml:"host_key_sha256,omitempty"`
 	Port                 *int    `toml:"port,omitempty"`
 	BasePath             *string `toml:"base_path,omitempty"`
 	UseTLS               *bool   `toml:"use_tls,omitempty"`
@@ -118,6 +120,12 @@ func buildPersistedStorageBackends(backends []config.StorageBackendConfig) []per
 			persisted.Username = stringPtr(backend.Username)
 			persisted.Password = stringPtr(backend.Password)
 			persisted.KeyPath = stringPtr(backend.KeyPath)
+			if backend.KnownHostsPath != "" {
+				persisted.KnownHostsPath = stringPtr(backend.KnownHostsPath)
+			}
+			if backend.HostKeySHA256 != "" {
+				persisted.HostKeySHA256 = stringPtr(backend.HostKeySHA256)
+			}
 			if backend.Port > 0 {
 				persisted.Port = intPtr(backend.Port)
 			}
