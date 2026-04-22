@@ -262,7 +262,11 @@ func (b *SFTPBackend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObje
 		return nil, b.wrapSFTPError("open", key, err)
 	}
 
-	payload, err := io.ReadAll(file)
+	if err := validateRemotePayloadSize(info.Size()); err != nil {
+		return nil, b.wrapSFTPError("open", key, err)
+	}
+
+	payload, err := readRemotePayloadBounded(file)
 	if err != nil {
 		return nil, b.wrapSFTPError("open", key, err)
 	}

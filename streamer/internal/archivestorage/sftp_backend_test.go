@@ -198,6 +198,25 @@ func writeTestPrivateKey(t *testing.T) string {
 }
 
 func TestSFTPBackendOpen(t *testing.T) {
+	t.Run("payload over read limit returns error", func(t *testing.T) {
+		prevLimit := maxRemoteOpenReadBytes
+		maxRemoteOpenReadBytes = 4
+		t.Cleanup(func() {
+			maxRemoteOpenReadBytes = prevLimit
+		})
+
+		backend := newTestSFTPBackend(t, &fakeSFTPClient{
+			files: map[string][]byte{
+				"archive/segment.ts": []byte("payload"),
+			},
+		})
+
+		_, err := backend.Open(nil, ObjectRef{ObjectKey: "segment.ts"})
+		if err == nil || !strings.Contains(err.Error(), "exceeds read limit") {
+			t.Fatalf("Open() error = %v, want read limit violation", err)
+		}
+	})
+
 	t.Run("missing object maps to ErrNotFound", func(t *testing.T) {
 		backend := newTestSFTPBackend(t, &fakeSFTPClient{
 			files: map[string][]byte{},
