@@ -12,7 +12,7 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 - Invalid top-level config: startup fails.
 - Invalid `[[storage_backends]]` entry: startup fails.
 - Invalid backend type-specific keys or offload backend references: config load fails startup.
-- Invalid `[[streams]]` block: only that stream is skipped; other valid streams still start.
+- Invalid `[[streams]]` block with stream-local errors is skipped; other valid streams still start. Cross-stream and post-normalization checks are still fatal, including duplicate HLS `output_dir` values, invalid `archive_offload_backend` references, and negative `archive_local_retention_hours`.
 - Unknown top-level keys: ignored with warning log.
 - Unknown or unsupported keys inside `[[storage_backends]]`: startup fails.
 
@@ -21,7 +21,7 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 | Field | Type | Default | Required | Notes |
 |---|---|---:|---|---|
 | `rtsp_address` | string | `":8554"` | yes | RTSP listen address for internal RTSP server. |
-| `rtsp_write_queue_size` | integer | `16384` | no | RTSP per-client outbound queue size (packets), must be power of two. Memory impact is approximately `queue_size × avg_packet_size × clients`. |
+| `rtsp_write_queue_size` | integer | `16384` | no | RTSP per-client outbound queue size (packets), must be power of two. Memory impact is approximately `queue_size x avg_packet_size x clients`. |
 | `api_type` | string | `"unix"` | yes | `unix` or `tcp`. |
 | `api_unix_socket` | string | `"/tmp/videostream.sock"` | when `api_type=unix` | HTTP over UNIX socket. Socket file permissions are set to `0660` at startup. |
 | `api_listen_addr` | string | `":8555"` | when `api_type=tcp` | HTTP over TCP, e.g. `0.0.0.0:1111`. |
@@ -63,7 +63,7 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 | `input_url` | string | yes | - | Must be valid `rtsp://...`, `rtsps://...`, or `http(s)://...` URL. |
 | `enable_hls` | bool | yes | `false` | At least one of `enable_hls`/`enable_rtsp` must be true. |
 | `enable_rtsp` | bool | yes | `false` | If true, at least one RTSP mount is required. |
-| `output_dir` | string | no | auto for HLS | Auto: `base_archive_dir/stream_uid` when HLS enabled and value omitted. |
+| `output_dir` | string | no | auto for HLS | Auto: `base_archive_dir/stream_uid` when HLS enabled and value omitted. Must be unique across HLS-enabled streams. |
 | `segment_duration` | integer | no | `10` | Allowed range: `4..59`. |
 | `mount_path` | string | conditional | empty | RTSP source mount path, normalized without leading slash internally. |
 | `transcode_mount_path` | string | conditional | empty | RTSP transcoded mount path. |
@@ -82,6 +82,7 @@ Backend registry is configured in `config.toml`.
 ### Common rules
 
 - `name` and `type` are required for every backend.
+- Backend name `_local` is reserved and cannot be configured.
 - Supported `type` values: `s3`, `sftp`, `ftp`.
 - `max_concurrent_uploads` is optional and must be `> 0` when provided.
 - For `sftp` and `ftp`, `max_concurrent_uploads` also enables reusable transport sessions with the same cap.
@@ -125,6 +126,8 @@ Runtime behavior:
 
 - Supports writable backend contract: `Open`, `Put`, `Stat`, `Delete`.
 - Host key verification can use `known_hosts_path` or pinned `host_key_sha256`.
+- `known_hosts_path` and `host_key_sha256` cannot be set together.
+- `host_key_sha256` must use `SHA256:<base64>` format.
 - `Put` uses partial-transfer-safe semantics: upload to a same-directory temporary object (`<final>.part.<nonce>`) and finalize with atomic rename.
 - Missing remote object in `Open`/`Stat`/`Delete` maps to deterministic not-found behavior.
 - Ambiguous transient upload failures run post-failure `Stat`; if final object size matches expected bytes, upload is treated as successful to keep retries idempotent.
@@ -153,6 +156,7 @@ Runtime behavior:
 
 - `output_dir` must be an absolute Unix path.
 - `output_dir` cannot point to restricted system directories (`/etc`, `/usr`, `/var/lib`, etc.).
+- HLS-enabled streams must not share the same `output_dir`.
 - Mount paths must be Unix-style, no `..`, only safe segment characters.
 - Mount paths must be globally unique across all streams.
 - If `mount_path == transcode_mount_path`, transcode mount is dropped.
@@ -166,10 +170,9 @@ Runtime behavior:
 
 ## Runtime Persistence
 
-API operations (`add`, `update`, `del`) modify in-memory config and then save to disk.
-Ensure `config.toml` is writable for the running process/container.
+Config-changing API operations (`add`, `update`, `del`) require writable `config.toml`.
 
-If config file is read-only, API calls can partially work at runtime but changes will not persist across restart.
+If `SaveToDisk` fails (for example, read-only file), the API returns `500` (`failed to persist config`) and rolls back the attempted change so the previous saved configuration remains active.
 
 ## Sentry and APM Notes
 
