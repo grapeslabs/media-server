@@ -474,6 +474,8 @@ paths:
           description: Deleted
         "400":
           $ref: "#/components/responses/SimpleError"
+        "404":
+          $ref: "#/components/responses/SimpleError"
         "500":
           $ref: "#/components/responses/SimpleError"
 

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 	"videostream/internal/apihelper"
 	"videostream/internal/archive"
 	"videostream/internal/config"
@@ -20,6 +21,7 @@ func setupArchiveContractEnv(t *testing.T) func() {
 	cfg := &config.Config{
 		Streams: []config.StreamConfig{
 			{StreamUID: "stream_exists"},
+			{StreamUID: "stream_other"},
 		},
 		BaseArchiveDir:  filepath.Join(base, "hls"),
 		ArchiveDir:      filepath.Join(base, "archive"),
@@ -86,5 +88,74 @@ func TestArchiveDeleteReturns400ForInvalidRequestID(t *testing.T) {
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestArchiveStatusIsScopedByStreamUID(t *testing.T) {
+	cleanup := setupArchiveContractEnv(t)
+	defer cleanup()
+
+	task, err := GlobalArchiveManager.CreateTask("stream_exists", time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("CreateTask() failed: %v", err)
+	}
+
+	req := httptest.NewRequest(
+		http.MethodGet,
+		"/api/v1/stream/stream_other/archive/status/"+task.RequestID,
+		nil,
+	)
+	rr := httptest.NewRecorder()
+	handleStreamHLS(rr, req)
+
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-stream status, got %d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestArchiveDownloadIsScopedByStreamUID(t *testing.T) {
+	cleanup := setupArchiveContractEnv(t)
+	defer cleanup()
+
+	task, err := GlobalArchiveManager.CreateTask("stream_exists", time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("CreateTask() failed: %v", err)
+	}
+
+	req := httptest.NewRequest(
+		http.MethodGet,
+		"/api/v1/stream/stream_other/archive/download/"+task.RequestID,
+		nil,
+	)
+	rr := httptest.NewRecorder()
+	handleStreamHLS(rr, req)
+
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-stream download, got %d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestArchiveDeleteIsScopedByStreamUID(t *testing.T) {
+	cleanup := setupArchiveContractEnv(t)
+	defer cleanup()
+
+	task, err := GlobalArchiveManager.CreateTask("stream_exists", time.Now().Add(-2*time.Minute), time.Now().Add(-time.Minute))
+	if err != nil {
+		t.Fatalf("CreateTask() failed: %v", err)
+	}
+
+	req := httptest.NewRequest(
+		http.MethodDelete,
+		"/api/v1/stream/stream_other/archive/download/"+task.RequestID,
+		nil,
+	)
+	rr := httptest.NewRecorder()
+	handleStreamHLS(rr, req)
+
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for cross-stream delete, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	if _, getErr := GlobalArchiveManager.GetTask(task.RequestID); getErr != nil {
+		t.Fatalf("task must remain after denied cross-stream delete: %v", getErr)
 	}
 }

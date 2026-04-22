@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 	"videostream/internal/logging"
 
@@ -22,6 +23,7 @@ type Manager struct {
 	statusDir       string
 	archiveDir      string
 	lifetimeMinutes int
+	requestSeq      uint64
 }
 
 func NewManager(cfg *config.Config) *Manager {
@@ -40,7 +42,7 @@ func NewManager(cfg *config.Config) *Manager {
 }
 
 func (m *Manager) CreateTask(uid string, start, end time.Time) (*DownloadTask, error) {
-	requestID := fmt.Sprintf("%s_%d", uid, time.Now().Unix())
+	requestID := m.nextRequestID(uid)
 	expiresAt := time.Now().UTC().Add(time.Duration(m.lifetimeMinutes) * time.Minute)
 
 	task := &DownloadTask{
@@ -68,7 +70,7 @@ func (m *Manager) CreateTask(uid string, start, end time.Time) (*DownloadTask, e
 	m.mu.Unlock()
 	logging.Infof("archive.manager: created task request_id=%s stream=%s", requestID, uid)
 
-	return task, nil
+	return cloneTask(task), nil
 }
 
 func (m *Manager) GetTask(requestID string) (*DownloadTask, error) {
@@ -76,21 +78,27 @@ func (m *Manager) GetTask(requestID string) (*DownloadTask, error) {
 
 	m.mu.RLock()
 	if task, ok := m.tasks[requestID]; ok {
+		cloned := cloneTask(task)
 		m.mu.RUnlock()
-		return task, nil
+		return cloned, nil
 	}
 	m.mu.RUnlock()
 
-	task, err := m.loadTask(requestID)
+	loaded, err := m.loadTask(requestID)
 	if err != nil {
 		return nil, err
 	}
 
 	m.mu.Lock()
-	m.tasks[requestID] = task
+	if task, ok := m.tasks[requestID]; ok {
+		cloned := cloneTask(task)
+		m.mu.Unlock()
+		return cloned, nil
+	}
+	m.tasks[requestID] = loaded
+	cloned := cloneTask(loaded)
 	m.mu.Unlock()
-
-	return task, nil
+	return cloned, nil
 }
 
 func (m *Manager) DeleteTask(requestID string) error {
@@ -126,12 +134,19 @@ func (m *Manager) DeleteTask(requestID string) error {
 func (m *Manager) UpdateTaskStatus(requestID string, status TaskStatus, errMsg string) {
 	requestID = NormalizeRequestID(requestID)
 
-	task, err := m.GetTask(requestID)
+	_, err := m.getTaskRef(requestID)
 	if err != nil {
 		logging.Debugf("archive.manager.update_err: task %s not found", requestID)
 		return
 	}
 
+	m.mu.Lock()
+	task, ok := m.tasks[requestID]
+	if !ok {
+		m.mu.Unlock()
+		logging.Debugf("archive.manager.update_err: task %s not found after load", requestID)
+		return
+	}
 	task.Status = status
 	if errMsg != "" {
 		msg := errMsg
@@ -139,11 +154,14 @@ func (m *Manager) UpdateTaskStatus(requestID string, status TaskStatus, errMsg s
 	} else {
 		task.Error = nil
 	}
+	snapshot := cloneTask(task)
+	m.mu.Unlock()
+
 	if status == StatusDeleted {
 		// Keep behavior parity with Python lifecycle by cleaning files on deleted state.
-		m.removeTaskFiles(requestID, task.Path)
+		m.removeTaskFiles(requestID, snapshot.Path)
 	}
-	if err := m.saveTask(task); err != nil {
+	if err := m.saveTask(snapshot); err != nil {
 		logging.Errorf("archive.manager.save_err: %v", err)
 	}
 }
@@ -305,4 +323,51 @@ func (m *Manager) hasTaskInMemory(requestID string) bool {
 	_, ok := m.tasks[NormalizeRequestID(requestID)]
 	m.mu.RUnlock()
 	return ok
+}
+
+func (m *Manager) nextRequestID(uid string) string {
+	nowMilli := time.Now().UTC().UnixMilli()
+	seq := atomic.AddUint64(&m.requestSeq, 1) % 1_000_000
+	return fmt.Sprintf("%s_%d", uid, nowMilli*1_000_000+int64(seq))
+}
+
+func (m *Manager) getTaskRef(requestID string) (*DownloadTask, error) {
+	requestID = NormalizeRequestID(requestID)
+
+	m.mu.RLock()
+	if task, ok := m.tasks[requestID]; ok {
+		m.mu.RUnlock()
+		return task, nil
+	}
+	m.mu.RUnlock()
+
+	loaded, err := m.loadTask(requestID)
+	if err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	if task, ok := m.tasks[requestID]; ok {
+		m.mu.Unlock()
+		return task, nil
+	}
+	m.tasks[requestID] = loaded
+	m.mu.Unlock()
+	return loaded, nil
+}
+
+func cloneTask(task *DownloadTask) *DownloadTask {
+	if task == nil {
+		return nil
+	}
+	copyTask := *task
+	if task.ExpiresAt != nil {
+		expiresAt := *task.ExpiresAt
+		copyTask.ExpiresAt = &expiresAt
+	}
+	if task.Error != nil {
+		errText := *task.Error
+		copyTask.Error = &errText
+	}
+	return &copyTask
 }

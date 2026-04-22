@@ -478,6 +478,8 @@ Response `202`:
 
 ## `GET /api/v1/stream/{stream_uid}/archive/status/{request_id}`
 
+`request_id` is scoped to the same `{stream_uid}`. If it belongs to another stream, response is `404 NotFound`.
+
 Response `200`:
 
 ```json
@@ -495,9 +497,13 @@ If task not found: `404` with `{"requestId":"...","status":"NotFound"}`.
 
 Downloads generated MP4 if task status is `Completed`.
 
+`request_id` must belong to `{stream_uid}`; otherwise response is `404`.
+
 ## `DELETE /api/v1/stream/{stream_uid}/archive/download/{request_id}`
 
 Deletes task status and output file.
+
+`request_id` must belong to `{stream_uid}`; otherwise response is `404`.
 
 Expected success: HTTP `204 No Content`.
 
