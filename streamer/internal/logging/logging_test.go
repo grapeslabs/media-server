@@ -181,3 +181,46 @@ func TestInitSentryStateTransitions(t *testing.T) {
 
 	reportToSentry(LevelError, "test message when disabled")
 }
+
+func TestRedactURLCredentials(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "rtsp user password",
+			in:   "rtsp://user:pass@10.0.0.1:554/live",
+			want: "rtsp://redacted:redacted@10.0.0.1:554/live",
+		},
+		{
+			name: "rtsp username only",
+			in:   "rtsp://user@10.0.0.1:554/live",
+			want: "rtsp://redacted@10.0.0.1:554/live",
+		},
+		{
+			name: "no credentials",
+			in:   "rtsp://10.0.0.1:554/live",
+			want: "rtsp://10.0.0.1:554/live",
+		},
+		{
+			name: "parse error fallback",
+			in:   "rtsp://user:pass@10.0.0.1:554/live%zz",
+			want: "rtsp://redacted:redacted@10.0.0.1:554/live%zz",
+		},
+		{
+			name: "empty",
+			in:   "",
+			want: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactURLCredentials(tc.in)
+			if got != tc.want {
+				t.Fatalf("RedactURLCredentials(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

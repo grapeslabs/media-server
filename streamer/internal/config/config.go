@@ -739,7 +739,7 @@ func normalizeOneStream(humanIdx int, raw rawStreamConfig, baseArchiveDir string
 		return StreamConfig{}, false
 	}
 	if !validation.ValidateInputURL(sc.InputURL) {
-		logging.Errorf("stream %d (uid:%s) skipped: invalid input URL '%s'", humanIdx, sc.StreamUID, sc.InputURL)
+		logging.Errorf("stream %d (uid:%s) skipped: invalid input URL '%s'", humanIdx, sc.StreamUID, logging.RedactURLCredentials(sc.InputURL))
 		return StreamConfig{}, false
 	}
 

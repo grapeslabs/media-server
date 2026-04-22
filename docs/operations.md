@@ -13,6 +13,7 @@ Application logs use severity prefixes:
 - `[CRITICAL]`
 
 Control verbosity with `log_level` in `config.toml`.
+Input URL credentials are redacted in runtime logs (for example, `rtsp://user:pass@...` is logged as masked userinfo).
 
 For native service:
 
