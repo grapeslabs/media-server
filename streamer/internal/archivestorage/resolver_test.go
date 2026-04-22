@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 
 	"videostream/internal/config"
@@ -474,4 +475,54 @@ func TestResolverDeleteWithHintsReturnsContextualBackendError(t *testing.T) {
 	if !strings.Contains(err.Error(), "remote-a backend") || !strings.Contains(err.Error(), "permission denied") {
 		t.Fatalf("error = %q, expected backend context + cause", err.Error())
 	}
+}
+
+func TestDefaultResolverAccessorRoundTrip(t *testing.T) {
+	previous := DefaultResolverSnapshot()
+	t.Cleanup(func() {
+		SetDefaultResolver(previous)
+	})
+
+	custom := NewWritableResolver(&resolverTestBackend{name: "local"}, &resolverTestBackend{name: "remote"})
+	SetDefaultResolver(custom)
+
+	got := DefaultResolverSnapshot()
+	if got != custom {
+		t.Fatalf("DefaultResolverSnapshot() = %#v, want %#v", got, custom)
+	}
+}
+
+func TestDefaultResolverAccessorSupportsConcurrentReadAndWrite(t *testing.T) {
+	previous := DefaultResolverSnapshot()
+	t.Cleanup(func() {
+		SetDefaultResolver(previous)
+	})
+
+	first := NewWritableResolver(&resolverTestBackend{name: "local-a"})
+	second := NewWritableResolver(&resolverTestBackend{name: "local-b"})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 1000; j++ {
+				if resolver := DefaultResolverSnapshot(); resolver == nil {
+					t.Error("DefaultResolverSnapshot() returned nil")
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 1000; j++ {
+			SetDefaultResolver(first)
+			SetDefaultResolver(second)
+		}
+	}()
+
+	wg.Wait()
 }

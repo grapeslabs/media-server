@@ -241,7 +241,11 @@ func stageSegmentForConcat(sc *config.StreamConfig, relPath string, segmentID in
 }
 
 func stageSegmentForConcatWithHints(sc *config.StreamConfig, relPath string, segmentID int64, hints []archivestorage.BackendHint, stagedDir string, seq int) (string, error) {
-	obj, err := archivestorage.DefaultResolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
+	resolver := archivestorage.DefaultResolverSnapshot()
+	if resolver == nil {
+		return "", fmt.Errorf("storage resolver is not configured")
+	}
+	obj, err := resolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
 		RelativePath: relPath,
 		Hints:        hints,
 	})

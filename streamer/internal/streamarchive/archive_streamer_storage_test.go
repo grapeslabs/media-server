@@ -99,10 +99,10 @@ func TestResolveArchiveSegmentPathPrefersLocalFile(t *testing.T) {
 			"remote/object.ts": []byte("remote-segment"),
 		},
 	}
-	previousResolver := archivestorage.DefaultResolver
-	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(archivestorage.NewLocalBackend(), remote)
+	previousResolver := archivestorage.DefaultResolverSnapshot()
+	archivestorage.SetDefaultResolver(archivestorage.NewWritableResolver(archivestorage.NewLocalBackend(), remote))
 	t.Cleanup(func() {
-		archivestorage.DefaultResolver = previousResolver
+		archivestorage.SetDefaultResolver(previousResolver)
 	})
 
 	stagingRoot := t.TempDir()
@@ -140,10 +140,10 @@ func TestResolveArchiveSegmentPathStagesHintedRemotePayload(t *testing.T) {
 			"remote/object.ts": remotePayload,
 		},
 	}
-	previousResolver := archivestorage.DefaultResolver
-	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(archivestorage.NewLocalBackend(), remote)
+	previousResolver := archivestorage.DefaultResolverSnapshot()
+	archivestorage.SetDefaultResolver(archivestorage.NewWritableResolver(archivestorage.NewLocalBackend(), remote))
 	t.Cleanup(func() {
-		archivestorage.DefaultResolver = previousResolver
+		archivestorage.SetDefaultResolver(previousResolver)
 	})
 
 	stagingRoot := t.TempDir()
@@ -190,10 +190,10 @@ func TestResolveArchiveSegmentPathReturnsNotFoundWithoutHints(t *testing.T) {
 			"remote/object.ts": []byte("remote-segment"),
 		},
 	}
-	previousResolver := archivestorage.DefaultResolver
-	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(archivestorage.NewLocalBackend(), remote)
+	previousResolver := archivestorage.DefaultResolverSnapshot()
+	archivestorage.SetDefaultResolver(archivestorage.NewWritableResolver(archivestorage.NewLocalBackend(), remote))
 	t.Cleanup(func() {
-		archivestorage.DefaultResolver = previousResolver
+		archivestorage.SetDefaultResolver(previousResolver)
 	})
 
 	_, err := resolveArchiveSegmentPath(sc, archiveSegment{

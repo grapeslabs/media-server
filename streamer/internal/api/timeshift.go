@@ -566,7 +566,11 @@ func openArchiveSegment(sc *config.StreamConfig, relPath string) (*archivestorag
 		}
 		logging.Warnf("timeshift.segment.hints_err uid=%s rel=%s err=%v", uid, relPath, hintErr)
 	}
-	return archivestorage.DefaultResolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
+	resolver := archivestorage.DefaultResolverSnapshot()
+	if resolver == nil {
+		return nil, fmt.Errorf("storage resolver is not configured")
+	}
+	return resolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
 		RelativePath: relPath,
 		Hints:        hints,
 	})

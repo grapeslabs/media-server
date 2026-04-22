@@ -212,7 +212,7 @@ func resolveArchiveSegmentPath(sc *config.StreamConfig, seg archiveSegment, stag
 		return resolvedArchiveSegment{}, statErr
 	}
 
-	resolver := archivestorage.DefaultResolver
+	resolver := archivestorage.DefaultResolverSnapshot()
 	if resolver == nil {
 		return resolvedArchiveSegment{}, fmt.Errorf("storage resolver is not configured")
 	}

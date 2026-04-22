@@ -354,10 +354,26 @@ func TestOpenMigratesBackendTypeToBackendName(t *testing.T) {
 			created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
 			last_verified_at INTEGER
 		);`,
+		`CREATE TABLE offload_jobs (
+			id               INTEGER PRIMARY KEY AUTOINCREMENT,
+			segment_id       INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+			target_backend   TEXT    NOT NULL,
+			state            TEXT    NOT NULL DEFAULT 'pending',
+			attempts         INTEGER NOT NULL DEFAULT 0,
+			last_error       TEXT,
+			created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+			next_retry_at    INTEGER,
+			lease_owner      TEXT,
+			lease_token      TEXT,
+			lease_expires_at INTEGER,
+			updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+		);`,
 		`INSERT INTO segments(start_time, end_time, duration_ms, discontinuity, relative_path, size_bytes, storage_state)
 		 VALUES(?, ?, ?, ?, ?, ?, ?)`,
 		`INSERT INTO storage_objects(segment_id, backend_type, object_key, state, size_bytes)
 		 VALUES(?, ?, ?, ?, ?)`,
+		`INSERT INTO offload_jobs(segment_id, target_backend, state, attempts, last_error, next_retry_at, lease_owner, lease_token, lease_expires_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	}
 	start := time.Date(2026, 4, 7, 9, 0, 0, 0, time.UTC).UnixMilli()
 	end := time.Date(2026, 4, 7, 9, 0, 2, 0, time.UTC).UnixMilli()
@@ -370,11 +386,17 @@ func TestOpenMigratesBackendTypeToBackendName(t *testing.T) {
 	if _, err := legacyDB.Exec(legacyStatements[2]); err != nil {
 		t.Fatalf("legacy create storage_objects failed: %v", err)
 	}
-	if _, err := legacyDB.Exec(legacyStatements[3], start, end, 2000, 0, "2026/04/07/09/segment.ts", 100, storageStateLocal); err != nil {
+	if _, err := legacyDB.Exec(legacyStatements[3]); err != nil {
+		t.Fatalf("legacy create offload_jobs failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(legacyStatements[4], start, end, 2000, 0, "2026/04/07/09/segment.ts", 100, storageStateLocal); err != nil {
 		t.Fatalf("legacy insert segment failed: %v", err)
 	}
-	if _, err := legacyDB.Exec(legacyStatements[4], 1, "legacy_backend", "2026/04/07/09/segment.ts", storageObjectActive, 100); err != nil {
+	if _, err := legacyDB.Exec(legacyStatements[5], 1, "legacy_backend", "2026/04/07/09/segment.ts", storageObjectActive, 100); err != nil {
 		t.Fatalf("legacy insert storage object failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(legacyStatements[6], 1, "legacy_target", "done", 0, "", nil, nil, nil, nil, 0); err != nil {
+		t.Fatalf("legacy insert offload job failed: %v", err)
 	}
 	if err := legacyDB.Close(); err != nil {
 		t.Fatalf("legacy close failed: %v", err)
@@ -417,6 +439,14 @@ func TestOpenMigratesBackendTypeToBackendName(t *testing.T) {
 	}
 	if objectKey != "2026/04/07/09/segment.ts" || state != storageObjectActive || sizeBytes != 100 {
 		t.Fatalf("migrated storage object mismatch: object_key=%q state=%q size=%d", objectKey, state, sizeBytes)
+	}
+
+	var offloadState string
+	if err := store.db.QueryRow(`SELECT state FROM offload_jobs WHERE segment_id = 1 AND target_backend = 'legacy_target'`).Scan(&offloadState); err != nil {
+		t.Fatalf("query migrated offload job failed: %v", err)
+	}
+	if offloadState != offloadJobStateCompleted {
+		t.Fatalf("offload job state = %q, want %q", offloadState, offloadJobStateCompleted)
 	}
 }
 

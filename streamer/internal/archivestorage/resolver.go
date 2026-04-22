@@ -29,8 +29,6 @@ func NewWritableResolver(local WritableBackend, remotes ...WritableBackend) *Res
 	}
 }
 
-var DefaultResolver = NewResolver(NewLocalBackend())
-
 func (r *Resolver) OpenSegment(sc *config.StreamConfig, relPath string) (*SegmentObject, error) {
 	return r.OpenSegmentWithHints(sc, OpenRequest{
 		RelativePath: relPath,

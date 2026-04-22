@@ -104,7 +104,12 @@ func ServeSegment(w http.ResponseWriter, r *http.Request, sc *config.StreamConfi
 	if hintErr != nil {
 		logging.Warnf("hls.segment.warn hints stream=%s rel=%s err=%v", sc.StreamUID, relPath, hintErr)
 	}
-	obj, err := archivestorage.DefaultResolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
+	resolver := archivestorage.DefaultResolverSnapshot()
+	if resolver == nil {
+		writeJSONError(w, http.StatusInternalServerError, "storage resolver not configured")
+		return
+	}
+	obj, err := resolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
 		RelativePath: relPath,
 		Hints:        hints,
 	})

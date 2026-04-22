@@ -69,7 +69,7 @@ func main() {
 			TargetBackend: event.TargetBackend,
 		})
 	})
-	archivestorage.DefaultResolver = resolver
+	archivestorage.SetDefaultResolver(resolver)
 	hlsarchive.SetStorageResolver(resolver)
 	if err := stream.Run(cfg); err != nil {
 		logging.Fatalf("run failed: %v", err)

@@ -24,5 +24,5 @@ func activeStorageResolver() *archivestorage.Resolver {
 	if resolver != nil {
 		return resolver
 	}
-	return archivestorage.DefaultResolver
+	return archivestorage.DefaultResolverSnapshot()
 }

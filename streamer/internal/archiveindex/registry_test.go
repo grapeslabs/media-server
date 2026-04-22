@@ -2,6 +2,8 @@ package archiveindex
 
 import (
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -85,5 +87,72 @@ func TestAcquireAndReleaseRejectEmptyOutputDir(t *testing.T) {
 	}
 	if err := Release("   "); err == nil {
 		t.Fatal("Release must reject empty output dir")
+	}
+}
+
+func TestAcquireSerializesConcurrentOpen(t *testing.T) {
+	outputDir := t.TempDir()
+
+	registryMu.Lock()
+	registry = make(map[string]*registryEntry)
+	registryMu.Unlock()
+
+	originalOpen := openStore
+	defer func() {
+		openStore = originalOpen
+		registryMu.Lock()
+		registry = make(map[string]*registryEntry)
+		registryMu.Unlock()
+	}()
+
+	var openCalls int32
+	openStore = func(dir string) (*Store, error) {
+		atomic.AddInt32(&openCalls, 1)
+		time.Sleep(20 * time.Millisecond)
+		return &Store{outputDir: dir}, nil
+	}
+
+	const workers = 8
+	var wg sync.WaitGroup
+	results := make(chan *Store, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			store, err := Acquire(outputDir)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- store
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("Acquire() failed: %v", err)
+	}
+
+	var first *Store
+	for store := range results {
+		if first == nil {
+			first = store
+			continue
+		}
+		if store != first {
+			t.Fatal("concurrent Acquire calls must return the same store instance")
+		}
+	}
+	if got := atomic.LoadInt32(&openCalls); got != 1 {
+		t.Fatalf("Open must be called once, got %d", got)
+	}
+
+	for i := 0; i < workers; i++ {
+		if err := Release(outputDir); err != nil {
+			t.Fatalf("Release(%d) failed: %v", i, err)
+		}
 	}
 }

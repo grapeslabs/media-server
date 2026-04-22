@@ -760,7 +760,7 @@ func ensureOffloadJobsSchema(db *sql.DB) error {
 			}
 		}
 	}
-	if _, err := db.Exec(fmt.Sprintf(`UPDATE offload_jobs SET state = '%s' WHERE state = '%s'`, offloadJobStateCompleted, offloadJobStateDone)); err != nil {
+	if _, err := db.Exec(`UPDATE offload_jobs SET state = ? WHERE state = ?`, offloadJobStateCompleted, offloadJobStateDone); err != nil {
 		return fmt.Errorf("archiveindex: migrate offload_jobs done->completed failed: %w", err)
 	}
 	if _, err := db.Exec(`UPDATE offload_jobs SET updated_at = created_at WHERE updated_at IS NULL OR updated_at <= 0`); err != nil {

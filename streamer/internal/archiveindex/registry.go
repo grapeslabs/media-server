@@ -10,6 +10,7 @@ type registryEntry struct {
 var (
 	registryMu sync.Mutex
 	registry   = make(map[string]*registryEntry)
+	openStore  = Open
 )
 
 func Acquire(outputDir string) (*Store, error) {
@@ -25,20 +26,11 @@ func Acquire(outputDir string) (*Store, error) {
 		registryMu.Unlock()
 		return store, nil
 	}
-	registryMu.Unlock()
 
-	opened, err := Open(normalized)
+	opened, err := openStore(normalized)
 	if err != nil {
-		return nil, err
-	}
-
-	registryMu.Lock()
-	if entry, ok := registry[normalized]; ok {
-		entry.refs++
-		store := entry.store
 		registryMu.Unlock()
-		_ = opened.Close()
-		return store, nil
+		return nil, err
 	}
 	registry[normalized] = &registryEntry{store: opened, refs: 1}
 	registryMu.Unlock()
