@@ -74,18 +74,23 @@ func RunWriter(host WriterHost) {
 				continue
 			}
 
-			segState := host.EnsureSegmentState()
-			if segState == nil {
+			reconnectReason := ""
+			host.LockHLSWrite()
+			if pg.Gen != host.GenerationValue() {
+				host.UnlockHLSWrite()
 				pg.Pkt.Unref()
 				pg.Pkt.Free()
 				continue
 			}
-
-			_ = streamhls.WritePacket(pg.Pkt, s, NewRuntime(host))
+			segState := host.EnsureSegmentState()
+			if segState == nil {
+				host.UnlockHLSWrite()
+				pg.Pkt.Unref()
+				pg.Pkt.Free()
+				continue
+			}
+			_ = streamhls.WritePacketLocked(pg.Pkt, s, NewRuntime(host))
 			host.UpdateWriterProgressNs(time.Now().UnixNano())
-
-			reconnectReason := ""
-			host.LockHLSWrite()
 			if segState.NeedInputReconnect {
 				reconnectReason = strings.TrimSpace(segState.NeedInputReconnectInfo)
 				if reconnectReason == "" {

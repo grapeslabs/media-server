@@ -180,10 +180,8 @@ func (r *StreamRunner) Run() error {
 		r.Generation.Add(1)
 		r.StreamsMu.Unlock()
 
-		r.GStream = nil
-		r.GStreamTranscode = nil
-		r.GStream = gstreamOriginal
-		r.GStreamTranscode = gstreamTranscode
+		r.SwapPrimaryStream(gstreamOriginal)
+		r.SwapTranscodeStream(gstreamTranscode)
 		r.resetSegmentStateForReconnect()
 		inputPacer.reset()
 		return nil
@@ -415,7 +413,9 @@ readLoop:
 			continue
 		}
 
+		r.StreamsMu.RLock()
 		s, ok := r.Streams[pkt.StreamIndex()]
+		r.StreamsMu.RUnlock()
 		if !ok || s == nil {
 			pkt.Unref()
 			r.RequestInputReconnect(fmt.Sprintf("unknown stream index: %d", pkt.StreamIndex()))
@@ -454,7 +454,7 @@ readLoop:
 				r.HLSWriteMu.Unlock()
 			}
 
-			waitForKeyframe := streamhls.HasVideoInStreams(r.Streams)
+			waitForKeyframe := streamhls.HasVideoInStreams(r.StreamStates())
 			r.markHLSDiscontinuity(waitForKeyframe, changeReason)
 
 			r.HLSWriteMu.Lock()
@@ -501,7 +501,7 @@ readLoop:
 
 		var err error
 		if s.BSFCtx != nil {
-			err = filterBitStream(pkt, s, r.Streams, r.GStream, r.SegState, r.SC, r)
+			err = filterBitStream(pkt, s, r.SegState, r.SC, r)
 		} else {
 			err = cb(pkt)
 		}

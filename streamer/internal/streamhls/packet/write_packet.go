@@ -39,7 +39,20 @@ func WritePacket(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 	if !r.IsRunning() {
 		return nil
 	}
+	r.LockHLSWrite()
+	defer r.UnlockHLSWrite()
+	return WritePacketLocked(pkt, s, r)
+}
 
+// WritePacketLocked is equivalent to WritePacket but assumes the caller already
+// holds the runtime HLS write lock.
+func WritePacketLocked(pkt *astiav.Packet, s *StreamState, r Runtime) error {
+	if r == nil || pkt == nil || s == nil || s.InputStream == nil {
+		return nil
+	}
+	if !r.IsRunning() {
+		return nil
+	}
 	segState := r.SegmentState()
 	sc := r.Config()
 	streams := r.Streams()
@@ -47,8 +60,6 @@ func WritePacket(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 	if segState == nil {
 		return nil
 	}
-	r.LockHLSWrite()
-	defer r.UnlockHLSWrite()
 
 	if !r.IsRunning() {
 		return nil

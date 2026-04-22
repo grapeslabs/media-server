@@ -38,20 +38,19 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 	var encoder interface{}
 	var clockRate int64
 	var descMedia *description.Media
+	useTranscode := h != nil && h.IsTranscode
 
-	if h != nil && h.IsTranscode {
-		gstream = r.TranscodeStream()
+	if useTranscode {
 		encoder = s.TranscodeRTPEncoder
 		clockRate = s.TranscodeClockRate
 		descMedia = s.TranscodeDescMedia
 	} else {
-		gstream = r.PrimaryStream()
 		encoder = s.RTPEncoder
 		clockRate = s.ClockRate
 		descMedia = s.DescMedia
 	}
 
-	if gstream == nil || encoder == nil || descMedia == nil {
+	if encoder == nil || descMedia == nil {
 		return
 	}
 
@@ -161,12 +160,18 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 		return
 	}
 
-	if h != nil && h.IsTranscode {
+	if useTranscode {
 		r.LockTranscodeStream()
 		defer r.UnlockTranscodeStream()
+		gstream = r.TranscodeStream()
 	} else {
 		r.LockPrimaryStream()
 		defer r.UnlockPrimaryStream()
+		gstream = r.PrimaryStream()
+	}
+
+	if gstream == nil {
+		return
 	}
 
 	for _, p := range pkts {

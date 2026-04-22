@@ -261,3 +261,54 @@ func codecNameFromCodecID(codecID astiav.CodecID) string {
 		return ""
 	}
 }
+
+func cleanupFFmpegRuntimeForUID(streamUID string, runner *StreamRunner) {
+	uid := strings.TrimSpace(streamUID)
+	if uid == "" {
+		return
+	}
+	prefix := "uid:" + uid
+
+	ffmpegCtxMu.Lock()
+	for fc, label := range ffmpegFormatCtxLabels {
+		if strings.HasPrefix(label, prefix) {
+			delete(ffmpegFormatCtxLabels, fc)
+			delete(ffmpegFormatCtxRunner, fc)
+		}
+	}
+	if runner != nil {
+		for fc, current := range ffmpegFormatCtxRunner {
+			if current == runner {
+				delete(ffmpegFormatCtxRunner, fc)
+			}
+		}
+	}
+	for cc, label := range ffmpegCodecCtxLabels {
+		if strings.HasPrefix(label, prefix) {
+			delete(ffmpegCodecCtxLabels, cc)
+			delete(ffmpegCodecNameByCtx, cc)
+			if key := classerKey(cc); key != "" {
+				delete(ffmpegClassKeyToLabels, key)
+			}
+		}
+	}
+	for classKey, label := range ffmpegClassKeyToLabels {
+		if strings.HasPrefix(label, prefix) {
+			delete(ffmpegClassKeyToLabels, classKey)
+		}
+	}
+	for codecName, labels := range ffmpegCodecNameLabels {
+		for label := range labels {
+			if strings.HasPrefix(label, prefix) {
+				delete(labels, label)
+			}
+		}
+		if len(labels) == 0 {
+			delete(ffmpegCodecNameLabels, codecName)
+		}
+	}
+	ffmpegCtxMu.Unlock()
+
+	clearFFmpegThrottleByUID(uid)
+	clearFFmpegBadCseqByUID(uid)
+}
