@@ -70,6 +70,7 @@ type SegmentState struct {
 	File                       *os.File
 	TmpPath                    string
 	StartPTS                   float64
+	HasStartPTS                bool
 	FirstPTS                   float64
 	LastPTS                    float64
 	StreamMap                  map[int]*astiav.Stream
@@ -155,6 +156,8 @@ type SegmentState struct {
 	SegmentActiveVideoFormatChanged bool
 	SegmentVideoTSCorrections       int64
 	SegmentAudioTSCorrections       int64
+	SegmentWriteFailed              bool
+	SegmentWriteFailReason          string
 
 	SegmentHealthState
 	SegmentPublicationState

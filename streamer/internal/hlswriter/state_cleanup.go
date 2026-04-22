@@ -58,6 +58,7 @@ func resetMuxerIOStateWithStartPTS(state *SegmentState, resetStartPTS bool) {
 	state.OutStreamMedia = nil
 	if resetStartPTS {
 		state.StartPTS = 0
+		state.HasStartPTS = false
 	}
 	state.FirstPTS = 0
 	state.LastPTS = 0
@@ -119,6 +120,8 @@ func resetSegmentCounters(state *SegmentState) {
 	state.SegmentLastVideo = 0
 	state.SegmentFirstAudio = 0
 	state.SegmentLastAudio = 0
+	state.SegmentWriteFailed = false
+	state.SegmentWriteFailReason = ""
 }
 
 func resetSegmentVideoStartFlags(state *SegmentState) {

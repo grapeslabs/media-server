@@ -17,6 +17,10 @@ import (
 	"github.com/asticode/go-astiav"
 )
 
+var writeSegmentHeader = func(ctx *astiav.FormatContext, dict *astiav.Dictionary) error {
+	return ctx.WriteHeader(dict)
+}
+
 // opens a new MPEG-TS file and initializes the muxer context.
 func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *config.StreamConfig, state *SegmentState) error {
 	if sc == nil || state == nil {
@@ -39,11 +43,13 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 	ctx, err := astiav.AllocOutputFormatContext(nil, "mpegts", "")
 	if err != nil {
 		state.StartPTS = startPts
+		state.HasStartPTS = true
 		rateLimitedLogForTmp("", fmt.Sprintf("StartNewSegment: alloc output ctx failed start=%.3f: %v", startPts, err))
 		return fmt.Errorf("alloc output ctx: %w", err)
 	}
 	if ctx == nil {
 		state.StartPTS = startPts
+		state.HasStartPTS = true
 		rateLimitedLogForTmp("", fmt.Sprintf("StartNewSegment: output ctx is nil start=%.3f", startPts))
 		return fmt.Errorf("output ctx is nil")
 	}
@@ -68,6 +74,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 	if !dirExists(sc.OutputDir) {
 		ctx.Free()
 		state.StartPTS = startPts
+		state.HasStartPTS = true
 		rateLimitedLogForTmp(sc.OutputDir, fmt.Sprintf("StartNewSegment: output dir missing for stream=%s dir=%s", sc.StreamUID, sc.OutputDir))
 		return fmt.Errorf("StartNewSegment: output dir missing: %s", sc.OutputDir)
 	}
@@ -76,26 +83,38 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 	if err := os.MkdirAll(fullHourDir, 0755); err != nil {
 		ctx.Free()
 		state.StartPTS = startPts
+		state.HasStartPTS = true
 		rateLimitedLogForTmp(fullHourDir, fmt.Sprintf("StartNewSegment: mkdir failed for %s start=%.3f: %v", fullHourDir, startPts, err))
 		return fmt.Errorf("StartNewSegment: mkdir failed for %s: %w", fullHourDir, err)
 	}
 
 	name, _ := generateSegmentNameAt(fullHourDir, segWallTime, 999)
 	tmpPath := filepath.Join(fullHourDir, name+tmpSuffix)
+	cleanupTmpOnFailure := false
+	cleanupTmpPath := ""
+	defer func() {
+		if cleanupTmpOnFailure && cleanupTmpPath != "" {
+			_ = os.Remove(cleanupTmpPath)
+		}
+	}()
 
 	f, err := os.Create(tmpPath)
 	if err != nil {
 		ctx.Free()
 		state.StartPTS = startPts
+		state.HasStartPTS = true
 		rateLimitedLogForTmp(tmpPath, fmt.Sprintf("StartNewSegment: create tmp file failed tmp=%s start=%.3f: %v", tmpPath, startPts, err))
 		return fmt.Errorf("create tmp file: %w", err)
 	}
+	cleanupTmpOnFailure = true
+	cleanupTmpPath = tmpPath
 
 	ioCtx, err := astiav.AllocIOContext(32*1024, true, nil, nil, fileWriteFunc(f))
 	if err != nil {
 		f.Close()
 		ctx.Free()
 		state.StartPTS = startPts
+		state.HasStartPTS = true
 		rateLimitedLogForTmp(tmpPath, fmt.Sprintf("StartNewSegment: alloc io ctx failed tmp=%s start=%.3f: %v", tmpPath, startPts, err))
 		return fmt.Errorf("alloc io ctx: %w", err)
 	}
@@ -183,6 +202,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 			ctx.Free()
 			f.Close()
 			state.StartPTS = startPts
+			state.HasStartPTS = true
 			rateLimitedLogForTmp(tmpPath, fmt.Sprintf("StartNewSegment: new stream nil start=%.3f", startPts))
 			return fmt.Errorf("new stream nil")
 		}
@@ -191,6 +211,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 			ctx.Free()
 			f.Close()
 			state.StartPTS = startPts
+			state.HasStartPTS = true
 			rateLimitedLogForTmp(tmpPath, fmt.Sprintf("StartNewSegment: copy codec params failed start=%.3f: %v", startPts, err))
 			return fmt.Errorf("copy codec params: %w", err)
 		}
@@ -246,7 +267,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 		dict.Set("mpegts_flags", "resend_headers", 0)
 	}
 
-	if err := ctx.WriteHeader(dict); err != nil {
+	if err := writeSegmentHeader(ctx, dict); err != nil {
 		if dict != nil {
 			dict.Free()
 		}
@@ -254,6 +275,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 		f.Close()
 		ctx.Free()
 		state.StartPTS = startPts
+		state.HasStartPTS = true
 		rateLimitedLogForTmp(tmpPath, fmt.Sprintf("StartNewSegment: write header failed tmp=%s start=%.3f: %v", tmpPath, startPts, err))
 		return fmt.Errorf("write header: %w", err)
 	}
@@ -266,6 +288,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 	state.File = f
 	state.TmpPath = tmpPath
 	state.StartPTS = startPts
+	state.HasStartPTS = true
 	state.FirstPTS = startPts
 	state.LastPTS = startPts
 	state.RotationReq = false
@@ -293,6 +316,8 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 	state.SegmentActiveVideoFormatChanged = false
 	state.SegmentVideoTSCorrections = 0
 	state.SegmentAudioTSCorrections = 0
+	state.SegmentWriteFailed = false
+	state.SegmentWriteFailReason = ""
 	state.SegmentTransitionAudioSwitch = state.PendingAudioSwitchTransition
 	state.SegmentTransitionRollback = state.PendingAudioSwitchRollback
 	state.PendingAudioSwitchTransition = false
@@ -309,6 +334,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 	state.MuxWriteErrStreak = 0
 	state.LastMuxWriteErrLog = time.Time{}
 	RefreshLifecyclePhase(state)
+	cleanupTmpOnFailure = false
 
 	logging.Debugf("startNewSegment: start=%.3f hour=%s tmp=%s", state.StartPTS, state.CurrentHourRel, tmpPath)
 	return nil
@@ -344,6 +370,17 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 	if state.File != nil {
 		_ = state.File.Sync()
 		_ = state.File.Close()
+	}
+
+	if state.SegmentWriteFailed {
+		reason := state.SegmentWriteFailReason
+		if reason == "" {
+			reason = "unknown mux write failure"
+		}
+		logging.Warnf("CloseCurrentSegment: dropping mux-failed segment uid=%s path=%s reason=%s",
+			sc.StreamUID, state.TmpPath, reason)
+		discardCurrentSegment(state, true, false, true)
+		return
 	}
 
 	hourRel := state.CurrentHourRel

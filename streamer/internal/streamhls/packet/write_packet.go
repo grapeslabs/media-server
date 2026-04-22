@@ -136,7 +136,7 @@ func WritePacketLocked(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 			return nil
 		}
 		if segState.WaitingForKeyframe || segState.Ctx == nil ||
-			segState.LastVideoSec <= 0 || (segState.StartPTS > 0 && segState.LastVideoSec < segState.StartPTS-1e-3) {
+			segState.LastVideoSec <= 0 || (hasSegmentStartPTS(segState) && segState.LastVideoSec < segState.StartPTS-1e-3) {
 			bufferPendingAudio(segState, s, pkt)
 			if !forceStartup {
 				maybeReconnectOnKeyframeTimeout(r, segState, sc)
@@ -362,7 +362,7 @@ afterAudioCodecProbe:
 	if isVideo {
 		pts = float64(videoPtsUnits) * float64(num) / float64(den)
 	}
-	if !isVideo && segState != nil && segState.Ctx != nil && segState.StartPTS > 0 && pts < segState.StartPTS-1e-3 {
+	if !isVideo && segState != nil && segState.Ctx != nil && hasSegmentStartPTS(segState) && pts < segState.StartPTS-1e-3 {
 		return nil
 	}
 	if segState != nil && !isCorrupt {
@@ -671,7 +671,7 @@ afterAudioCodecProbe:
 
 	segStart := segmentStartForPacket(pts, sc, hasVideo, isVideo, isKey)
 
-	if segState.Ctx == nil && segState.StartPTS == segStart {
+	if segState.Ctx == nil && hasSegmentStartPTS(segState) && segState.StartPTS == segStart {
 		segState.LastPTS = pts
 		if segState.LastPtsUnits == nil {
 			segState.LastPtsUnits = make(map[int]int64)
@@ -747,7 +747,7 @@ afterAudioCodecProbe:
 	applyTranscodeOverride(segState, s)
 
 	if segState.Ctx == nil {
-		if segState.StartPTS == segStart {
+		if hasSegmentStartPTS(segState) && segState.StartPTS == segStart {
 			segState.LastPTS = pts
 			if segState.LastPtsUnits == nil {
 				segState.LastPtsUnits = make(map[int]int64)
@@ -774,6 +774,7 @@ afterAudioCodecProbe:
 		err := hlswriter.StartNewSegment(segStart, inStreams, sc, segState)
 		if err != nil {
 			segState.StartPTS = segStart
+			segState.HasStartPTS = true
 			osRemoveSafe(segState.TmpPath)
 			reportStartSegmentFailure(r, segState, sc, segStart, "initial", err)
 			return nil
@@ -832,6 +833,7 @@ afterAudioCodecProbe:
 
 			if err := hlswriter.StartNewSegment(newStart, inStreams, sc, segState); err != nil {
 				segState.StartPTS = newStart
+				segState.HasStartPTS = true
 				segState.RotationReq = false
 				osRemoveSafe(segState.TmpPath)
 				reportStartSegmentFailure(r, segState, sc, newStart, "rotation", err)

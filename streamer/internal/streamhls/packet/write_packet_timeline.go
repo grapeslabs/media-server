@@ -9,6 +9,13 @@ import (
 	"github.com/asticode/go-astiav"
 )
 
+func hasSegmentStartPTS(segState *hlswriter.SegmentState) bool {
+	if segState == nil {
+		return false
+	}
+	return segState.HasStartPTS || segState.StartPTS != 0
+}
+
 func sanitizeExpectedDeltaUnits(delta int64, mediaType astiav.MediaType, num, den int64) int64 {
 	if delta <= 0 {
 		return 0
@@ -174,7 +181,7 @@ func applyAudioAVSync(units int64, oldUnits int64, prevOut int64, tl *hlswriter.
 		step = tl.LastOutDelta
 	}
 	forced := false
-	if segState.StartPTS > 0 && segState.LastAudioSec < segState.StartPTS-1e-3 && segState.LastVideoSec > 0 {
+	if hasSegmentStartPTS(segState) && segState.LastAudioSec < segState.StartPTS-1e-3 && segState.LastVideoSec > 0 {
 		targetUnits := int64(math.Round(segState.StartPTS * float64(den) / float64(num)))
 		if step > 0 && prevOut > 0 && targetUnits <= prevOut {
 			targetUnits = prevOut + step
@@ -187,7 +194,7 @@ func applyAudioAVSync(units int64, oldUnits int64, prevOut int64, tl *hlswriter.
 	if !forced {
 		ptsSec := float64(units) * float64(num) / float64(den)
 		maxSkew := maxAVSkewSec
-		if segState.StartPTS > 0 && math.Abs(segState.LastVideoSec-segState.StartPTS) <= 1e-3 {
+		if hasSegmentStartPTS(segState) && math.Abs(segState.LastVideoSec-segState.StartPTS) <= 1e-3 {
 			maxSkew = 0
 		}
 		if !segState.AVSyncReady {

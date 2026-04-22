@@ -14,6 +14,9 @@ import (
 )
 
 func InitLivePlaylist(seg *SegmentState, targetDur int) {
+	if targetDur <= 0 {
+		targetDur = 1
+	}
 	seg.LivePlaylist = []string{
 		"#EXTM3U",
 		"#EXT-X-VERSION:8",
