@@ -126,6 +126,36 @@ func (w *streamWorker) enterVideoRecovery(reason string) {
 	}
 }
 
+// consumeWaitingForKeyframe applies the waiting-for-keyframe transition atomically.
+// Returns true when packet should be dropped while still waiting for keyframe.
+func (w *streamWorker) consumeWaitingForKeyframe(pkt *astiav.Packet, resumeLogFormat string) bool {
+	if w == nil || w.s == nil || w.s.CachedMediaType != astiav.MediaTypeVideo {
+		return false
+	}
+
+	isKey := w.isInputVideoKeyframe(pkt)
+
+	w.mu.Lock()
+	waiting := w.waitingForKeyframe
+	if !waiting {
+		w.mu.Unlock()
+		return false
+	}
+	if !isKey {
+		w.mu.Unlock()
+		return true
+	}
+	w.waitingForKeyframe = false
+	w.forceKeyframe = true
+	w.flushDecoder = true
+	w.mu.Unlock()
+
+	if strings.TrimSpace(resumeLogFormat) != "" {
+		logging.Infof(resumeLogFormat, streamUID(w.sc, w.r))
+	}
+	return false
+}
+
 func (w *streamWorker) reinitCodecForRecovery() error {
 	w.freeCodec()
 	return w.initCodec()
@@ -290,32 +320,14 @@ func (h *TranscodeHandler) HandlePacket(pkt *astiav.Packet, s *StreamState, r Ru
 	isVideo := s.CachedMediaType == astiav.MediaTypeVideo
 	if isVideo {
 		if len(w.ch) > (cap(w.ch)*transcodeRecoveryHighWatermarkPct)/100 {
-			w.mu.Lock()
-			waitingNow := w.waitingForKeyframe
-			w.mu.Unlock()
-			if !waitingNow && !w.isInputVideoKeyframe(pkt) {
+			if !w.isInputVideoKeyframe(pkt) {
 				w.enterVideoRecovery("backlog (GOP safety)")
 				return
 			}
 		}
 
-		w.mu.Lock()
-		waiting := w.waitingForKeyframe
-		w.mu.Unlock()
-
-		if waiting {
-			isKey := w.isInputVideoKeyframe(pkt)
-
-			if !isKey {
-				return
-			}
-
-			w.mu.Lock()
-			w.waitingForKeyframe = false
-			w.forceKeyframe = true
-			w.flushDecoder = true
-			w.mu.Unlock()
-			logging.Infof("transcode: recovery - keyframe found, resuming (uid:%s)", streamUID(h.sc, r))
+		if w.consumeWaitingForKeyframe(pkt, "transcode: recovery - keyframe found, resuming (uid:%s)") {
+			return
 		}
 	}
 
@@ -891,21 +903,10 @@ func (w *streamWorker) loop(next []Handler) {
 				w.noOutputSince = time.Now()
 			}
 			if w.s != nil && w.s.CachedMediaType == astiav.MediaTypeVideo {
-				w.mu.Lock()
-				waiting := w.waitingForKeyframe
-				w.mu.Unlock()
-				if waiting {
-					if !w.isInputVideoKeyframe(pkt) {
-						pkt.Unref()
-						pkt.Free()
-						continue
-					}
-					w.mu.Lock()
-					w.waitingForKeyframe = false
-					w.forceKeyframe = true
-					w.flushDecoder = true
-					w.mu.Unlock()
-					logging.Infof("transcode: recovery - keyframe found in backlog, resuming (uid:%s)", streamUID(w.sc, w.r))
+				if w.consumeWaitingForKeyframe(pkt, "transcode: recovery - keyframe found in backlog, resuming (uid:%s)") {
+					pkt.Unref()
+					pkt.Free()
+					continue
 				}
 			}
 			w.inCount++

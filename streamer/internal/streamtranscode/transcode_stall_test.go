@@ -3,6 +3,8 @@ package streamtranscode
 import (
 	"testing"
 	"time"
+
+	"github.com/asticode/go-astiav"
 )
 
 func TestShouldReportTranscodeNoOutput(t *testing.T) {
@@ -55,5 +57,64 @@ func TestShouldReportTranscodeNoOutput(t *testing.T) {
 				t.Fatalf("shouldReportTranscodeNoOutput() = %v, want %v", got, testCase.wantReport)
 			}
 		})
+	}
+}
+
+func TestConsumeWaitingForKeyframeDropsNonKeyPacket(t *testing.T) {
+	w := &streamWorker{
+		s: &StreamState{
+			CachedMediaType: astiav.MediaTypeVideo,
+			CachedCodecID:   astiav.CodecIDH264,
+		},
+		waitingForKeyframe: true,
+	}
+	pkt := astiav.AllocPacket()
+	if pkt == nil {
+		t.Fatal("AllocPacket() returned nil")
+	}
+	defer pkt.Free()
+
+	drop := w.consumeWaitingForKeyframe(pkt, "")
+	if !drop {
+		t.Fatal("consumeWaitingForKeyframe() must drop non-key packet while waiting")
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.waitingForKeyframe {
+		t.Fatal("waitingForKeyframe must remain true after non-key drop")
+	}
+	if w.forceKeyframe || w.flushDecoder {
+		t.Fatal("forceKeyframe/flushDecoder must not toggle on non-key drop")
+	}
+}
+
+func TestConsumeWaitingForKeyframeResumesOnKeyPacket(t *testing.T) {
+	w := &streamWorker{
+		s: &StreamState{
+			CachedMediaType: astiav.MediaTypeVideo,
+			CachedCodecID:   astiav.CodecIDH264,
+		},
+		waitingForKeyframe: true,
+	}
+	pkt := astiav.AllocPacket()
+	if pkt == nil {
+		t.Fatal("AllocPacket() returned nil")
+	}
+	defer pkt.Free()
+	pkt.SetFlags(astiav.NewPacketFlags(astiav.PacketFlagKey))
+
+	drop := w.consumeWaitingForKeyframe(pkt, "")
+	if drop {
+		t.Fatal("consumeWaitingForKeyframe() must not drop key packet")
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.waitingForKeyframe {
+		t.Fatal("waitingForKeyframe must clear on key packet")
+	}
+	if !w.forceKeyframe || !w.flushDecoder {
+		t.Fatal("forceKeyframe/flushDecoder must be armed on key packet")
 	}
 }
