@@ -54,6 +54,112 @@ func TestInsertSegmentLocalRequiresRelativePath(t *testing.T) {
 	}
 }
 
+func TestOpenSetsWALAutoCheckpoint(t *testing.T) {
+	store := openTestStore(t)
+
+	var checkpointPages int
+	if err := store.db.QueryRow(`PRAGMA wal_autocheckpoint;`).Scan(&checkpointPages); err != nil {
+		t.Fatalf("PRAGMA wal_autocheckpoint query failed: %v", err)
+	}
+	if checkpointPages != 4096 {
+		t.Fatalf("wal_autocheckpoint = %d, want 4096", checkpointPages)
+	}
+}
+
+func TestQueryLatestSegmentsReturnsNewestInAscendingOrder(t *testing.T) {
+	store := openTestStore(t)
+	base := time.Date(2026, 4, 9, 10, 0, 0, 0, time.UTC)
+
+	for i := 0; i < 5; i++ {
+		start := base.Add(time.Duration(i) * 2 * time.Second)
+		relPath := fmt.Sprintf("2026/04/09/10/segment_%d.ts", i)
+		mustInsertSegment(t, store, SegmentInsert{
+			StartTime:    start,
+			EndTime:      start.Add(2 * time.Second),
+			DurationMS:   2000,
+			RelativePath: relPath,
+			StorageState: storageStateLocal,
+		})
+	}
+
+	latest, err := store.QueryLatestSegments(nil, 3)
+	if err != nil {
+		t.Fatalf("QueryLatestSegments() failed: %v", err)
+	}
+	if len(latest) != 3 {
+		t.Fatalf("latest count = %d, want 3", len(latest))
+	}
+	if latest[0].RelativePath != "2026/04/09/10/segment_2.ts" ||
+		latest[1].RelativePath != "2026/04/09/10/segment_3.ts" ||
+		latest[2].RelativePath != "2026/04/09/10/segment_4.ts" {
+		t.Fatalf("latest ordering mismatch: %+v", latest)
+	}
+}
+
+func TestLiveMediaSequenceStateRoundTrip(t *testing.T) {
+	store := openTestStore(t)
+
+	sequence, ok, err := store.GetLiveMediaSequence(nil)
+	if err != nil {
+		t.Fatalf("GetLiveMediaSequence(initial) failed: %v", err)
+	}
+	if !ok {
+		t.Fatal("GetLiveMediaSequence(initial) must report existing state row")
+	}
+	if sequence != 0 {
+		t.Fatalf("initial media sequence = %d, want 0", sequence)
+	}
+
+	if err := store.UpsertLiveMediaSequence(nil, 77); err != nil {
+		t.Fatalf("UpsertLiveMediaSequence() failed: %v", err)
+	}
+
+	sequence, ok, err = store.GetLiveMediaSequence(nil)
+	if err != nil {
+		t.Fatalf("GetLiveMediaSequence(updated) failed: %v", err)
+	}
+	if !ok {
+		t.Fatal("GetLiveMediaSequence(updated) must report existing state row")
+	}
+	if sequence != 77 {
+		t.Fatalf("updated media sequence = %d, want 77", sequence)
+	}
+
+	state, ok, err := store.GetLiveState(nil)
+	if err != nil {
+		t.Fatalf("GetLiveState() failed: %v", err)
+	}
+	if !ok {
+		t.Fatal("GetLiveState() must report existing state row")
+	}
+	if state.PlaylistSnapshot != "" {
+		t.Fatalf("playlist snapshot after sequence-only update = %q, want empty", state.PlaylistSnapshot)
+	}
+}
+
+func TestLiveStateRoundTripWithPlaylistSnapshot(t *testing.T) {
+	store := openTestStore(t)
+	snapshot := "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:21\n#EXTINF:4.000,\n2026/04/09/10/segment.ts\n"
+
+	if err := store.UpsertLiveState(nil, 21, snapshot); err != nil {
+		t.Fatalf("UpsertLiveState() failed: %v", err)
+	}
+
+	state, ok, err := store.GetLiveState(nil)
+	if err != nil {
+		t.Fatalf("GetLiveState() failed: %v", err)
+	}
+	if !ok {
+		t.Fatal("GetLiveState() must report existing state row")
+	}
+	if state.MediaSequence != 21 {
+		t.Fatalf("state media sequence = %d, want 21", state.MediaSequence)
+	}
+	if state.PlaylistSnapshot != snapshot {
+		t.Fatalf("state playlist snapshot mismatch:\nwant:\n%s\ngot:\n%s", snapshot, state.PlaylistSnapshot)
+	}
+}
+
 func TestInsertSegmentLocalPersistsSegmentAndStorageObject(t *testing.T) {
 	store := openTestStore(t)
 	if LocalBackendName != "_local" {

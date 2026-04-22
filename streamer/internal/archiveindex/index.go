@@ -52,6 +52,12 @@ type SegmentRecord struct {
 	CreatedAt     time.Time
 }
 
+type LiveStateRecord struct {
+	MediaSequence    int64
+	PlaylistSnapshot string
+	UpdatedAt        time.Time
+}
+
 type Store struct {
 	outputDir string
 	dbPath    string
@@ -282,6 +288,37 @@ func (s *Store) QuerySegmentsByStartRange(ctx context.Context, start, end time.T
 	return scanSegments(rows)
 }
 
+func (s *Store) QueryLatestSegments(ctx context.Context, limit int) ([]SegmentRecord, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("archiveindex: store is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+
+	rows, err := s.db.QueryContext(
+		ctx,
+		`WITH latest AS (
+			SELECT id, start_time, end_time, duration_ms, discontinuity, relative_path, size_bytes, storage_state, created_at
+			  FROM segments
+			 ORDER BY end_time DESC, id DESC
+			 LIMIT ?
+		)
+		SELECT id, start_time, end_time, duration_ms, discontinuity, relative_path, size_bytes, storage_state, created_at
+		  FROM latest
+		 ORDER BY end_time ASC, id ASC`,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("archiveindex: query latest segments: %w", err)
+	}
+	defer rows.Close()
+	return scanSegments(rows)
+}
+
 func (s *Store) QueryCleanupCandidates(ctx context.Context, endExclusive time.Time, limit int) ([]SegmentRecord, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("archiveindex: store is nil")
@@ -425,6 +462,7 @@ func initSchema(db *sql.DB) error {
 		`PRAGMA journal_mode=WAL;`,
 		`PRAGMA synchronous=NORMAL;`,
 		`PRAGMA foreign_keys=ON;`,
+		`PRAGMA wal_autocheckpoint=4096;`,
 	}
 	for _, stmt := range pragmas {
 		if _, err := db.Exec(stmt); err != nil {
@@ -444,7 +482,100 @@ func initSchema(db *sql.DB) error {
 	if err := ensureArchiveMarkersSchema(db); err != nil {
 		return err
 	}
+	if err := ensureLiveStateSchema(db); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (s *Store) UpsertLiveMediaSequence(ctx context.Context, mediaSequence int64) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("archiveindex: store is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if mediaSequence < 0 {
+		mediaSequence = 0
+	}
+	nowUnix := time.Now().UTC().Unix()
+	if _, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO live_state(id, media_sequence, updated_at)
+		 VALUES(1, ?, ?)
+		 ON CONFLICT(id) DO UPDATE
+		       SET media_sequence = excluded.media_sequence,
+		           updated_at = excluded.updated_at`,
+		mediaSequence,
+		nowUnix,
+	); err != nil {
+		return fmt.Errorf("archiveindex: upsert live media sequence: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) GetLiveMediaSequence(ctx context.Context) (int64, bool, error) {
+	state, ok, err := s.GetLiveState(ctx)
+	if err != nil || !ok {
+		return 0, ok, err
+	}
+	return state.MediaSequence, true, nil
+}
+
+func (s *Store) UpsertLiveState(ctx context.Context, mediaSequence int64, playlistSnapshot string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("archiveindex: store is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if mediaSequence < 0 {
+		mediaSequence = 0
+	}
+	nowUnix := time.Now().UTC().Unix()
+	if _, err := s.db.ExecContext(
+		ctx,
+		`INSERT INTO live_state(id, media_sequence, playlist_snapshot, updated_at)
+		 VALUES(1, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE
+		       SET media_sequence = excluded.media_sequence,
+		           playlist_snapshot = excluded.playlist_snapshot,
+		           updated_at = excluded.updated_at`,
+		mediaSequence,
+		playlistSnapshot,
+		nowUnix,
+	); err != nil {
+		return fmt.Errorf("archiveindex: upsert live state: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) GetLiveState(ctx context.Context) (LiveStateRecord, bool, error) {
+	var out LiveStateRecord
+	if s == nil || s.db == nil {
+		return out, false, fmt.Errorf("archiveindex: store is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var updatedAt int64
+	if err := s.db.QueryRowContext(
+		ctx,
+		`SELECT media_sequence, playlist_snapshot, updated_at
+		   FROM live_state
+		  WHERE id = 1
+		  LIMIT 1`,
+	).Scan(&out.MediaSequence, &out.PlaylistSnapshot, &updatedAt); err != nil {
+		if err == sql.ErrNoRows {
+			return out, false, nil
+		}
+		return out, false, fmt.Errorf("archiveindex: get live state: %w", err)
+	}
+	if out.MediaSequence < 0 {
+		out.MediaSequence = 0
+	}
+	out.UpdatedAt = time.Unix(updatedAt, 0).UTC()
+	return out, true, nil
 }
 
 func ensureSegmentsSchema(db *sql.DB) error {
@@ -724,6 +855,39 @@ func ensureArchiveMarkersSchema(db *sql.DB) error {
 	}
 	if _, err := db.Exec(`UPDATE archive_markers SET kind = ? WHERE LOWER(reason) LIKE 'discontinuity%'`, ArchiveMarkerKindDiscontinuity); err != nil {
 		return fmt.Errorf("archiveindex: classify discontinuity archive markers failed: %w", err)
+	}
+	return nil
+}
+
+func ensureLiveStateSchema(db *sql.DB) error {
+	exists, err := tableExists(db, "live_state")
+	if err != nil {
+		return fmt.Errorf("archiveindex: check live_state table failed: %w", err)
+	}
+	if !exists {
+		if _, err := db.Exec(`CREATE TABLE live_state (
+			id               INTEGER PRIMARY KEY CHECK (id = 1),
+			media_sequence   INTEGER NOT NULL DEFAULT 0,
+			playlist_snapshot TEXT   NOT NULL DEFAULT '',
+			updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+		);`); err != nil {
+			return fmt.Errorf("archiveindex: create live_state failed: %w", err)
+		}
+	} else {
+		columns, err := tableColumns(db, "live_state")
+		if err != nil {
+			return fmt.Errorf("archiveindex: read live_state columns failed: %w", err)
+		}
+		if !containsString(columns, "playlist_snapshot") {
+			if _, err := db.Exec(`ALTER TABLE live_state ADD COLUMN playlist_snapshot TEXT NOT NULL DEFAULT ''`); err != nil {
+				return fmt.Errorf("archiveindex: add live_state.playlist_snapshot failed: %w", err)
+			}
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO live_state(id, media_sequence, playlist_snapshot, updated_at)
+	 VALUES(1, 0, '', strftime('%s','now'))
+	 ON CONFLICT(id) DO NOTHING;`); err != nil {
+		return fmt.Errorf("archiveindex: seed live_state row failed: %w", err)
 	}
 	return nil
 }
