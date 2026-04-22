@@ -189,6 +189,45 @@ func TestCleanupArchiveUsesIndexCandidates(t *testing.T) {
 	}
 }
 
+func TestCleanupArchiveAppliesThrottleAfterBurst(t *testing.T) {
+	outputDir := t.TempDir()
+	idx := openTestIndex(t, outputDir)
+
+	now := time.Now().In(time.Local).Truncate(time.Second)
+	oldEnd := now.Add(-6 * time.Hour)
+	hourRel := oldEnd.Format("2006/01/02/15")
+
+	segmentCount := cleanupThrottleBurst + 1
+	for i := 0; i < segmentCount; i++ {
+		relPath := filepath.ToSlash(filepath.Join(hourRel, "segment_throttle_"+strconv.Itoa(i)+".ts"))
+		_ = writeCleanupPayload(t, outputDir, relPath)
+		insertCleanupSegment(t, idx, oldEnd.Add(-time.Duration(i)*time.Second), relPath, "local")
+	}
+
+	prevSleep := cleanupThrottleSleep
+	sleepCalls := 0
+	var slept []time.Duration
+	cleanupThrottleSleep = func(d time.Duration) {
+		sleepCalls++
+		slept = append(slept, d)
+	}
+	t.Cleanup(func() {
+		cleanupThrottleSleep = prevSleep
+	})
+
+	CleanupArchive(&config.StreamConfig{
+		StreamUID: "stream-cleanup-throttle",
+		OutputDir: outputDir,
+	}, 2)
+
+	if sleepCalls != 1 {
+		t.Fatalf("cleanup throttle sleep calls = %d, want 1", sleepCalls)
+	}
+	if len(slept) != 1 || slept[0] != cleanupThrottleInterval {
+		t.Fatalf("cleanup throttle durations = %v, want [%s]", slept, cleanupThrottleInterval)
+	}
+}
+
 func TestCleanupArchiveRejectsUnsafePath(t *testing.T) {
 	outputDir := t.TempDir()
 	idx := openTestIndex(t, outputDir)

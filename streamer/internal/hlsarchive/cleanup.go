@@ -16,6 +16,8 @@ import (
 
 const (
 	cleanupBatchSize             = 512
+	cleanupThrottleInterval      = 50 * time.Millisecond
+	cleanupThrottleBurst         = 16
 	cleanupRemoteDeleteRetryCap  = 3
 	cleanupRemoteRetryMarkerName = "cleanup.remote-delete.retry"
 	cleanupRemoteOrphanMarker    = "cleanup.orphan_remote"
@@ -24,6 +26,10 @@ const (
 	offloadJobStateInProgress    = "in_progress"
 	offloadJobStateDegraded      = "degraded"
 )
+
+var cleanupThrottleSleep = func(d time.Duration) {
+	time.Sleep(d)
+}
 
 // CleanupArchive removes old archive segments using archive-index cleanup candidates.
 func CleanupArchive(sc *config.StreamConfig, depthHours int) {
@@ -96,6 +102,9 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 				continue
 			}
 			removed++
+			if cleanupThrottleBurst > 0 && removed%cleanupThrottleBurst == 0 {
+				cleanupThrottleSleep(cleanupThrottleInterval)
+			}
 		}
 
 		if len(candidates) < cleanupBatchSize {
