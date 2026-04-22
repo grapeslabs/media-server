@@ -484,6 +484,7 @@ paths:
       tags: [RTSP Archive]
       operationId: getRtspArchiveUrl
       summary: Get RTSP archive playback URL
+      description: Playback is built from available archive segments in the requested window, independent of local/offloaded storage tier.
       parameters:
         - $ref: "#/components/parameters/StreamUIDPath"
         - $ref: "#/components/parameters/StartTsPath"

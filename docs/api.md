@@ -512,6 +512,7 @@ Expected success: HTTP `204 No Content`.
 ## `GET /api/v1/stream/rtsp/{stream_uid}/rtsp-{start_ts}-{duration_sec}`
 
 Returns RTSP URL for archive playback.
+Playback uses available archive segments for the requested window regardless of storage tier (local or configured offload backend).
 
 Example:
 
