@@ -7,7 +7,7 @@ The archive is index-driven: the database in each stream output directory (`arch
 ## What The System Stores
 
 - Segment metadata: time range, duration, discontinuity flag, relative path.
-- Storage copies: where each segment exists (`_local`, `s3`, `sftp`, `ftp`).
+- Storage copies: whether each segment is available locally and in configured backend copies (backend types may be `s3`, `sftp`, or `ftp`).
 - Offload queue: upload progress, retries, lease ownership, last errors.
 - Archive markers: explicit diagnostic intervals (`loss`, `orphan_remote`, `gap`, `discontinuity`).
 
@@ -17,7 +17,7 @@ When a segment is finalized:
 
 1. A local file is written.
 2. Segment metadata is inserted into `archive.db`.
-3. A `_local` storage object row is inserted.
+3. Local archive availability is recorded in the index.
 4. If `archive_offload_backend` is configured for the stream, an offload job is queued in the same transaction.
 
 Publish does not block on network upload. Offload runs asynchronously.
@@ -87,11 +87,3 @@ Client-facing behavior remains unchanged:
 - MP4 task status/download flow remains unchanged.
 
 Without configured `storage_backends` and `archive_offload_backend`, behavior stays local-only.
-
-## Operating Checklist
-
-- Define backends in `storage_backends`.
-- Assign per-stream `archive_offload_backend` only where remote offload is needed.
-- Set `offload_workers`, `offload_sweep_interval_min`, `offload_lease_timeout_min` to match load.
-- Set `archive_local_retention_hours` and `archive_depth_hours` based on retention goals.
-- Monitor offload summary logs for backlog and error growth.

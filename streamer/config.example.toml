@@ -65,7 +65,7 @@ key_path = "/etc/media-server/keys/archive_sftp_ed25519"
 # known_hosts_path = "/etc/ssh/ssh_known_hosts"
 # host_key_sha256 = "SHA256:REPLACE_WITH_SERVER_HOST_KEY_FINGERPRINT"
 port = 22
-# Optional base prefix for remote object keys: <base_path>/<relative-segment-path>.
+# Required base path for remote object keys: <base_path>/<relative-segment-path>.
 base_path = "/srv/media/archive"
 # Uploads are partial-transfer-safe: write <key>.part.<nonce> in destination directory, then atomic rename.
 # Also sets reusable SFTP session pool cap when offload is enabled.
