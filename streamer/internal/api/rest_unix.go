@@ -72,6 +72,8 @@ var (
 	restUnixPath     string
 )
 
+const unixSocketFileMode = 0o660
+
 // sends a JSON response with the given status code.
 func writeJSON(w http.ResponseWriter, status int, payload interface{}) {
 	w.Header().Set("Content-Type", "application/json")
@@ -673,6 +675,10 @@ func pathExists(path string) bool {
 	return err == nil
 }
 
+func applyUnixSocketPermissions(socketPath string) error {
+	return os.Chmod(socketPath, unixSocketFileMode)
+}
+
 // checks if a path is safe to remove recursively.
 func isSafeDeletionPath(p string) bool {
 	if p == "" {
@@ -705,7 +711,10 @@ func StartRESTUnixAPI(socketPath string) error {
 	if err != nil {
 		return err
 	}
-	_ = os.Chmod(socketPath, 0666)
+	if err := applyUnixSocketPermissions(socketPath); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("set unix socket permissions: %w", err)
+	}
 	logging.Infof("REST API (unix socket) listening on %s", socketPath)
 
 	mux := http.NewServeMux()

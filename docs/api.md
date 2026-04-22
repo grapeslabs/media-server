@@ -7,7 +7,7 @@ This document describes the Media Server HTTP API.
 The service supports two API modes:
 
 - `api_type = "tcp"`: HTTP on `api_listen_addr` (example `0.0.0.0:1111`)
-- `api_type = "unix"`: HTTP over Unix socket `api_unix_socket`
+- `api_type = "unix"`: HTTP over Unix socket `api_unix_socket` (socket permissions `0660` at startup)
 
 Examples:
 
