@@ -66,6 +66,16 @@ func (h *timeoutFlushHandler) stopTimeouts() int64 {
 	return h.timeouts
 }
 
+type cleanupDurabilitySink struct {
+	stopCalls int
+}
+
+func (s *cleanupDurabilitySink) Enqueue(string) {}
+
+func (s *cleanupDurabilitySink) StopAndFlush() {
+	s.stopCalls++
+}
+
 func newCleanupTestPacket(t *testing.T, payload []byte) *astiav.Packet {
 	t.Helper()
 
@@ -428,5 +438,28 @@ func TestCleanupStreamRunnerResourcesSkipsDestructiveReleaseOnTranscodeStopTimeo
 	}
 	if runner.Generation.Load() != 11 {
 		t.Fatalf("Generation = %d, want 11", runner.Generation.Load())
+	}
+}
+
+func TestCleanupStreamRunnerResourcesStopsDurabilitySyncer(t *testing.T) {
+	sink := &cleanupDurabilitySink{}
+	runner := &StreamRunner{
+		SC: &config.StreamConfig{
+			StreamUID: "uid_cleanup_durability",
+			EnableHLS: true,
+		},
+		SegState: &hlswriter.SegmentState{
+			DurabilitySync: sink,
+		},
+		HLSChan: make(chan PacketWithGen, 1),
+	}
+
+	runner.CleanupStreamRunnerResources()
+
+	if sink.stopCalls != 1 {
+		t.Fatalf("durability stop calls = %d, want 1", sink.stopCalls)
+	}
+	if runner.SegState.DurabilitySync != nil {
+		t.Fatal("DurabilitySync must be nil after cleanup")
 	}
 }

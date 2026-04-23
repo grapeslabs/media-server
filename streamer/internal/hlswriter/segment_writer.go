@@ -25,6 +25,14 @@ var writeSegmentTrailer = func(ctx *astiav.FormatContext) error {
 	return ctx.WriteTrailer()
 }
 
+var syncSegmentFile = func(f *os.File) error {
+	return f.Sync()
+}
+
+var closeSegmentFile = func(f *os.File) error {
+	return f.Close()
+}
+
 // opens a new MPEG-TS file and initializes the muxer context.
 func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *config.StreamConfig, state *SegmentState) error {
 	if sc == nil || state == nil {
@@ -380,8 +388,10 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 	}
 
 	if state.File != nil {
-		_ = state.File.Sync()
-		_ = state.File.Close()
+		if !useBatchDurabilitySync(sc, state) {
+			_ = syncSegmentFile(state.File)
+		}
+		_ = closeSegmentFile(state.File)
 	}
 
 	if writeTrailerErr != nil {
@@ -421,11 +431,6 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		state.LastPtsUnits = nil
 		state.LastMuxerDts = nil
 		return
-	}
-
-	fullDir := filepath.Join(sc.OutputDir, hourRel)
-	if err := os.MkdirAll(fullDir, 0755); err != nil {
-		rateLimitedLogForTmp(fullDir, fmt.Sprintf("CloseCurrentSegment: mkdir %s failed: %v", fullDir, err))
 	}
 
 	finalPath := strings.TrimSuffix(state.TmpPath, tmpSuffix)
@@ -559,8 +564,22 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		resetFinalizedSegmentState(state, false)
 		return
 	}
+	if useBatchDurabilitySync(sc, state) {
+		state.DurabilitySync.Enqueue(finalPath)
+	}
 
 	finalizePublishedSegment(state, sc, hourRel, finalPath, dur, dataSize)
+}
+
+func useBatchDurabilitySync(sc *config.StreamConfig, state *SegmentState) bool {
+	if sc == nil || state == nil || state.DurabilitySync == nil {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(sc.HLSDurabilitySyncMode))
+	if mode == "" {
+		mode = config.HLSDurabilitySyncModeAlways
+	}
+	return mode == config.HLSDurabilitySyncModeBatch
 }
 
 // stops the current segment without adding it to the playlist.

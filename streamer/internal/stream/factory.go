@@ -17,15 +17,16 @@ var GlobalFactory *StreamFactory
 
 // manages the lifecycle of StreamRunners and the RTSP server.
 type StreamFactory struct {
-	server     *gortsplib.Server
-	handler    *rtsp.ServerHandler
-	done       chan struct{}
-	handlers   []StreamHandler
-	wg         sync.WaitGroup
-	mu         sync.Mutex
-	runners    map[string]*StreamRunner
-	allRunners map[string]map[*StreamRunner]struct{}
-	uidLocks   map[string]*streamUIDLock
+	server                *gortsplib.Server
+	handler               *rtsp.ServerHandler
+	done                  chan struct{}
+	handlers              []StreamHandler
+	hlsDurabilitySyncMode string
+	wg                    sync.WaitGroup
+	mu                    sync.Mutex
+	runners               map[string]*StreamRunner
+	allRunners            map[string]map[*StreamRunner]struct{}
+	uidLocks              map[string]*streamUIDLock
 }
 
 type streamUIDLock struct {
@@ -48,13 +49,17 @@ func NewStreamFactory(cfg *config.Config, done chan struct{}, handlers []StreamH
 	}
 
 	f := &StreamFactory{
-		server:     server,
-		handler:    handler,
-		done:       done,
-		handlers:   handlers,
-		runners:    make(map[string]*StreamRunner),
-		allRunners: make(map[string]map[*StreamRunner]struct{}),
-		uidLocks:   make(map[string]*streamUIDLock),
+		server:                server,
+		handler:               handler,
+		done:                  done,
+		handlers:              handlers,
+		hlsDurabilitySyncMode: strings.ToLower(strings.TrimSpace(cfg.HLSDurabilitySyncMode)),
+		runners:               make(map[string]*StreamRunner),
+		allRunners:            make(map[string]map[*StreamRunner]struct{}),
+		uidLocks:              make(map[string]*streamUIDLock),
+	}
+	if f.hlsDurabilitySyncMode == "" {
+		f.hlsDurabilitySyncMode = config.HLSDurabilitySyncModeAlways
 	}
 
 	GlobalFactory = f
@@ -88,6 +93,11 @@ func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
 	if f == nil || sc == nil {
 		return nil
 	}
+	scCopy := config.NormalizedRuntimeStreamConfig(*sc)
+	if strings.TrimSpace(scCopy.HLSDurabilitySyncMode) == "" {
+		scCopy.HLSDurabilitySyncMode = f.hlsDurabilitySyncMode
+	}
+	sc = &scCopy
 
 	releaseUID := f.acquireUIDLock(sc.StreamUID)
 	defer releaseUID()
