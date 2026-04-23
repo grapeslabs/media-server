@@ -779,12 +779,26 @@ func ensureOffloadJobsSchema(db *sql.DB) error {
 		return fmt.Errorf("archiveindex: drop legacy pending offload index failed: %w", err)
 	}
 	if _, err := db.Exec(
-		`DELETE FROM offload_jobs
-		  WHERE id NOT IN (
-		      SELECT MIN(id)
-		        FROM offload_jobs
-		       GROUP BY segment_id, target_backend
-		    );`,
+		`WITH ranked AS (
+		     SELECT id,
+		            ROW_NUMBER() OVER (
+		                PARTITION BY segment_id, target_backend
+		                ORDER BY
+		                  CASE state
+		                      WHEN 'completed' THEN 0
+		                      WHEN 'in_progress' THEN 1
+		                      WHEN 'retry_wait' THEN 2
+		                      WHEN 'degraded' THEN 3
+		                      WHEN 'pending' THEN 4
+		                      ELSE 5
+		                  END ASC,
+		                  COALESCE(updated_at, created_at, 0) DESC,
+		                  id DESC
+		            ) AS rn
+		       FROM offload_jobs
+		)
+		DELETE FROM offload_jobs
+		 WHERE id IN (SELECT id FROM ranked WHERE rn > 1);`,
 	); err != nil {
 		return fmt.Errorf("archiveindex: dedupe offload jobs failed: %w", err)
 	}

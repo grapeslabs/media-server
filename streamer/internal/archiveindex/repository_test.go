@@ -1032,6 +1032,95 @@ func TestClaimDueOffloadJobsReclaimsExpiredLease(t *testing.T) {
 	}
 }
 
+func TestRenewOffloadJobLeaseOwnedExtendsExpiry(t *testing.T) {
+	store := openTestStore(t)
+	base := time.Date(2026, 4, 8, 20, 30, 0, 0, time.UTC)
+	segmentID := mustInsertSegment(t, store, SegmentInsert{
+		StartTime:    base,
+		EndTime:      base.Add(2 * time.Second),
+		DurationMS:   2000,
+		RelativePath: "2026/04/08/20/segment_renew_lease.ts",
+	})
+	jobID, err := store.InsertOffloadJob(nil, OffloadJobInsert{
+		SegmentID:     segmentID,
+		TargetBackend: "s3_primary",
+		State:         offloadJobStatePending,
+	})
+	if err != nil {
+		t.Fatalf("InsertOffloadJob() failed: %v", err)
+	}
+	claimed, err := store.ClaimDueOffloadJobs(nil, base, 1, "worker-renew", 30*time.Second)
+	if err != nil {
+		t.Fatalf("ClaimDueOffloadJobs() failed: %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != jobID {
+		t.Fatalf("claimed jobs = %+v, want job id %d", claimed, jobID)
+	}
+
+	renewNow := base.Add(12 * time.Second)
+	wantExpiry := renewNow.Add(2 * time.Minute).UTC()
+	gotExpiry, err := store.RenewOffloadJobLeaseOwned(nil, jobID, claimed[0].LeaseOwner, claimed[0].LeaseToken, renewNow, 2*time.Minute)
+	if err != nil {
+		t.Fatalf("RenewOffloadJobLeaseOwned() failed: %v", err)
+	}
+	if !gotExpiry.Equal(wantExpiry) {
+		t.Fatalf("renew expiry = %v, want %v", gotExpiry, wantExpiry)
+	}
+
+	owner, token, expiry, err := readJobLeaseDetails(t, store, jobID)
+	if err != nil {
+		t.Fatalf("readJobLeaseDetails() failed: %v", err)
+	}
+	if strings.TrimSpace(owner.String) != "worker-renew" {
+		t.Fatalf("lease owner = %q, want worker-renew", owner.String)
+	}
+	if strings.TrimSpace(token.String) != strings.TrimSpace(claimed[0].LeaseToken) {
+		t.Fatalf("lease token = %q, want %q", token.String, claimed[0].LeaseToken)
+	}
+	if !expiry.Valid || expiry.Int64 != wantExpiry.UnixMilli() {
+		t.Fatalf("lease expiry = %v, want %d", expiry, wantExpiry.UnixMilli())
+	}
+}
+
+func TestRenewOffloadJobLeaseOwnedRejectsStaleLease(t *testing.T) {
+	store := openTestStore(t)
+	base := time.Date(2026, 4, 8, 20, 40, 0, 0, time.UTC)
+	segmentID := mustInsertSegment(t, store, SegmentInsert{
+		StartTime:    base,
+		EndTime:      base.Add(2 * time.Second),
+		DurationMS:   2000,
+		RelativePath: "2026/04/08/20/segment_renew_stale.ts",
+	})
+	jobID, err := store.InsertOffloadJob(nil, OffloadJobInsert{
+		SegmentID:     segmentID,
+		TargetBackend: "s3_primary",
+		State:         offloadJobStatePending,
+	})
+	if err != nil {
+		t.Fatalf("InsertOffloadJob() failed: %v", err)
+	}
+	claimed, err := store.ClaimDueOffloadJobs(nil, base, 1, "worker-renew-a", 30*time.Second)
+	if err != nil {
+		t.Fatalf("ClaimDueOffloadJobs(first) failed: %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != jobID {
+		t.Fatalf("first claim jobs = %+v, want job id %d", claimed, jobID)
+	}
+	reclaimedAt := base.Add(40 * time.Second)
+	reclaimed, err := store.ClaimDueOffloadJobs(nil, reclaimedAt, 1, "worker-renew-b", 30*time.Second)
+	if err != nil {
+		t.Fatalf("ClaimDueOffloadJobs(second) failed: %v", err)
+	}
+	if len(reclaimed) != 1 || reclaimed[0].ID != jobID {
+		t.Fatalf("second claim jobs = %+v, want job id %d", reclaimed, jobID)
+	}
+
+	_, err = store.RenewOffloadJobLeaseOwned(nil, jobID, claimed[0].LeaseOwner, claimed[0].LeaseToken, reclaimedAt.Add(5*time.Second), 2*time.Minute)
+	if !errors.Is(err, ErrOffloadJobLeaseStale) {
+		t.Fatalf("stale renew error = %v, want ErrOffloadJobLeaseStale", err)
+	}
+}
+
 func TestMarkOffloadJobTransitionsClearLease(t *testing.T) {
 	store := openTestStore(t)
 	base := time.Date(2026, 4, 8, 21, 0, 0, 0, time.UTC)

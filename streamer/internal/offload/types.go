@@ -28,6 +28,7 @@ type SegmentEnqueuedEvent struct {
 type ArchiveIndexStore interface {
 	ListPendingOffloadJobs(ctx context.Context, now time.Time, limit int) ([]archiveindex.OffloadJobRecord, error)
 	ClaimDueOffloadJobs(ctx context.Context, now time.Time, limit int, leaseOwner string, leaseTTL time.Duration) ([]archiveindex.OffloadJobRecord, error)
+	RenewOffloadJobLeaseOwned(ctx context.Context, jobID int64, leaseOwner string, leaseToken string, now time.Time, leaseTTL time.Duration) (time.Time, error)
 	ListOffloadStatusByBackend(ctx context.Context, now time.Time) ([]archiveindex.OffloadBackendStatus, error)
 	FindSegmentByID(ctx context.Context, segmentID int64) (*archiveindex.SegmentRecord, error)
 	QueryStorageObjectsBySegment(ctx context.Context, segmentID int64) ([]archiveindex.StorageObjectRecord, error)

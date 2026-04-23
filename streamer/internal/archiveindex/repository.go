@@ -651,6 +651,56 @@ func (s *Store) ClaimDueOffloadJobs(ctx context.Context, now time.Time, limit in
 	return out, nil
 }
 
+func (s *Store) RenewOffloadJobLeaseOwned(ctx context.Context, jobID int64, leaseOwner string, leaseToken string, now time.Time, leaseTTL time.Duration) (time.Time, error) {
+	if s == nil || s.db == nil {
+		return time.Time{}, fmt.Errorf("archiveindex: store is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if jobID <= 0 {
+		return time.Time{}, fmt.Errorf("archiveindex: invalid offload job id")
+	}
+	leaseOwner = strings.TrimSpace(leaseOwner)
+	leaseToken = strings.TrimSpace(leaseToken)
+	if leaseOwner == "" || leaseToken == "" {
+		return time.Time{}, fmt.Errorf("archiveindex: renew offload lease requires lease_owner and lease_token")
+	}
+	if leaseTTL <= 0 {
+		return time.Time{}, fmt.Errorf("archiveindex: lease ttl must be positive")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	leaseExpiresAt := now.Add(leaseTTL).UTC()
+
+	res, err := s.db.ExecContext(
+		ctx,
+		`UPDATE offload_jobs
+		    SET lease_expires_at = ?,
+		        updated_at = ?
+		  WHERE id = ?
+		    AND state = ?
+		    AND lease_owner = ?
+		    AND lease_token = ?`,
+		leaseExpiresAt.UnixMilli(),
+		now.Unix(),
+		jobID,
+		offloadJobStateInProgress,
+		leaseOwner,
+		leaseToken,
+	)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("archiveindex: renew offload job lease: %w", err)
+	}
+	if rows, rowsErr := res.RowsAffected(); rowsErr == nil && rows == 0 {
+		return time.Time{}, fmt.Errorf("%w: renew offload lease for job %d", ErrOffloadJobLeaseStale, jobID)
+	}
+	return leaseExpiresAt, nil
+}
+
 func (s *Store) MarkOffloadJobCompleted(ctx context.Context, jobID int64) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("archiveindex: store is nil")
