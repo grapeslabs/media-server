@@ -138,3 +138,18 @@ func TestLocalBackendOpen(t *testing.T) {
 		}
 	})
 }
+
+func TestShouldAttemptHintFallback(t *testing.T) {
+	if !ShouldAttemptHintFallback(ErrNotFound) {
+		t.Fatal("ErrNotFound must allow hint fallback")
+	}
+	if !ShouldAttemptHintFallback(Retryable(errors.New("transient io"))) {
+		t.Fatal("retryable errors must allow hint fallback")
+	}
+	if ShouldAttemptHintFallback(ErrInvalidPath) {
+		t.Fatal("invalid path must not allow hint fallback")
+	}
+	if ShouldAttemptHintFallback(errors.New("permission denied")) {
+		t.Fatal("non-retryable errors must not allow hint fallback")
+	}
+}

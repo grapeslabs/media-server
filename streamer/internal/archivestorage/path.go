@@ -20,16 +20,16 @@ func ResolvePathWithinOutput(outputDir string, relPath string) (string, error) {
 
 	rawRel := strings.TrimSpace(relPath)
 	if rawRel == "" {
-		return "", fmt.Errorf("empty path")
+		return "", fmt.Errorf("%w: empty path", ErrInvalidPath)
 	}
 	normalizedRel := strings.ReplaceAll(rawRel, "\\", "/")
 	if strings.HasPrefix(normalizedRel, "/") {
-		return "", fmt.Errorf("absolute path is forbidden")
+		return "", fmt.Errorf("%w: absolute path is forbidden", ErrInvalidPath)
 	}
 
 	cleanRel := filepath.Clean(filepath.FromSlash(normalizedRel))
 	if cleanRel == "." || cleanRel == ".." || filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("forbidden")
+		return "", fmt.Errorf("%w: forbidden traversal", ErrInvalidPath)
 	}
 
 	fullPath := filepath.Join(baseAbs, cleanRel)
@@ -38,7 +38,7 @@ func ResolvePathWithinOutput(outputDir string, relPath string) (string, error) {
 		return "", fmt.Errorf("resolve full path: %w", err)
 	}
 	if fullAbs != baseAbs && !strings.HasPrefix(fullAbs, baseAbs+string(os.PathSeparator)) {
-		return "", fmt.Errorf("forbidden")
+		return "", fmt.Errorf("%w: path escapes output dir", ErrInvalidPath)
 	}
 	return fullAbs, nil
 }
@@ -46,10 +46,10 @@ func ResolvePathWithinOutput(outputDir string, relPath string) (string, error) {
 func ResolveLocalSegmentPath(outputDir string, relPath string) (string, error) {
 	rel := strings.TrimSpace(relPath)
 	if rel == "" {
-		return "", fmt.Errorf("empty path")
+		return "", fmt.Errorf("%w: empty path", ErrInvalidPath)
 	}
 	if !strings.HasSuffix(strings.ToLower(rel), ".ts") {
-		return "", fmt.Errorf("only .ts allowed")
+		return "", fmt.Errorf("%w: only .ts allowed", ErrInvalidPath)
 	}
 	return ResolvePathWithinOutput(outputDir, rel)
 }

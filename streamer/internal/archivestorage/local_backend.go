@@ -1,6 +1,7 @@
 package archivestorage
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -42,13 +43,22 @@ func (b *LocalBackend) Open(sc *config.StreamConfig, ref ObjectRef) (*SegmentObj
 		if os.IsNotExist(err) {
 			return nil, ErrNotFound
 		}
-		return nil, err
+		if errors.Is(err, os.ErrPermission) {
+			return nil, err
+		}
+		return nil, Retryable(err)
 	}
 
 	info, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return nil, err
+		if os.IsNotExist(err) {
+			return nil, ErrNotFound
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return nil, err
+		}
+		return nil, Retryable(err)
 	}
 	if info.IsDir() {
 		_ = f.Close()

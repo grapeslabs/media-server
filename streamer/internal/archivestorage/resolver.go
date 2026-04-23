@@ -47,9 +47,18 @@ func (r *Resolver) OpenSegmentWithHints(sc *config.StreamConfig, request OpenReq
 	}
 
 	var firstErr error
-
-	if obj, err := r.tryOpen(sc, r.local, ref, &firstErr); obj != nil || err != nil {
-		return obj, err
+	if r.local != nil {
+		obj, err := r.local.Open(sc, ref)
+		if err == nil {
+			return obj, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			wrappedErr := fmt.Errorf("%s backend: %w", r.local.Name(), err)
+			if !ShouldAttemptHintFallback(err) {
+				return nil, wrappedErr
+			}
+			firstErr = wrappedErr
+		}
 	}
 
 	hints := sanitizeHints(request.Hints)

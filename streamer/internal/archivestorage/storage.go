@@ -10,6 +10,7 @@ import (
 )
 
 var ErrNotFound = errors.New("segment not found")
+var ErrInvalidPath = errors.New("invalid segment path")
 
 var maxRemoteOpenReadBytes int64 = 256 * 1024 * 1024
 
@@ -63,6 +64,21 @@ func IsRetryable(err error) bool {
 		return marked.Retryable()
 	}
 	return false
+}
+
+// ShouldAttemptHintFallback returns true when it is safe to attempt remote-hinted
+// fallback after a primary open failure.
+func ShouldAttemptHintFallback(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrNotFound) {
+		return true
+	}
+	if errors.Is(err, ErrInvalidPath) {
+		return false
+	}
+	return IsRetryable(err)
 }
 
 func readRemotePayloadBounded(r io.Reader) ([]byte, error) {
