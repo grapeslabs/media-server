@@ -142,6 +142,7 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 	rs.reconnectCtl.noteFailure(now)
 	rs.recoveryAttempts++
 	hardReconnect := hardRequested || rs.reconnectCtl.shouldHardReconnect()
+	rs.r.markArchiveGapPending()
 
 	if hardReconnect {
 		logging.Warnf(

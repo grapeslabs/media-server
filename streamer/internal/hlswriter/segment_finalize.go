@@ -14,6 +14,56 @@ import (
 	"videostream/internal/logging"
 )
 
+const archiveReconnectGapMin = time.Second
+
+func normalizeArchiveObservedStart(segmentStart time.Time, fallback time.Time, durationMS int64) time.Time {
+	if !segmentStart.IsZero() {
+		return segmentStart.UTC()
+	}
+	if durationMS <= 0 {
+		durationMS = 1
+	}
+	return fallback.UTC().Add(-time.Duration(durationMS) * time.Millisecond)
+}
+
+func resolveStableArchiveInterval(
+	idx *archiveindex.Store,
+	state *SegmentState,
+	observedStart time.Time,
+	durationMS int64,
+) (start time.Time, end time.Time, gapApplied bool) {
+	if durationMS <= 0 {
+		durationMS = 1
+	}
+	start = observedStart.UTC()
+	if start.IsZero() {
+		start = time.Now().UTC()
+	}
+
+	if idx != nil {
+		latest, err := idx.QueryLatestSegments(context.Background(), 1)
+		if err != nil {
+			logging.Warnf("archive.index.timeline_query_err: err=%v", err)
+		} else if len(latest) > 0 {
+			prevEnd := latest[len(latest)-1].EndTime.UTC()
+			start = prevEnd
+			if state != nil && state.ArchiveGapPending && observedStart.After(prevEnd) {
+				gap := observedStart.Sub(prevEnd)
+				if gap >= archiveReconnectGapMin {
+					start = observedStart.UTC()
+					gapApplied = true
+				}
+			}
+		}
+	}
+
+	end = start.Add(time.Duration(durationMS) * time.Millisecond)
+	if !end.After(start) {
+		end = start.Add(time.Millisecond)
+	}
+	return start, end, gapApplied
+}
+
 func resetRejectedSegmentState(state *SegmentState, resetStartPTS bool, resetVideoStartFlags bool) {
 	if state == nil {
 		return
@@ -140,11 +190,9 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 		if durationMS <= 0 {
 			durationMS = 1
 		}
-		segmentStart := state.SegmentStartTime
-		if segmentStart.IsZero() {
-			segmentStart = publishedAt.Add(-time.Duration(durationMS) * time.Millisecond)
-		}
-		segmentEnd := segmentStart.Add(time.Duration(durationMS) * time.Millisecond)
+		observedStart := normalizeArchiveObservedStart(state.SegmentStartTime, publishedAt, durationMS)
+		segmentStart, segmentEnd, gapApplied := resolveStableArchiveInterval(idx, state, observedStart, durationMS)
+		state.ArchiveGapPending = false
 
 		if idx != nil {
 			targetBackend := strings.TrimSpace(sc.ArchiveOffloadBackend)
@@ -160,6 +208,10 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 			if err != nil {
 				logging.Errorf("archive.index.write_err: uid=%s path=%s err=%v", sc.StreamUID, relPath, err)
 			} else {
+				if gapApplied {
+					logging.Infof("archive.timeline.gap_applied uid=%s gap_start=%s segment=%s",
+						sc.StreamUID, segmentStart.Format(time.RFC3339Nano), relPath)
+				}
 				if targetBackend != "" {
 					NotifyOffloadSegmentEnqueued(OffloadSegmentEnqueuedEvent{
 						StreamUID:     sc.StreamUID,
