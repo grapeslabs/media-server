@@ -26,6 +26,7 @@ type PacketWithGen = streamstate.PacketWithGen
 
 // StreamRunner manages the overall lifecycle and processing for a single input URL.
 type StreamRunner struct {
+	runtime          runnerRuntimeContainer
 	IFC              *astiav.FormatContext
 	Streams          map[int]*StreamState
 	GStream          *gortsplib.ServerStream

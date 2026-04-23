@@ -150,6 +150,8 @@ func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode)
 }
 
 func normalizeForAPI(sc config.StreamConfig, baseArchiveDir string, knownBackends map[string]struct{}) (config.StreamConfig, error) {
+	config.NormalizeRuntimeStreamConfig(&sc)
+
 	baseArchiveDir = strings.TrimSpace(baseArchiveDir)
 	if baseArchiveDir == "" {
 		baseArchiveDir = "/var/www"
@@ -170,7 +172,6 @@ func normalizeForAPI(sc config.StreamConfig, baseArchiveDir string, knownBackend
 		return config.StreamConfig{}, errors.New("invalid input_url format")
 	}
 
-	sc.ArchiveOffloadBackend = strings.TrimSpace(sc.ArchiveOffloadBackend)
 	if sc.ArchiveLocalRetentionHours < 0 {
 		return config.StreamConfig{}, errors.New("archive_local_retention_hours must be >= 0")
 	}
