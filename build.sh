@@ -6,15 +6,26 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 GO_VERSION="1.25.5"
 FFMPEG_VERSION="8.0.1"
 GO_TARBALL="go${GO_VERSION}.linux-amd64.tar.gz"
-GO_URL="https://go.dev/dl/${GO_TARBALL}"
+GO_URLS=(
+  "https://go.dev/dl/${GO_TARBALL}"
+  "https://dl.google.com/go/${GO_TARBALL}"
+  "https://storage.googleapis.com/golang/${GO_TARBALL}"
+)
 FFMPEG_TARBALL="ffmpeg-${FFMPEG_VERSION}.tar.xz"
-FFMPEG_URL="https://ffmpeg.org/releases/${FFMPEG_TARBALL}"
+FFMPEG_URLS=(
+  "https://ffmpeg.org/releases/${FFMPEG_TARBALL}"
+  "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n${FFMPEG_VERSION}.tar.gz"
+  "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n${FFMPEG_VERSION}"
+)
 BUILD_DIR="/tmp/media_server_build"
 
 if [[ "$(uname -s)" != "Linux" ]]; then
   echo "This script is for Linux only."
   exit 1
 fi
+
+# Ensure admin binaries like ldconfig are reachable in non-login shells.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
 
 SUDO=""
 if [[ "${EUID}" -ne 0 ]]; then
@@ -41,10 +52,158 @@ need_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+resolve_ldconfig() {
+  local candidate=""
+  if candidate="$(command -v ldconfig 2>/dev/null)"; then
+    if [[ -x "${candidate}" ]]; then
+      echo "${candidate}"
+      return 0
+    fi
+  fi
+  for candidate in /usr/sbin/ldconfig /sbin/ldconfig; do
+    if [[ -x "${candidate}" ]]; then
+      echo "${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+fetch_curl() {
+  local url="$1"
+  local out="$2"
+  curl --fail --location --silent --show-error \
+    --connect-timeout 10 --retry 5 --retry-delay 2 --retry-all-errors \
+    "$url" -o "$out"
+}
+
+fetch_wget() {
+  local url="$1"
+  local out="$2"
+  wget --tries=5 --timeout=30 -O "$out" "$url"
+}
+
 fetch() {
   local url="$1"
   local out="$2"
-  curl -fsSL "$url" -o "$out"
+
+  if need_cmd curl; then
+    if fetch_curl "$url" "$out" 2>/dev/null; then
+      return 0
+    fi
+    if curl -4 --fail --location --silent --show-error \
+      --connect-timeout 10 --retry 5 --retry-delay 2 --retry-all-errors \
+      "$url" -o "$out" 2>/dev/null; then
+      return 0
+    fi
+  fi
+
+  if need_cmd wget; then
+    if fetch_wget "$url" "$out" >/dev/null 2>&1; then
+      return 0
+    fi
+    if wget -4 --tries=5 --timeout=30 -O "$out" "$url" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+
+  return 1
+}
+
+fetch_any() {
+  local out="$1"
+  shift
+  local url=""
+
+  for url in "$@"; do
+    [[ -n "${url}" ]] || continue
+    echo "Downloading from ${url}..."
+    if fetch "${url}" "${out}"; then
+      return 0
+    fi
+    echo "Download failed from ${url}."
+  done
+
+  return 1
+}
+
+APT_OPTS=()
+APT_SOURCE_FILE=""
+
+cleanup_tmp_apt_sources() {
+  if [[ -n "${APT_SOURCE_FILE}" && -f "${APT_SOURCE_FILE}" ]]; then
+    rm -f "${APT_SOURCE_FILE}"
+  fi
+}
+
+prepare_official_apt_sources() {
+  if [[ ! -r /etc/os-release ]]; then
+    return 1
+  fi
+
+  local distro_id=""
+  local distro_codename=""
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  distro_id="${ID:-}"
+  distro_codename="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
+
+  if [[ -z "${distro_codename}" ]]; then
+    return 1
+  fi
+
+  APT_SOURCE_FILE="$(mktemp)"
+
+  case "${distro_id}" in
+    debian)
+      cat >"${APT_SOURCE_FILE}" <<EOF
+deb http://deb.debian.org/debian ${distro_codename} main contrib non-free non-free-firmware
+deb http://deb.debian.org/debian ${distro_codename}-updates main contrib non-free non-free-firmware
+deb http://security.debian.org/debian-security ${distro_codename}-security main contrib non-free non-free-firmware
+EOF
+      ;;
+    ubuntu)
+      cat >"${APT_SOURCE_FILE}" <<EOF
+deb http://archive.ubuntu.com/ubuntu ${distro_codename} main restricted universe multiverse
+deb http://archive.ubuntu.com/ubuntu ${distro_codename}-updates main restricted universe multiverse
+deb http://archive.ubuntu.com/ubuntu ${distro_codename}-backports main restricted universe multiverse
+deb http://security.ubuntu.com/ubuntu ${distro_codename}-security main restricted universe multiverse
+EOF
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+
+  return 0
+}
+
+apt_update_prepare() {
+  trap cleanup_tmp_apt_sources EXIT
+
+  if run_root apt-get update; then
+    return 0
+  fi
+
+  echo "apt-get update failed. Retrying with IPv4..."
+  if run_root apt-get -o Acquire::ForceIPv4=true update; then
+    APT_OPTS=(-o Acquire::ForceIPv4=true)
+    return 0
+  fi
+
+  echo "apt-get update still failing. Retrying with temporary official distro repositories..."
+  if ! prepare_official_apt_sources; then
+    echo "Failed to prepare fallback apt sources from /etc/os-release."
+    return 1
+  fi
+
+  APT_OPTS=(
+    -o Acquire::ForceIPv4=true
+    -o Dir::Etc::sourcelist="${APT_SOURCE_FILE}"
+    -o Dir::Etc::sourceparts=-
+    -o APT::Get::List-Cleanup=0
+  )
+  run_root apt-get "${APT_OPTS[@]}" update
 }
 
 if ! need_cmd apt-get; then
@@ -52,13 +211,64 @@ if ! need_cmd apt-get; then
   exit 1
 fi
 
-run_root apt-get update
-run_root_env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-  build-essential git yasm pkg-config curl ca-certificates xz-utils \
+if [[ -n "${GO_DOWNLOAD_URLS:-}" ]]; then
+  GO_URLS=()
+  while IFS= read -r url; do
+    url="${url#"${url%%[![:space:]]*}"}"
+    url="${url%"${url##*[![:space:]]}"}"
+    if [[ -n "${url}" ]]; then
+      GO_URLS+=("${url}")
+    fi
+  done < <(printf '%s' "${GO_DOWNLOAD_URLS}" | tr ',' '\n')
+fi
+
+if [[ "${#GO_URLS[@]}" -eq 0 ]]; then
+  echo "No Go download URLs configured. Set GO_DOWNLOAD_URLS or use default mirrors."
+  exit 1
+fi
+
+if [[ -n "${FFMPEG_DOWNLOAD_URLS:-}" ]]; then
+  FFMPEG_URLS=()
+  while IFS= read -r url; do
+    url="${url#"${url%%[![:space:]]*}"}"
+    url="${url%"${url##*[![:space:]]}"}"
+    if [[ -n "${url}" ]]; then
+      FFMPEG_URLS+=("${url}")
+    fi
+  done < <(printf '%s' "${FFMPEG_DOWNLOAD_URLS}" | tr ',' '\n')
+fi
+
+if [[ "${#FFMPEG_URLS[@]}" -eq 0 ]]; then
+  echo "No FFmpeg download URLs configured. Set FFMPEG_DOWNLOAD_URLS or use default mirrors."
+  exit 1
+fi
+
+if ! apt_update_prepare; then
+  echo "apt-get update failed in all modes."
+  exit 1
+fi
+run_root_env DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y \
+  build-essential git nasm yasm pkg-config curl wget ca-certificates xz-utils libc-bin \
   libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
   libx264-dev libx265-dev libnuma-dev libvpx-dev libmp3lame-dev \
   libopus-dev libdav1d-dev libaom-dev libsrt-openssl-dev libshaderc-dev libass-dev \
   libva-dev libvdpau-dev libwebp-dev libxml2-dev zlib1g-dev
+
+if ! need_cmd nasm; then
+  echo "nasm is required for ffmpeg x86 assembly build, but it was not found after install."
+  exit 1
+fi
+
+LDCONFIG_BIN="$(resolve_ldconfig || true)"
+if [[ -z "${LDCONFIG_BIN}" ]]; then
+  echo "ldconfig not found in PATH; retrying after libc-bin install..."
+  run_root_env DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y libc-bin
+  LDCONFIG_BIN="$(resolve_ldconfig || true)"
+fi
+if [[ -z "${LDCONFIG_BIN}" ]]; then
+  echo "ldconfig not found. Expected /usr/sbin/ldconfig or /sbin/ldconfig."
+  exit 1
+fi
 
 mkdir -p "$BUILD_DIR"
 
@@ -79,7 +289,11 @@ fi
 
 if [[ "${GO_OK}" -ne 1 ]]; then
   echo "Installing Go ${GO_VERSION}..."
-  fetch "${GO_URL}" "${BUILD_DIR}/${GO_TARBALL}"
+  if ! fetch_any "${BUILD_DIR}/${GO_TARBALL}" "${GO_URLS[@]}"; then
+    echo "Failed to download ${GO_TARBALL} from all configured mirrors."
+    printf 'Tried URL: %s\n' "${GO_URLS[@]}"
+    exit 1
+  fi
   run_root rm -rf /usr/local/go
   run_root tar -C /usr/local -xzf "${BUILD_DIR}/${GO_TARBALL}"
 fi
@@ -103,12 +317,17 @@ if [[ "${FFMPEG_OK}" -ne 1 ]]; then
   echo "Building ffmpeg ${FFMPEG_VERSION}..."
   run_root rm -rf /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/local/bin/ffplay
   run_root rm -rf /usr/local/lib/libav* /usr/local/include/libav* /usr/local/lib/pkgconfig/libav*
-  run_root ldconfig
+  run_root "${LDCONFIG_BIN}"
 
-  fetch "${FFMPEG_URL}" "${BUILD_DIR}/${FFMPEG_TARBALL}"
-  rm -rf "${BUILD_DIR}/ffmpeg-${FFMPEG_VERSION}"
-  tar -C "${BUILD_DIR}" -xf "${BUILD_DIR}/${FFMPEG_TARBALL}"
-  pushd "${BUILD_DIR}/ffmpeg-${FFMPEG_VERSION}" >/dev/null
+  if ! fetch_any "${BUILD_DIR}/${FFMPEG_TARBALL}" "${FFMPEG_URLS[@]}"; then
+    echo "Failed to download FFmpeg source from all configured mirrors."
+    printf 'Tried URL: %s\n' "${FFMPEG_URLS[@]}"
+    exit 1
+  fi
+  rm -rf "${BUILD_DIR}/ffmpeg-src"
+  mkdir -p "${BUILD_DIR}/ffmpeg-src"
+  tar -C "${BUILD_DIR}/ffmpeg-src" --strip-components=1 -xf "${BUILD_DIR}/${FFMPEG_TARBALL}"
+  pushd "${BUILD_DIR}/ffmpeg-src" >/dev/null
   ./configure --prefix=/usr/local --enable-gpl \
     --enable-libx264 --enable-libx265 \
     --enable-libmp3lame --enable-libopus --enable-libdav1d --enable-libaom \
@@ -116,7 +335,7 @@ if [[ "${FFMPEG_OK}" -ne 1 ]]; then
     --enable-shared --disable-static --disable-doc --disable-debug --enable-pic
   make -j"$(nproc)"
   run_root make install
-  run_root ldconfig
+  run_root "${LDCONFIG_BIN}"
   popd >/dev/null
 fi
 
