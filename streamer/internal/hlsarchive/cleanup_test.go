@@ -263,8 +263,8 @@ func TestCleanupArchiveRejectsUnsafePath(t *testing.T) {
 	}
 
 	got := sortedSegmentPaths(t, idx, now)
-	if len(got) != 0 {
-		t.Fatalf("remaining index rows = %v, want none", got)
+	if len(got) != 1 || got[0] != unsafeRel {
+		t.Fatalf("remaining index rows = %v, want [%s]", got, unsafeRel)
 	}
 }
 
@@ -393,11 +393,11 @@ func TestCleanupArchiveRemoteDeleteRetryCapEmitsOrphanMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FindSegmentByID(after cap) failed: %v", err)
 	}
-	if segmentRow != nil {
-		t.Fatal("segment metadata must be finalized after retry cap")
+	if segmentRow == nil {
+		t.Fatal("segment metadata must stay for reconciliation after retry cap")
 	}
-	if _, err := os.Stat(localPath); !os.IsNotExist(err) {
-		t.Fatalf("local payload must be removed after retry cap finalization, err=%v", err)
+	if _, err := os.Stat(localPath); err != nil {
+		t.Fatalf("local payload must stay while remote delete remains unresolved, err=%v", err)
 	}
 
 	orphanPrefix := cleanupOrphanMarkerPrefix(archiveindex.SegmentRecord{
@@ -425,6 +425,20 @@ func TestCleanupArchiveRemoteDeleteRetryCapEmitsOrphanMarker(t *testing.T) {
 	}
 	if orphanCount != 1 {
 		t.Fatalf("orphan marker count = %d, want 1", orphanCount)
+	}
+
+	remote.deleteFn = nil
+	CleanupArchive(sc, 2)
+
+	segmentRow, err = idx.FindSegmentByID(nil, segmentID)
+	if err != nil {
+		t.Fatalf("FindSegmentByID(after reconcile) failed: %v", err)
+	}
+	if segmentRow != nil {
+		t.Fatal("segment metadata must be finalized after remote delete eventually succeeds")
+	}
+	if _, err := os.Stat(localPath); !os.IsNotExist(err) {
+		t.Fatalf("local payload must be removed after successful reconciliation, err=%v", err)
 	}
 }
 
@@ -478,6 +492,14 @@ func TestCleanupArchiveWarnsExpiredBeforeOffloadComplete(t *testing.T) {
 	}
 	if !strings.Contains(logText, "last_error=network unavailable") {
 		t.Fatalf("warning log must include last_error, got:\n%s", logText)
+	}
+
+	segmentRow, err := idx.FindSegmentByID(nil, segmentID)
+	if err != nil {
+		t.Fatalf("FindSegmentByID() failed: %v", err)
+	}
+	if segmentRow == nil {
+		t.Fatal("segment metadata must remain while offload is incomplete and remote is unverified")
 	}
 }
 

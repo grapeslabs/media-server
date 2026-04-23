@@ -67,12 +67,14 @@ Cleanup order is payload-first:
 2. Delete local payload (if present).
 3. Finalize metadata rows last.
 
-If remote deletion keeps failing, the system records an `orphan_remote` marker and finalizes metadata so cleanup cannot stall forever.
+If remote deletion keeps failing, the system records an `orphan_remote` marker and keeps metadata for later reconciliation attempts.
 
 ## Reliability Guarantees
 
 - Restart-safe offload leases prevent duplicate active processing of the same job.
 - Stale `in_progress` jobs are reclaimed automatically after lease timeout.
+- Long-running uploads renew active leases with heartbeat updates.
+- If a stale lease is detected after a verified upload, the dispatcher runs reconciliation before giving up.
 - Upload completion is verified before metadata transitions to remote-available.
 - SFTP/FTP uploads use temp object + rename to avoid exposing partial files.
 - Local copy is never removed before remote verification passes.

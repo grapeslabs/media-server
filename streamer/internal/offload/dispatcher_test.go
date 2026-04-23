@@ -696,6 +696,7 @@ type fakeIndexStore struct {
 	retryCalls               int
 	failureCalls             int
 	statusSummaryCalls       int
+	renewLeaseCalls          int
 	failureReason            map[int64]string
 	claimCallsLog            []fakeClaimCall
 	retryCallsLog            []fakeRetryCall
@@ -821,6 +822,35 @@ func (s *fakeIndexStore) ClaimDueOffloadJobs(_ context.Context, now time.Time, l
 	}
 	s.claimCallsLog = append(s.claimCallsLog, call)
 	return out, nil
+}
+
+func (s *fakeIndexStore) RenewOffloadJobLeaseOwned(_ context.Context, jobID int64, leaseOwner string, leaseToken string, now time.Time, leaseTTL time.Duration) (time.Time, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.renewLeaseCalls++
+
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	if leaseTTL <= 0 {
+		return time.Time{}, errors.New("invalid lease ttl")
+	}
+	idx, ok := s.findJobIndexLocked(jobID)
+	if !ok {
+		return time.Time{}, archiveindex.ErrOffloadJobLeaseStale
+	}
+	job := &s.jobs[idx]
+	if strings.TrimSpace(job.State) != "in_progress" ||
+		strings.TrimSpace(job.LeaseOwner) != strings.TrimSpace(leaseOwner) ||
+		strings.TrimSpace(job.LeaseToken) != strings.TrimSpace(leaseToken) {
+		return time.Time{}, archiveindex.ErrOffloadJobLeaseStale
+	}
+	exp := now.Add(leaseTTL).UTC()
+	job.LeaseExpiresAt = &exp
+	job.UpdatedAt = now
+	return exp, nil
 }
 
 func (s *fakeIndexStore) FindSegmentByID(_ context.Context, segmentID int64) (*archiveindex.SegmentRecord, error) {
@@ -1039,6 +1069,12 @@ func (s *fakeIndexStore) ClaimCalls() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.claimCalls
+}
+
+func (s *fakeIndexStore) RenewLeaseCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.renewLeaseCalls
 }
 
 func (s *fakeIndexStore) CommitCalls() int {

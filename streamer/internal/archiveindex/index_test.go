@@ -450,6 +450,110 @@ func TestOpenMigratesBackendTypeToBackendName(t *testing.T) {
 	}
 }
 
+func TestOpenDedupeOffloadJobsKeepsBestStateAndLatestUpdate(t *testing.T) {
+	outputDir := t.TempDir()
+	dbPath := filepath.Join(outputDir, dbFileName)
+
+	legacyDB, err := sql.Open(sqliteDriverName, dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db failed: %v", err)
+	}
+	start := time.Date(2026, 4, 9, 9, 0, 0, 0, time.UTC).UnixMilli()
+	end := time.Date(2026, 4, 9, 9, 0, 2, 0, time.UTC).UnixMilli()
+	if _, err := legacyDB.Exec(`CREATE TABLE segments (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		start_time    INTEGER NOT NULL,
+		end_time      INTEGER NOT NULL,
+		duration_ms   INTEGER NOT NULL,
+		discontinuity INTEGER NOT NULL DEFAULT 0,
+		relative_path TEXT    NOT NULL,
+		size_bytes    INTEGER NOT NULL DEFAULT 0,
+		storage_state TEXT    NOT NULL DEFAULT 'local',
+		created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+	);`); err != nil {
+		t.Fatalf("legacy create segments failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(`CREATE TABLE offload_jobs (
+		id               INTEGER PRIMARY KEY AUTOINCREMENT,
+		segment_id       INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+		target_backend   TEXT    NOT NULL,
+		state            TEXT    NOT NULL DEFAULT 'pending',
+		attempts         INTEGER NOT NULL DEFAULT 0,
+		last_error       TEXT,
+		created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+		next_retry_at    INTEGER,
+		lease_owner      TEXT,
+		lease_token      TEXT,
+		lease_expires_at INTEGER,
+		updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+	);`); err != nil {
+		t.Fatalf("legacy create offload_jobs failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(`INSERT INTO segments(id, start_time, end_time, duration_ms, discontinuity, relative_path, size_bytes, storage_state)
+		VALUES(1, ?, ?, 2000, 0, '2026/04/09/09/segment_1.ts', 100, 'local'),
+		      (2, ?, ?, 2000, 0, '2026/04/09/09/segment_2.ts', 100, 'local')`,
+		start, end, start+3000, end+3000,
+	); err != nil {
+		t.Fatalf("legacy insert segments failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(`INSERT INTO offload_jobs(segment_id, target_backend, state, attempts, updated_at)
+		VALUES
+		  (1, 'archive-s3', 'pending',   0, 200),
+		  (1, 'archive-s3', 'completed', 1, 100),
+		  (2, 'archive-s3', 'pending',   0, 101),
+		  (2, 'archive-s3', 'pending',   1, 305)`); err != nil {
+		t.Fatalf("legacy insert duplicate offload jobs failed: %v", err)
+	}
+	if err := legacyDB.Close(); err != nil {
+		t.Fatalf("legacy close failed: %v", err)
+	}
+
+	store, err := Open(outputDir)
+	if err != nil {
+		t.Fatalf("Open() failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := store.Close(); closeErr != nil {
+			t.Fatalf("Close() failed: %v", closeErr)
+		}
+	})
+
+	rows, err := store.db.Query(`SELECT segment_id, target_backend, state, attempts, updated_at
+		FROM offload_jobs ORDER BY segment_id ASC`)
+	if err != nil {
+		t.Fatalf("query deduped offload_jobs failed: %v", err)
+	}
+	defer rows.Close()
+
+	type row struct {
+		segmentID int64
+		backend   string
+		state     string
+		attempts  int
+		updatedAt int64
+	}
+	var got []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.segmentID, &r.backend, &r.state, &r.attempts, &r.updatedAt); err != nil {
+			t.Fatalf("scan deduped row failed: %v", err)
+		}
+		got = append(got, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate deduped rows failed: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("deduped rows = %d, want 2", len(got))
+	}
+	if got[0].segmentID != 1 || got[0].state != offloadJobStateCompleted {
+		t.Fatalf("segment 1 row = %+v, want completed row", got[0])
+	}
+	if got[1].segmentID != 2 || got[1].updatedAt != 305 {
+		t.Fatalf("segment 2 row = %+v, want latest updated_at row", got[1])
+	}
+}
+
 func TestFindSegmentByRelativePath(t *testing.T) {
 	store := openTestStore(t)
 	start := time.Date(2026, 4, 7, 16, 0, 0, 0, time.UTC)

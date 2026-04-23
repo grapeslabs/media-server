@@ -20,6 +20,8 @@ import (
 const defaultLeaseTTL = 10 * time.Minute
 const storageObjectStateActive = "active"
 const maxClaimBatchPerStream = 8
+const minLeaseHeartbeatInterval = 50 * time.Millisecond
+const maxLeaseHeartbeatInterval = 30 * time.Second
 
 var dispatcherLeaseCounter uint64
 
@@ -43,11 +45,12 @@ type Dispatcher struct {
 
 	notifyCh chan SegmentEnqueuedEvent
 	workCh   chan string
-	doneCh   chan string
+	doneCh   chan workerDoneEvent
 	stopCh   chan struct{}
 
 	stopOnce sync.Once
 	runWG    sync.WaitGroup
+	stopDone sync.Once
 
 	statsMu       sync.Mutex
 	intervalStats map[string]backendIntervalStats
@@ -56,6 +59,17 @@ type Dispatcher struct {
 type backendIntervalStats struct {
 	Completed int
 	Failed    int
+}
+
+type workerDoneEvent struct {
+	key     string
+	requeue bool
+}
+
+type leaseHeartbeat struct {
+	stopCh chan struct{}
+	doneCh chan struct{}
+	stale  atomic.Bool
 }
 
 func NewDispatcher(backends []archivestorage.WritableBackend, opts DispatcherOptions) (*Dispatcher, error) {
@@ -143,7 +157,7 @@ func NewDispatcher(backends []archivestorage.WritableBackend, opts DispatcherOpt
 		schedule:        make(map[string]*streamScheduleState),
 		notifyCh:        make(chan SegmentEnqueuedEvent, eventQueue),
 		workCh:          make(chan string, workerCount),
-		doneCh:          make(chan string, workerCount),
+		doneCh:          make(chan workerDoneEvent, workerCount),
 		stopCh:          make(chan struct{}),
 		intervalStats:   make(map[string]backendIntervalStats),
 	}, nil
@@ -244,14 +258,31 @@ func (d *Dispatcher) Stop(timeout time.Duration) error {
 
 	if timeout <= 0 {
 		<-done
+		d.finalizeStopped()
 		return nil
 	}
 	select {
 	case <-done:
+		d.finalizeStopped()
 		return nil
 	case <-time.After(timeout):
 		return fmt.Errorf("offload: dispatcher graceful drain timed out after %s", timeout)
 	}
+}
+
+func (d *Dispatcher) finalizeStopped() {
+	if d == nil {
+		return
+	}
+	d.stopDone.Do(func() {
+		for backendName, slot := range d.backendSlots {
+			if slot == nil {
+				continue
+			}
+			close(slot)
+			d.backendSlots[backendName] = nil
+		}
+	})
 }
 
 func (d *Dispatcher) NotifySegmentEnqueued(event SegmentEnqueuedEvent) {
@@ -269,7 +300,15 @@ func (d *Dispatcher) NotifySegmentEnqueued(event SegmentEnqueuedEvent) {
 	case <-d.stopCh:
 		return
 	case d.notifyCh <- event:
+		return
 	default:
+		go func(ev SegmentEnqueuedEvent) {
+			select {
+			case <-d.stopCh:
+				return
+			case d.notifyCh <- ev:
+			}
+		}(event)
 	}
 }
 
@@ -304,10 +343,13 @@ func (d *Dispatcher) runScheduler() {
 			d.enqueueStream(event, &queue)
 		case <-sweepCh:
 			d.enqueueAllStreams(&queue)
-		case key := <-d.doneCh:
+		case done := <-d.doneCh:
 			d.mu.Lock()
-			if state, ok := d.schedule[key]; ok {
+			if state, ok := d.schedule[done.key]; ok {
 				state.running = false
+			}
+			if done.requeue {
+				d.enqueueStreamKeyLocked(done.key, "", &queue)
 			}
 			d.mu.Unlock()
 		}
@@ -384,9 +426,9 @@ func (d *Dispatcher) dispatchQueued(queue *[]string) {
 func (d *Dispatcher) runWorker() {
 	defer d.runWG.Done()
 	for key := range d.workCh {
-		d.executeStream(key)
+		requeue := d.executeStream(key)
 		select {
-		case d.doneCh <- key:
+		case d.doneCh <- workerDoneEvent{key: key, requeue: requeue}:
 		case <-d.stopCh:
 			return
 		}
@@ -409,16 +451,16 @@ func (d *Dispatcher) runSummary() {
 	}
 }
 
-func (d *Dispatcher) executeStream(key string) {
+func (d *Dispatcher) executeStream(key string) bool {
 	if d.isStopping() {
-		return
+		return false
 	}
 
 	d.mu.Lock()
 	registration, ok := d.streams[key]
 	d.mu.Unlock()
 	if !ok {
-		return
+		return false
 	}
 
 	store, err := d.acquireStore(registration.config.OutputDir)
@@ -428,7 +470,7 @@ func (d *Dispatcher) executeStream(key string) {
 			registration.config.OutputDir,
 			err,
 		)
-		return
+		return false
 	}
 	defer func() {
 		_ = d.releaseStore(registration.config.OutputDir)
@@ -436,9 +478,10 @@ func (d *Dispatcher) executeStream(key string) {
 
 	now := d.now().UTC()
 	processed := 0
+	requeue := false
 	for {
 		if d.isStopping() {
-			return
+			return false
 		}
 
 		claimLimit := d.claimBatchLimit(processed)
@@ -455,7 +498,7 @@ func (d *Dispatcher) executeStream(key string) {
 				claimLimit,
 				claimErr,
 			)
-			return
+			return false
 		}
 		if len(jobs) == 0 {
 			break
@@ -463,11 +506,12 @@ func (d *Dispatcher) executeStream(key string) {
 
 		for i := range jobs {
 			if d.isStopping() {
-				return
+				return false
 			}
 			d.executeJob(store, registration.config, jobs[i])
 			processed++
 			if d.pendingLimit > 0 && processed >= d.pendingLimit {
+				requeue = true
 				break
 			}
 		}
@@ -477,9 +521,10 @@ func (d *Dispatcher) executeStream(key string) {
 	}
 
 	if d.isStopping() {
-		return
+		return false
 	}
 	d.executeRetentionTransitions(store, registration.config, now)
+	return requeue
 }
 
 func (d *Dispatcher) claimBatchLimit(processed int) int {
@@ -557,6 +602,8 @@ func (d *Dispatcher) executeJob(store ArchiveIndexStore, sc config.StreamConfig,
 		RelativePath: segment.RelativePath,
 		SegmentID:    segment.ID,
 	}
+	heartbeat := d.startLeaseHeartbeat(store, sc, job)
+	defer heartbeat.stop()
 
 	putStat, err := backend.Put(&sc, ref, reader, archivestorage.PutMeta{ContentType: "video/MP2T"})
 	if err != nil {
@@ -620,12 +667,130 @@ func (d *Dispatcher) executeJob(store ArchiveIndexStore, sc config.StreamConfig,
 				job.ID,
 				strings.TrimSpace(job.LeaseOwner),
 			)
+			d.reconcileCompletedUpload(store, sc, job, archiveindex.CommitVerifiedOffloadInput{
+				JobID:     job.ID,
+				SegmentID: segment.ID,
+				Remote: archiveindex.VerifiedStorageObject{
+					BackendName: verifiedBackend,
+					ObjectKey:   objectKey,
+					SizeBytes:   verifiedSize,
+					Checksum:    strings.TrimSpace(verifiedStat.ETag),
+					VerifiedAt:  commitNow,
+				},
+			})
 			return
 		}
 		d.markJobFailure(store, sc, job, backendName, fmt.Errorf("commit verified offload state: %w", err))
 		return
 	}
 	d.recordIntervalOutcome(verifiedBackend, true)
+}
+
+func (d *Dispatcher) reconcileCompletedUpload(store ArchiveIndexStore, sc config.StreamConfig, job archiveindex.OffloadJobRecord, in archiveindex.CommitVerifiedOffloadInput) {
+	if store == nil {
+		return
+	}
+	if in.JobID <= 0 || in.SegmentID <= 0 {
+		return
+	}
+	in.LeaseOwner = ""
+	in.LeaseToken = ""
+	if err := store.CommitVerifiedOffload(context.Background(), in); err != nil {
+		logging.Warnf("offload.dispatcher.reconcile_after_stale_lease_failed stream_uid=%s output_dir=%s segment_id=%d backend=%s job_id=%d err=%v",
+			sc.StreamUID,
+			sc.OutputDir,
+			job.SegmentID,
+			strings.TrimSpace(job.TargetBackend),
+			job.ID,
+			err,
+		)
+		return
+	}
+	logging.Infof("offload.dispatcher.reconcile_after_stale_lease_succeeded stream_uid=%s output_dir=%s segment_id=%d backend=%s job_id=%d",
+		sc.StreamUID,
+		sc.OutputDir,
+		job.SegmentID,
+		strings.TrimSpace(job.TargetBackend),
+		job.ID,
+	)
+}
+
+func (d *Dispatcher) leaseHeartbeatInterval() time.Duration {
+	interval := d.leaseTTL / 3
+	if interval < minLeaseHeartbeatInterval {
+		interval = minLeaseHeartbeatInterval
+	}
+	if interval > maxLeaseHeartbeatInterval {
+		interval = maxLeaseHeartbeatInterval
+	}
+	return interval
+}
+
+func (d *Dispatcher) startLeaseHeartbeat(store ArchiveIndexStore, sc config.StreamConfig, job archiveindex.OffloadJobRecord) *leaseHeartbeat {
+	hb := &leaseHeartbeat{
+		stopCh: make(chan struct{}),
+		doneCh: make(chan struct{}),
+	}
+	leaseOwner := strings.TrimSpace(job.LeaseOwner)
+	leaseToken := strings.TrimSpace(job.LeaseToken)
+	if store == nil || leaseOwner == "" || leaseToken == "" || d.leaseTTL <= 0 {
+		close(hb.doneCh)
+		return hb
+	}
+
+	interval := d.leaseHeartbeatInterval()
+	ticker := time.NewTicker(interval)
+	go func() {
+		defer ticker.Stop()
+		defer close(hb.doneCh)
+		for {
+			select {
+			case <-hb.stopCh:
+				return
+			case <-d.stopCh:
+				return
+			case <-ticker.C:
+				now := d.now().UTC()
+				_, err := store.RenewOffloadJobLeaseOwned(context.Background(), job.ID, leaseOwner, leaseToken, now, d.leaseTTL)
+				if err == nil {
+					continue
+				}
+				if errors.Is(err, archiveindex.ErrOffloadJobLeaseStale) {
+					hb.stale.Store(true)
+					logging.Debugf("offload.dispatcher.lease_heartbeat_stale stream_uid=%s output_dir=%s segment_id=%d backend=%s job_id=%d",
+						sc.StreamUID,
+						sc.OutputDir,
+						job.SegmentID,
+						strings.TrimSpace(job.TargetBackend),
+						job.ID,
+					)
+					return
+				}
+				logging.Warnf("offload.dispatcher.lease_heartbeat_failed stream_uid=%s output_dir=%s segment_id=%d backend=%s job_id=%d err=%v",
+					sc.StreamUID,
+					sc.OutputDir,
+					job.SegmentID,
+					strings.TrimSpace(job.TargetBackend),
+					job.ID,
+					err,
+				)
+			}
+		}
+	}()
+	return hb
+}
+
+func (h *leaseHeartbeat) stop() {
+	if h == nil {
+		return
+	}
+	select {
+	case <-h.doneCh:
+		return
+	default:
+	}
+	close(h.stopCh)
+	<-h.doneCh
 }
 
 func (d *Dispatcher) acquireBackendSlot(backendName string) (func(), bool) {

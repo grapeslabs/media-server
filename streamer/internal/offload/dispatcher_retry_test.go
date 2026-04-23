@@ -285,6 +285,81 @@ func TestDispatcherFailureLogIncludesRetryContext(t *testing.T) {
 	}
 }
 
+func TestDispatcherReconcilesAfterStaleLeaseCommit(t *testing.T) {
+	outputDir, relPath := createLocalSegmentFixture(t, "2026/04/08/15/segment_stale_commit_reconcile.ts")
+	jobID := int64(704)
+	segmentID := int64(804)
+	store := &fakeIndexStore{
+		jobs: []archiveindex.OffloadJobRecord{
+			{
+				ID:            jobID,
+				SegmentID:     segmentID,
+				TargetBackend: "s3_primary",
+				State:         "pending",
+			},
+		},
+		segments: map[int64]archiveindex.SegmentRecord{
+			segmentID: {
+				ID:           segmentID,
+				RelativePath: relPath,
+			},
+		},
+	}
+	backend := &fakeWritableBackend{
+		name: "s3_primary",
+		putFn: func(*config.StreamConfig, archivestorage.ObjectRef, io.Reader, archivestorage.PutMeta) (archivestorage.ObjectStat, error) {
+			store.mu.Lock()
+			if len(store.jobs) > 0 {
+				store.jobs[0].LeaseOwner = "worker-new"
+				store.jobs[0].LeaseToken = "token-new"
+			}
+			store.mu.Unlock()
+			return archivestorage.ObjectStat{BackendName: "s3_primary", ObjectKey: relPath, Size: int64(len("ts-payload"))}, nil
+		},
+		statFn: func(*config.StreamConfig, archivestorage.ObjectRef) (archivestorage.ObjectStat, error) {
+			return archivestorage.ObjectStat{BackendName: "s3_primary", ObjectKey: relPath, Size: int64(len("ts-payload"))}, nil
+		},
+	}
+	provider := &fakeStoreProvider{stores: map[string]*fakeIndexStore{outputDir: store}}
+
+	dispatcher, err := NewDispatcher([]archivestorage.WritableBackend{backend}, DispatcherOptions{
+		WorkerCount: 1,
+		AcquireStore: func(outputDir string) (ArchiveIndexStore, error) {
+			return provider.Acquire(outputDir)
+		},
+		ReleaseStore: provider.Release,
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher() failed: %v", err)
+	}
+	dispatcher.RegisterStream(config.StreamConfig{
+		StreamUID:             "stale-reconcile-stream",
+		OutputDir:             outputDir,
+		ArchiveOffloadBackend: "s3_primary",
+	})
+	if err := dispatcher.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = dispatcher.Stop(2 * time.Second)
+	})
+
+	dispatcher.NotifySegmentEnqueued(SegmentEnqueuedEvent{
+		StreamUID:     "stale-reconcile-stream",
+		OutputDir:     outputDir,
+		SegmentID:     segmentID,
+		TargetBackend: "s3_primary",
+	})
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		job, ok := store.JobByID(jobID)
+		return ok && strings.TrimSpace(job.State) == "completed"
+	}, "stale commit reconciliation")
+	if store.CommitCalls() < 2 {
+		t.Fatalf("commit calls = %d, want at least 2 (stale + reconciliation)", store.CommitCalls())
+	}
+}
+
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

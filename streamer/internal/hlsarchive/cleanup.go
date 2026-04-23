@@ -25,6 +25,7 @@ const (
 	offloadJobStateRetryWait     = "retry_wait"
 	offloadJobStateInProgress    = "in_progress"
 	offloadJobStateDegraded      = "degraded"
+	storageStateLocal            = "local"
 )
 
 var cleanupThrottleSleep = func(d time.Duration) {
@@ -78,7 +79,7 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 		}
 
 		for _, seg := range candidates {
-			hasActiveLease, warnErr := warnExpiredBeforeOffloadComplete(sc, idx, seg)
+			hasActiveLease, hasIncompleteOffload, warnErr := warnExpiredBeforeOffloadComplete(sc, idx, seg)
 			if warnErr != nil {
 				logging.Warnf("CleanupArchive: inspect offload state failed stream_uid=%s segment_id=%d relative_path=%s backend=%s attempts=%d last_error=%s",
 					streamUID(sc), seg.ID, seg.RelativePath, "<unknown>", 0, strings.TrimSpace(warnErr.Error()))
@@ -89,7 +90,7 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 				continue
 			}
 
-			ready, remoteErr := deleteRemotePayloadsForSegment(sc, idx, seg)
+			ready, remoteErr := deleteRemotePayloadsForSegment(sc, idx, seg, hasIncompleteOffload)
 			if remoteErr != nil {
 				logging.Warnf("CleanupArchive: remote payload cleanup failed stream_uid=%s segment_id=%d relative_path=%s backend=%s attempts=%d last_error=%s",
 					streamUID(sc), seg.ID, seg.RelativePath, "<unknown>", 0, strings.TrimSpace(remoteErr.Error()))
@@ -119,12 +120,13 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 	}
 }
 
-func warnExpiredBeforeOffloadComplete(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord) (bool, error) {
+func warnExpiredBeforeOffloadComplete(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord) (bool, bool, error) {
 	jobs, err := idx.ListOffloadJobsBySegment(nil, seg.ID)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	hasActiveLease := false
+	hasIncomplete := false
 	for _, job := range jobs {
 		state := strings.TrimSpace(job.State)
 		if state != offloadJobStatePending &&
@@ -133,6 +135,7 @@ func warnExpiredBeforeOffloadComplete(sc *config.StreamConfig, idx *archiveindex
 			state != offloadJobStateDegraded {
 			continue
 		}
+		hasIncomplete = true
 		if state == offloadJobStateInProgress && job.LeaseExpiresAt != nil && job.LeaseExpiresAt.After(time.Now().UTC()) {
 			hasActiveLease = true
 		}
@@ -149,15 +152,22 @@ func warnExpiredBeforeOffloadComplete(sc *config.StreamConfig, idx *archiveindex
 			strings.TrimSpace(job.LastError),
 		)
 	}
-	return hasActiveLease, nil
+	return hasActiveLease, hasIncomplete, nil
 }
 
-func deleteRemotePayloadsForSegment(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord) (bool, error) {
+func deleteRemotePayloadsForSegment(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord, hasIncompleteOffload bool) (bool, error) {
 	objects, err := idx.QueryStorageObjectsBySegment(nil, seg.ID)
 	if err != nil {
 		return false, fmt.Errorf("query storage objects: %w", err)
 	}
 	hints := remoteDeleteHints(objects)
+	if len(hints) == 0 {
+		if hasIncompleteOffload || strings.TrimSpace(seg.StorageState) != storageStateLocal {
+			logging.Warnf("CleanupArchive: skip segment until remote verified stream_uid=%s segment_id=%d relative_path=%s storage_state=%s",
+				streamUID(sc), seg.ID, seg.RelativePath, strings.TrimSpace(seg.StorageState))
+			return false, nil
+		}
+	}
 	for _, hint := range hints {
 		canProceed, err := deleteRemotePayloadWithRetryCap(sc, idx, seg, hint)
 		if err != nil {
@@ -176,12 +186,12 @@ func deleteRemotePayloadWithRetryCap(sc *config.StreamConfig, idx *archiveindex.
 	if err != nil {
 		return false, fmt.Errorf("count retry markers: %w", err)
 	}
+	reachedRetryCap := attempts >= cleanupRemoteDeleteRetryCap
 
-	if attempts >= cleanupRemoteDeleteRetryCap {
+	if reachedRetryCap {
 		if err := ensureOrphanMarker(sc, idx, seg, hint, attempts, "retry cap reached before delete attempt"); err != nil {
 			return false, err
 		}
-		return true, nil
 	}
 
 	resolver := activeStorageResolver()
@@ -197,10 +207,12 @@ func deleteRemotePayloadWithRetryCap(sc *config.StreamConfig, idx *archiveindex.
 	}
 
 	attempt := attempts + 1
-	retryReason := fmt.Sprintf("%s attempt=%d last_error=%s",
-		retryPrefix, attempt, strings.TrimSpace(delErr.Error()))
-	if err := insertMarker(idx, seg, archiveindex.ArchiveMarkerKindLoss, retryReason); err != nil {
-		return false, fmt.Errorf("insert retry marker: %w", err)
+	if !reachedRetryCap {
+		retryReason := fmt.Sprintf("%s attempt=%d last_error=%s",
+			retryPrefix, attempt, strings.TrimSpace(delErr.Error()))
+		if err := insertMarker(idx, seg, archiveindex.ArchiveMarkerKindLoss, retryReason); err != nil {
+			return false, fmt.Errorf("insert retry marker: %w", err)
+		}
 	}
 
 	logging.Warnf(
@@ -213,13 +225,13 @@ func deleteRemotePayloadWithRetryCap(sc *config.StreamConfig, idx *archiveindex.
 		strings.TrimSpace(delErr.Error()),
 	)
 
-	if attempt < cleanupRemoteDeleteRetryCap {
+	if reachedRetryCap || attempt < cleanupRemoteDeleteRetryCap {
 		return false, nil
 	}
 	if err := ensureOrphanMarker(sc, idx, seg, hint, attempt, strings.TrimSpace(delErr.Error())); err != nil {
 		return false, err
 	}
-	return true, nil
+	return false, nil
 }
 
 func ensureOrphanMarker(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord, hint archivestorage.BackendHint, attempts int, lastError string) error {
@@ -298,6 +310,9 @@ func remoteDeleteHints(objects []archiveindex.StorageObjectRecord) []archivestor
 		if backend == "" || backend == archiveindex.LocalBackendName {
 			continue
 		}
+		if obj.LastVerifiedAt == nil {
+			continue
+		}
 		objectKey := strings.TrimSpace(obj.ObjectKey)
 		if objectKey == "" {
 			continue
@@ -320,7 +335,7 @@ func removeLocalPayload(sc *config.StreamConfig, outputDir string, seg archivein
 	if resolveErr != nil {
 		logging.Warnf("CleanupArchive: resolve local payload failed stream_uid=%s segment_id=%d relative_path=%s backend=%s attempts=%d last_error=%s",
 			streamUID(sc), seg.ID, seg.RelativePath, archiveindex.LocalBackendName, 0, strings.TrimSpace(resolveErr.Error()))
-		return true
+		return false
 	}
 	if err := os.Remove(fullPath); err != nil && !os.IsNotExist(err) {
 		logging.Warnf("CleanupArchive: remove local payload failed stream_uid=%s segment_id=%d path=%s backend=%s attempts=%d last_error=%s",

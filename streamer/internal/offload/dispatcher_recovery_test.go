@@ -1,7 +1,10 @@
 package offload
 
 import (
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -495,5 +498,267 @@ func TestDispatcherRestartRecoversExpiredLease(t *testing.T) {
 	}
 	if backendB.PutCalls() != 1 {
 		t.Fatalf("recovery backend put calls = %d, want 1", backendB.PutCalls())
+	}
+}
+
+func TestDispatcherStopClosesBackendSlotsAfterDrain(t *testing.T) {
+	backend := &fakeWritableBackend{name: "s3_primary"}
+	dispatcher, err := NewDispatcher([]archivestorage.WritableBackend{backend}, DispatcherOptions{
+		WorkerCount:        1,
+		SweepInterval:      time.Hour,
+		BackendConcurrency: map[string]int{"s3_primary": 2},
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher() failed: %v", err)
+	}
+	if err := dispatcher.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+	slot := dispatcher.backendSlots["s3_primary"]
+	if slot == nil {
+		t.Fatal("expected backend slot channel to be initialized")
+	}
+	if err := dispatcher.Stop(2 * time.Second); err != nil {
+		t.Fatalf("Stop() failed: %v", err)
+	}
+	select {
+	case _, ok := <-slot:
+		if ok {
+			t.Fatal("backend slot channel must be closed after successful stop")
+		}
+	default:
+		t.Fatal("backend slot channel must be closed after successful stop")
+	}
+	if dispatcher.backendSlots["s3_primary"] != nil {
+		t.Fatal("backend slot map entry must be nil after successful stop")
+	}
+}
+
+func TestDispatcherStopTimeoutThenDrainClosesBackendSlots(t *testing.T) {
+	outputDir, relPath := createLocalSegmentFixture(t, "2026/04/08/16/segment_stop_timeout_slots.ts")
+	store := &fakeIndexStore{
+		jobs: []archiveindex.OffloadJobRecord{
+			{
+				ID:            7001,
+				SegmentID:     8001,
+				TargetBackend: "s3_primary",
+				State:         "pending",
+			},
+		},
+		segments: map[int64]archiveindex.SegmentRecord{
+			8001: {
+				ID:           8001,
+				RelativePath: relPath,
+			},
+		},
+	}
+	provider := &fakeStoreProvider{stores: map[string]*fakeIndexStore{outputDir: store}}
+	block := make(chan struct{})
+	var started atomic.Bool
+	backend := &fakeWritableBackend{
+		name: "s3_primary",
+		putFn: func(*config.StreamConfig, archivestorage.ObjectRef, io.Reader, archivestorage.PutMeta) (archivestorage.ObjectStat, error) {
+			started.Store(true)
+			<-block
+			return archivestorage.ObjectStat{BackendName: "s3_primary", ObjectKey: relPath}, nil
+		},
+	}
+
+	dispatcher, err := NewDispatcher([]archivestorage.WritableBackend{backend}, DispatcherOptions{
+		WorkerCount:        1,
+		SweepInterval:      time.Hour,
+		BackendConcurrency: map[string]int{"s3_primary": 1},
+		AcquireStore: func(outputDir string) (ArchiveIndexStore, error) {
+			return provider.Acquire(outputDir)
+		},
+		ReleaseStore: provider.Release,
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher() failed: %v", err)
+	}
+	dispatcher.RegisterStream(config.StreamConfig{
+		StreamUID:             "stream-stop-timeout-slots",
+		OutputDir:             outputDir,
+		ArchiveOffloadBackend: "s3_primary",
+	})
+	if err := dispatcher.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+	slot := dispatcher.backendSlots["s3_primary"]
+	if slot == nil {
+		t.Fatal("expected backend slot channel to be initialized")
+	}
+
+	dispatcher.NotifySegmentEnqueued(SegmentEnqueuedEvent{
+		StreamUID:     "stream-stop-timeout-slots",
+		OutputDir:     outputDir,
+		SegmentID:     8001,
+		TargetBackend: "s3_primary",
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		return started.Load()
+	}, "worker started before timeout stop")
+
+	err = dispatcher.Stop(100 * time.Millisecond)
+	if err == nil {
+		t.Fatal("Stop() must return timeout while upload is blocked")
+	}
+	if !strings.Contains(err.Error(), "timed out") && !strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("Stop() error = %v, want timeout", err)
+	}
+
+	close(block)
+	if err := dispatcher.Stop(2 * time.Second); err != nil {
+		t.Fatalf("second Stop() failed after unblocking worker: %v", err)
+	}
+	select {
+	case _, ok := <-slot:
+		if ok {
+			t.Fatal("backend slot channel must be closed after successful second stop")
+		}
+	default:
+		t.Fatal("backend slot channel must be closed after successful second stop")
+	}
+	if dispatcher.backendSlots["s3_primary"] != nil {
+		t.Fatal("backend slot map entry must be nil after successful second stop")
+	}
+}
+
+func TestDispatcherRequeuesImmediatelyWhenPendingLimitReached(t *testing.T) {
+	outputDir := t.TempDir()
+	store := &fakeIndexStore{
+		jobs:     []archiveindex.OffloadJobRecord{},
+		segments: map[int64]archiveindex.SegmentRecord{},
+	}
+	for i := 0; i < 5; i++ {
+		segmentID := int64(9000 + i)
+		relPath := filepath.ToSlash(filepath.Join("2026", "04", "08", "17", fmt.Sprintf("segment_requeue_%d.ts", i)))
+		fullPath := filepath.Join(outputDir, filepath.FromSlash(relPath))
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+			t.Fatalf("MkdirAll() failed: %v", err)
+		}
+		if err := os.WriteFile(fullPath, []byte("ts-payload"), 0o644); err != nil {
+			t.Fatalf("WriteFile() failed: %v", err)
+		}
+		store.jobs = append(store.jobs, archiveindex.OffloadJobRecord{
+			ID:            int64(9500 + i),
+			SegmentID:     segmentID,
+			TargetBackend: "s3_primary",
+			State:         "pending",
+		})
+		store.segments[segmentID] = archiveindex.SegmentRecord{
+			ID:           segmentID,
+			RelativePath: relPath,
+		}
+	}
+	provider := &fakeStoreProvider{stores: map[string]*fakeIndexStore{outputDir: store}}
+	backend := &fakeWritableBackend{name: "s3_primary"}
+
+	dispatcher, err := NewDispatcher([]archivestorage.WritableBackend{backend}, DispatcherOptions{
+		WorkerCount:   1,
+		PendingLimit:  2,
+		SweepInterval: time.Hour,
+		AcquireStore: func(outputDir string) (ArchiveIndexStore, error) {
+			return provider.Acquire(outputDir)
+		},
+		ReleaseStore: provider.Release,
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher() failed: %v", err)
+	}
+	dispatcher.RegisterStream(config.StreamConfig{
+		StreamUID:             "stream-requeue-immediate",
+		OutputDir:             outputDir,
+		ArchiveOffloadBackend: "s3_primary",
+	})
+	if err := dispatcher.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = dispatcher.Stop(2 * time.Second)
+	})
+
+	dispatcher.NotifySegmentEnqueued(SegmentEnqueuedEvent{
+		StreamUID:     "stream-requeue-immediate",
+		OutputDir:     outputDir,
+		TargetBackend: "s3_primary",
+	})
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return store.CommitCalls() == 5
+	}, "immediate requeue after pending limit")
+}
+
+func TestDispatcherLeaseHeartbeatExtendsInProgressLease(t *testing.T) {
+	outputDir, relPath := createLocalSegmentFixture(t, "2026/04/08/18/segment_lease_heartbeat.ts")
+	jobID := int64(9101)
+	segmentID := int64(9201)
+	store := &fakeIndexStore{
+		jobs: []archiveindex.OffloadJobRecord{
+			{
+				ID:            jobID,
+				SegmentID:     segmentID,
+				TargetBackend: "s3_primary",
+				State:         "pending",
+			},
+		},
+		segments: map[int64]archiveindex.SegmentRecord{
+			segmentID: {
+				ID:           segmentID,
+				RelativePath: relPath,
+			},
+		},
+	}
+	provider := &fakeStoreProvider{stores: map[string]*fakeIndexStore{outputDir: store}}
+	block := make(chan struct{})
+	backend := &fakeWritableBackend{
+		name: "s3_primary",
+		putFn: func(*config.StreamConfig, archivestorage.ObjectRef, io.Reader, archivestorage.PutMeta) (archivestorage.ObjectStat, error) {
+			<-block
+			return archivestorage.ObjectStat{BackendName: "s3_primary", ObjectKey: relPath, Size: int64(len("ts-payload"))}, nil
+		},
+		statFn: func(*config.StreamConfig, archivestorage.ObjectRef) (archivestorage.ObjectStat, error) {
+			return archivestorage.ObjectStat{BackendName: "s3_primary", ObjectKey: relPath, Size: int64(len("ts-payload"))}, nil
+		},
+	}
+
+	dispatcher, err := NewDispatcher([]archivestorage.WritableBackend{backend}, DispatcherOptions{
+		WorkerCount:   1,
+		SweepInterval: time.Hour,
+		LeaseTTL:      200 * time.Millisecond,
+		AcquireStore: func(outputDir string) (ArchiveIndexStore, error) {
+			return provider.Acquire(outputDir)
+		},
+		ReleaseStore: provider.Release,
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher() failed: %v", err)
+	}
+	dispatcher.RegisterStream(config.StreamConfig{
+		StreamUID:             "stream-lease-heartbeat",
+		OutputDir:             outputDir,
+		ArchiveOffloadBackend: "s3_primary",
+	})
+	if err := dispatcher.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = dispatcher.Stop(2 * time.Second)
+	})
+
+	dispatcher.NotifySegmentEnqueued(SegmentEnqueuedEvent{
+		StreamUID:     "stream-lease-heartbeat",
+		OutputDir:     outputDir,
+		SegmentID:     segmentID,
+		TargetBackend: "s3_primary",
+	})
+
+	time.Sleep(450 * time.Millisecond)
+	close(block)
+	waitForCondition(t, 2*time.Second, func() bool {
+		return store.CommitCalls() == 1
+	}, "lease heartbeat upload completion")
+	if store.RenewLeaseCalls() == 0 {
+		t.Fatal("expected at least one lease heartbeat renewal call")
 	}
 }
