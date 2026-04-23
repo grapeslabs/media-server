@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,9 +27,6 @@ const (
 )
 
 func TestSFTPBackendIntegrationReadWriteDelete(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("linux-authoritative integration test")
-	}
 	if testing.Short() {
 		t.Skip("integration test skipped with -short")
 	}
