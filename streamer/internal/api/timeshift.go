@@ -558,6 +558,15 @@ func findClosestSegment(sc *config.StreamConfig, target time.Time, radiusSec int
 }
 
 func openArchiveSegment(sc *config.StreamConfig, relPath string) (*archivestorage.SegmentObject, error) {
+	resolver := archivestorage.DefaultResolverSnapshot()
+	if resolver == nil {
+		return nil, fmt.Errorf("storage resolver is not configured")
+	}
+	obj, err := resolver.OpenSegment(sc, relPath)
+	if err == nil || !errors.Is(err, archivestorage.ErrNotFound) {
+		return obj, err
+	}
+
 	hints, hintErr := hlsarchive.BuildResolverHintsByRelativePath(sc, relPath)
 	if hintErr != nil {
 		uid := ""
@@ -566,11 +575,7 @@ func openArchiveSegment(sc *config.StreamConfig, relPath string) (*archivestorag
 		}
 		logging.Warnf("timeshift.segment.hints_err uid=%s rel=%s err=%v", uid, relPath, hintErr)
 	}
-	resolver := archivestorage.DefaultResolverSnapshot()
-	if resolver == nil {
-		return nil, fmt.Errorf("storage resolver is not configured")
-	}
-	return resolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
+	return resolver.OpenSegmentWithHintsOnly(sc, archivestorage.OpenRequest{
 		RelativePath: relPath,
 		Hints:        hints,
 	})

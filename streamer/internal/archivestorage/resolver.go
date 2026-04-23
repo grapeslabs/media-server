@@ -80,6 +80,43 @@ func (r *Resolver) OpenSegmentWithHints(sc *config.StreamConfig, request OpenReq
 	return nil, ErrNotFound
 }
 
+func (r *Resolver) OpenSegmentWithHintsOnly(sc *config.StreamConfig, request OpenRequest) (*SegmentObject, error) {
+	if r == nil {
+		return nil, fmt.Errorf("resolver is nil")
+	}
+
+	relativePath := strings.TrimSpace(request.RelativePath)
+	ref := ObjectRef{
+		RelativePath: relativePath,
+		ObjectKey:    relativePath,
+	}
+
+	hints := sanitizeHints(request.Hints)
+	if len(hints) == 0 {
+		return nil, ErrNotFound
+	}
+
+	remoteByName := r.namedRemotes()
+	var firstErr error
+	for _, hint := range hints {
+		backend, ok := remoteByName[hint.BackendName]
+		if !ok {
+			continue
+		}
+		hintRef := ref
+		hintRef.BackendName = hint.BackendName
+		hintRef.ObjectKey = hint.ObjectKey
+		if obj, err := r.tryOpen(sc, backend, hintRef, &firstErr); obj != nil || err != nil {
+			return obj, err
+		}
+	}
+
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return nil, ErrNotFound
+}
+
 func (r *Resolver) DeleteWithHints(sc *config.StreamConfig, request OpenRequest) error {
 	if r == nil {
 		return fmt.Errorf("resolver is nil")

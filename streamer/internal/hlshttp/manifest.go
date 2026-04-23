@@ -100,27 +100,35 @@ func ServeArchiveManifest(w http.ResponseWriter, r *http.Request, sc *config.Str
 
 // serves a specific HLS media segment (.ts file).
 func ServeSegment(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, relPath string) {
-	hints, hintErr := hlsarchive.BuildResolverHintsByRelativePath(sc, relPath)
-	if hintErr != nil {
-		logging.Warnf("hls.segment.warn hints stream=%s rel=%s err=%v", sc.StreamUID, relPath, hintErr)
-	}
 	resolver := archivestorage.DefaultResolverSnapshot()
 	if resolver == nil {
 		writeJSONError(w, http.StatusInternalServerError, "storage resolver not configured")
 		return
 	}
-	obj, err := resolver.OpenSegmentWithHints(sc, archivestorage.OpenRequest{
-		RelativePath: relPath,
-		Hints:        hints,
-	})
-	if err != nil {
-		if errors.Is(err, archivestorage.ErrNotFound) {
-			writeJSONError(w, http.StatusNotFound, "segment not found")
-			return
-		}
+	obj, err := resolver.OpenSegment(sc, relPath)
+	if err != nil && !errors.Is(err, archivestorage.ErrNotFound) {
 		logging.Warnf("hls.segment.err open stream=%s rel=%s err=%v", sc.StreamUID, relPath, err)
 		writeJSONError(w, http.StatusBadRequest, "invalid path")
 		return
+	}
+	if errors.Is(err, archivestorage.ErrNotFound) {
+		hints, hintErr := hlsarchive.BuildResolverHintsByRelativePath(sc, relPath)
+		if hintErr != nil {
+			logging.Warnf("hls.segment.warn hints stream=%s rel=%s err=%v", sc.StreamUID, relPath, hintErr)
+		}
+		obj, err = resolver.OpenSegmentWithHintsOnly(sc, archivestorage.OpenRequest{
+			RelativePath: relPath,
+			Hints:        hints,
+		})
+		if err != nil {
+			if errors.Is(err, archivestorage.ErrNotFound) {
+				writeJSONError(w, http.StatusNotFound, "segment not found")
+				return
+			}
+			logging.Warnf("hls.segment.err open_hinted stream=%s rel=%s err=%v", sc.StreamUID, relPath, err)
+			writeJSONError(w, http.StatusBadRequest, "invalid path")
+			return
+		}
 	}
 	defer obj.Reader.Close()
 
