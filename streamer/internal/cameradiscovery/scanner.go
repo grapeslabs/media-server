@@ -214,8 +214,8 @@ func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC st
 	vendor := ""
 	model := ""
 	if onvif != nil {
-		vendor = strings.TrimSpace(onvif.Vendor)
-		model = strings.TrimSpace(onvif.Model)
+		vendor = strings.TrimSpace(devdata.NormalizeVendorName(onvif.Vendor))
+		model = strings.TrimSpace(devdata.NormalizeModelHint(onvif.Model))
 	}
 	if vendor == "" {
 		vendor = strings.TrimSpace(devdata.VendorFromMAC(mac))
@@ -229,20 +229,20 @@ func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC st
 	if onvif != nil {
 		rtspHints = append(rtspHints, probe.DiscoverONVIFRTSPURLs(ctx, onvif, cfg.ProbeTimeout)...)
 		if strings.TrimSpace(onvif.Vendor) != "" {
-			vendorHint = strings.TrimSpace(onvif.Vendor)
+			vendorHint = strings.TrimSpace(devdata.NormalizeVendorName(onvif.Vendor))
 		}
 		if strings.TrimSpace(onvif.Model) != "" {
-			modelHint = strings.TrimSpace(onvif.Model)
+			modelHint = strings.TrimSpace(devdata.NormalizeModelHint(onvif.Model))
 		}
 	}
 	for _, p := range prioritizedPorts(openPorts, []int{554, 8554}) {
 		rtspPort = p
 		rtsp = probe.ProbeRTSP(ctx, ip, p, cfg.ProbeTimeout, rtspHints, vendorHint)
 		if vendorHint == "" {
-			vendorHint = strings.TrimSpace(rtsp.Vendor)
+			vendorHint = strings.TrimSpace(devdata.NormalizeVendorName(rtsp.Vendor))
 		}
 		if modelHint == "" {
-			modelHint = strings.TrimSpace(rtsp.Model)
+			modelHint = strings.TrimSpace(devdata.NormalizeModelHint(rtsp.Model))
 		}
 		if rtsp.Detected {
 			protocols["RTSP"] = struct{}{}
@@ -263,10 +263,10 @@ func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC st
 				rtspHints = append(rtspHints, httpRes.RTSPHints...)
 			}
 			if vendorHint == "" {
-				vendorHint = strings.TrimSpace(httpRes.Vendor)
+				vendorHint = strings.TrimSpace(devdata.NormalizeVendorName(httpRes.Vendor))
 			}
 			if modelHint == "" {
-				modelHint = strings.TrimSpace(httpRes.Model)
+				modelHint = strings.TrimSpace(devdata.NormalizeModelHint(httpRes.Model))
 			}
 			break
 		}
@@ -284,20 +284,25 @@ func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC st
 	}
 
 	if vendor == "" && httpRes.Vendor != "" {
-		vendor = httpRes.Vendor
+		vendor = devdata.NormalizeVendorName(httpRes.Vendor)
 	}
 	if vendor == "" && rtsp.Vendor != "" {
-		vendor = rtsp.Vendor
+		vendor = devdata.NormalizeVendorName(rtsp.Vendor)
 	}
 	if model == "" && httpRes.Model != "" {
-		model = httpRes.Model
+		model = devdata.NormalizeModelHint(httpRes.Model)
 	}
 	if model == "" && rtsp.Model != "" {
-		model = rtsp.Model
+		model = devdata.NormalizeModelHint(rtsp.Model)
 	}
 	if vendor == "" {
 		vendor = devdata.VendorFromMAC(mac)
 	}
+	if vendor == "" {
+		vendor = devdata.VendorFromModel(model)
+	}
+	vendor = strings.TrimSpace(devdata.NormalizeVendorName(vendor))
+	model = strings.TrimSpace(devdata.NormalizeModelHint(model))
 
 	streamURL := ""
 	passwordProtected := false
@@ -399,7 +404,8 @@ func isLikelyCameraVendor(vendor string) bool {
 	switch v {
 	case "hikvision", "dahua", "axis", "uniview", "hanwha",
 		"reolink", "vivotek", "xm", "tiandy", "milesight",
-		"bosch", "panasonic", "sony", "avigilon":
+		"bosch", "panasonic", "sony", "avigilon",
+		"geovision", "mobotix", "pelco", "infinova", "arecont":
 		return true
 	default:
 		return false

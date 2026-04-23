@@ -97,7 +97,12 @@ func TestNormalizeVendorNamePopularVendors(t *testing.T) {
 		want  string
 	}{
 		{input: "Hikvision Digital Technology Co.,Ltd.", want: "hikvision"},
+		{input: "EZVIZ Inc.", want: "hikvision"},
+		{input: "HiWatch by Hikvision", want: "hikvision"},
+		{input: "i-FLOW Security", want: "hikvision"},
 		{input: "Zhejiang Dahua Technology", want: "dahua"},
+		{input: "IMOU Technology", want: "dahua"},
+		{input: "EZ-IP Camera", want: "dahua"},
 		{input: "AXIS Communications AB", want: "axis"},
 		{input: "UNIVIEW TECHNOLOGIES CO.,LTD", want: "uniview"},
 		{input: "Hanwha Vision Co.,Ltd", want: "hanwha"},
@@ -106,12 +111,23 @@ func TestNormalizeVendorNamePopularVendors(t *testing.T) {
 		{input: "Xiongmai Technology", want: "xm"},
 		{input: "Milesight Technology", want: "milesight"},
 		{input: "TIANDY Technologies", want: "tiandy"},
+		{input: "Xiaomi Communications Co., Ltd.", want: "xiaomi"},
+		{input: "Lumi United Technology Co.,Ltd.", want: "aqara"},
+		{input: "BOTSLAB INC.", want: "botslab"},
+		{input: "Tapo by TP-Link", want: "tp-link"},
 		{input: "TP-Link Corporation", want: "tp-link"},
 	}
 	for _, tc := range cases {
 		if got := NormalizeVendorName(tc.input); got != tc.want {
 			t.Fatalf("NormalizeVendorName(%q)=%q want=%q", tc.input, got, tc.want)
 		}
+	}
+}
+
+func TestVendorFromMACTiandyPrefix(t *testing.T) {
+	got := VendorFromMAC("e4:e6:6c:32:b6:ca")
+	if got != "tiandy" {
+		t.Fatalf("VendorFromMAC()=%q want=%q", got, "tiandy")
 	}
 }
 
@@ -124,6 +140,38 @@ func TestVendorFromMACPrefersCameraOverrides(t *testing.T) {
 	got := VendorFromMAC("00:1B:2A:AA:BB:CC")
 	if got != "hikvision" {
 		t.Fatalf("VendorFromMAC override failed: got=%q want=%q", got, "hikvision")
+	}
+}
+
+func TestNormalizeModelHintDecodesEncodedValue(t *testing.T) {
+	in := "tc-c35ms%20spec%3Ai3%2Fa%2FE%2FY%2FM%2F2.8-12mm%2Fv4.0"
+	got := NormalizeModelHint(in)
+	want := "tc-c35ms spec:i3/a/e/y/m/2.8-12mm/v4.0"
+	if got != want {
+		t.Fatalf("NormalizeModelHint(%q)=%q want=%q", in, got, want)
+	}
+}
+
+func TestVendorFromModelByStrongSignatures(t *testing.T) {
+	cases := []struct {
+		model string
+		want  string
+	}{
+		{model: "tc-c34hs%20spec%3ai3%2fe%2fy%2fc%2fsd%2f2.8mm%2fv4.2", want: "tiandy"},
+		{model: "ds-2cd2043g2", want: "hikvision"},
+		{model: "HiWatch DS-I252W", want: "hikvision"},
+		{model: "i-flow ds-2cd2t47", want: "hikvision"},
+		{model: "ipc-hfw2231", want: "dahua"},
+		{model: "EZ-IP IPC-B1B20P", want: "dahua"},
+		{model: "RLC-810A", want: "reolink"},
+		{model: "MJSXJ10CM", want: "xiaomi"},
+		{model: "Aqara Camera Hub G2H", want: "aqara"},
+		{model: "BOTSLAB C211", want: "botslab"},
+	}
+	for _, tc := range cases {
+		if got := VendorFromModel(tc.model); got != tc.want {
+			t.Fatalf("VendorFromModel(%q)=%q want=%q", tc.model, got, tc.want)
+		}
 	}
 }
 

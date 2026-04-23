@@ -486,16 +486,23 @@ func ipFromURLs(urls []string) string {
 
 func inferFromScopes(scopes []string) (vendor string, model string) {
 	for _, s := range scopes {
-		ss := strings.TrimSpace(strings.ToLower(s))
+		raw := strings.TrimSpace(s)
+		if raw == "" {
+			continue
+		}
+		ss := strings.ToLower(raw)
 		if strings.Contains(ss, "/name/") && model == "" {
-			model = pathTail(ss)
+			model = devdata.NormalizeModelHint(pathTail(raw))
 		}
 		if strings.Contains(ss, "/hardware/") && model == "" {
-			model = pathTail(ss)
+			model = devdata.NormalizeModelHint(pathTail(raw))
 		}
 		if strings.Contains(ss, "/manufacturer/") && vendor == "" {
-			vendor = pathTail(ss)
+			vendor = devdata.NormalizeVendorName(decodeScopeValue(pathTail(raw)))
 		}
+	}
+	if vendor == "" {
+		vendor = devdata.VendorFromModel(model)
 	}
 	return strings.TrimSpace(vendor), strings.TrimSpace(model)
 }
@@ -510,6 +517,17 @@ func pathTail(v string) string {
 		return ""
 	}
 	return v[i+1:]
+}
+
+func decodeScopeValue(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if decoded, err := url.QueryUnescape(s); err == nil && strings.TrimSpace(decoded) != "" {
+		s = decoded
+	}
+	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 }
 
 func extractXMLTagValue(raw string, tag string) string {
