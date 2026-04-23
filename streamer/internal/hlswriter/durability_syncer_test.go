@@ -21,6 +21,7 @@ func (s *durabilitySinkStub) StopAndFlush() {
 }
 
 func TestCloseCurrentSegmentAlwaysModeSyncsFile(t *testing.T) {
+	resetDurabilityMetricsForTests()
 	sc := newLifecycleTestConfig(t, t.Name(), false)
 	sc.HLSDurabilitySyncMode = config.HLSDurabilitySyncModeAlways
 	state, _, _ := startLifecycleTestSegment(t, sc, false, 10.0)
@@ -41,6 +42,13 @@ func TestCloseCurrentSegmentAlwaysModeSyncsFile(t *testing.T) {
 
 	if syncCalls != 1 {
 		t.Fatalf("sync calls = %d, want 1 in always mode", syncCalls)
+	}
+	metrics := DurabilityMetricsSnapshot()
+	if metrics.AlwaysSyncCalls != 1 {
+		t.Fatalf("AlwaysSyncCalls = %d, want 1", metrics.AlwaysSyncCalls)
+	}
+	if metrics.AlwaysSyncErrors != 0 {
+		t.Fatalf("AlwaysSyncErrors = %d, want 0", metrics.AlwaysSyncErrors)
 	}
 }
 

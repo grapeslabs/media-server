@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"videostream/internal/config"
@@ -32,6 +33,11 @@ var syncSegmentFile = func(f *os.File) error {
 var closeSegmentFile = func(f *os.File) error {
 	return f.Close()
 }
+
+var (
+	durabilityFallbackLastLog   = make(map[string]time.Time)
+	durabilityFallbackLastLogMu sync.Mutex
+)
 
 // opens a new MPEG-TS file and initializes the muxer context.
 func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *config.StreamConfig, state *SegmentState) error {
@@ -389,7 +395,8 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 
 	if state.File != nil {
 		if !useBatchDurabilitySync(sc, state) {
-			_ = syncSegmentFile(state.File)
+			logDurabilitySyncFallback(sc, state)
+			recordAlwaysSync(syncSegmentFile(state.File))
 		}
 		_ = closeSegmentFile(state.File)
 	}
@@ -572,14 +579,60 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 }
 
 func useBatchDurabilitySync(sc *config.StreamConfig, state *SegmentState) bool {
-	if sc == nil || state == nil || state.DurabilitySync == nil {
+	if sc == nil || state == nil {
 		return false
 	}
 	mode := strings.ToLower(strings.TrimSpace(sc.HLSDurabilitySyncMode))
 	if mode == "" {
 		mode = config.HLSDurabilitySyncModeAlways
 	}
-	return mode == config.HLSDurabilitySyncModeBatch
+	if mode != config.HLSDurabilitySyncModeBatch {
+		return false
+	}
+	if state.DurabilitySync == nil {
+		state.DurabilitySync = NewDurabilitySyncer(sc)
+	}
+	return state.DurabilitySync != nil
+}
+
+func logDurabilitySyncFallback(sc *config.StreamConfig, state *SegmentState) {
+	if sc == nil {
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(sc.HLSDurabilitySyncMode))
+	if mode == "" {
+		mode = config.HLSDurabilitySyncModeAlways
+	}
+	if mode != config.HLSDurabilitySyncModeBatch {
+		// "always" mode performs per-segment fsync by design and should not be warned.
+		return
+	}
+
+	now := time.Now()
+	uid := strings.TrimSpace(sc.StreamUID)
+	if uid == "" {
+		uid = "<empty>"
+	}
+
+	durabilityFallbackLastLogMu.Lock()
+	last, ok := durabilityFallbackLastLog[uid]
+	if ok && now.Sub(last) < 30*time.Second {
+		durabilityFallbackLastLogMu.Unlock()
+		return
+	}
+	durabilityFallbackLastLog[uid] = now
+	durabilityFallbackLastLogMu.Unlock()
+
+	sinkNil := state == nil || state.DurabilitySync == nil
+
+	logging.Warnf(
+		"hls.durability.sync_fallback uid=%s mode=%s sink_nil=%t output_dir=%s",
+		uid,
+		mode,
+		sinkNil,
+		sc.OutputDir,
+	)
 }
 
 // stops the current segment without adding it to the playlist.

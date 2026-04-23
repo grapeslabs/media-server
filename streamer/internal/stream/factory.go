@@ -88,16 +88,27 @@ func (f *StreamFactory) acquireUIDLock(uid string) func() {
 	}
 }
 
+func (f *StreamFactory) applyRuntimeStreamDefaults(sc *config.StreamConfig) *config.StreamConfig {
+	if sc == nil {
+		return nil
+	}
+	scCopy := config.NormalizedRuntimeStreamConfig(*sc)
+	mode := strings.ToLower(strings.TrimSpace(f.hlsDurabilitySyncMode))
+	if mode == "" {
+		mode = config.HLSDurabilitySyncModeAlways
+	}
+	// Durability mode is server-level policy: apply it uniformly to every
+	// runtime stream start, including API add/update snapshots and restarts.
+	scCopy.HLSDurabilitySyncMode = mode
+	return &scCopy
+}
+
 // starts a new stream or replaces an existing one by its UID.
 func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
 	if f == nil || sc == nil {
 		return nil
 	}
-	scCopy := config.NormalizedRuntimeStreamConfig(*sc)
-	if strings.TrimSpace(scCopy.HLSDurabilitySyncMode) == "" {
-		scCopy.HLSDurabilitySyncMode = f.hlsDurabilitySyncMode
-	}
-	sc = &scCopy
+	sc = f.applyRuntimeStreamDefaults(sc)
 
 	releaseUID := f.acquireUIDLock(sc.StreamUID)
 	defer releaseUID()

@@ -1,20 +1,24 @@
 package hlswriter
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"videostream/internal/config"
 	"videostream/internal/logging"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
 	durabilityBatchSyncInterval  = 2 * time.Second
-	durabilityBatchQueueLimit    = 4096
-	durabilityBatchFlushMaxPaths = 1024
+	durabilityBatchQueueLimit    = 16384
+	durabilityBatchFlushMaxPaths = 8192
 )
 
 type DurabilitySink interface {
@@ -23,14 +27,37 @@ type DurabilitySink interface {
 }
 
 type DurabilitySyncer struct {
-	streamUID string
-	outputDir string
-	queue     chan string
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	stopOnce  sync.Once
-	dropped   atomic.Int64
+	streamUID  string
+	dispatcher *durabilityBatchDispatcher
+	stopOnce   sync.Once
+	stopped    atomic.Bool
+	dropped    atomic.Int64
 }
+
+type durabilityEvent struct {
+	path    string
+	barrier chan struct{}
+}
+
+type durabilityFlushGroup struct {
+	key      string
+	syncPath string
+	paths    []string
+}
+
+type durabilityBatchDispatcher struct {
+	queue chan durabilityEvent
+}
+
+var (
+	durabilityDispatcherOnce sync.Once
+	durabilityDispatcher     *durabilityBatchDispatcher
+)
+
+var (
+	syncFilesystemPath = syncFilesystem
+	syncBatchFallback  = syncBatchDurabilityFallback
+)
 
 func NewDurabilitySyncer(sc *config.StreamConfig) DurabilitySink {
 	if sc == nil {
@@ -43,19 +70,13 @@ func NewDurabilitySyncer(sc *config.StreamConfig) DurabilitySink {
 	if mode != config.HLSDurabilitySyncModeBatch {
 		return nil
 	}
-	outputDir := strings.TrimSpace(sc.OutputDir)
-	if outputDir == "" {
+	if strings.TrimSpace(sc.OutputDir) == "" {
 		return nil
 	}
-	ds := &DurabilitySyncer{
-		streamUID: strings.TrimSpace(sc.StreamUID),
-		outputDir: outputDir,
-		queue:     make(chan string, durabilityBatchQueueLimit),
-		stopCh:    make(chan struct{}),
-		doneCh:    make(chan struct{}),
+	return &DurabilitySyncer{
+		streamUID:  strings.TrimSpace(sc.StreamUID),
+		dispatcher: getDurabilityBatchDispatcher(),
 	}
-	go ds.run()
-	return ds
 }
 
 func StopDurabilitySync(state *SegmentState) {
@@ -70,17 +91,22 @@ func (d *DurabilitySyncer) Enqueue(finalPath string) {
 	if d == nil {
 		return
 	}
+	if d.stopped.Load() {
+		return
+	}
 	cleanPath := filepath.Clean(strings.TrimSpace(finalPath))
 	if cleanPath == "" || cleanPath == "." {
 		return
 	}
-	select {
-	case d.queue <- cleanPath:
-	default:
-		dropped := d.dropped.Add(1)
-		if dropped == 1 || dropped%128 == 0 {
-			logging.Warnf("hls.durability.batch_queue_drop uid=%s dropped=%d limit=%d", d.streamUID, dropped, cap(d.queue))
-		}
+	recordBatchEnqueue()
+	if d.dispatcher.enqueuePath(cleanPath) {
+		return
+	}
+
+	dropped := d.dropped.Add(1)
+	recordBatchQueueDrop(1)
+	if dropped == 1 || dropped%128 == 0 {
+		logging.Warnf("hls.durability.batch_queue_drop uid=%s dropped=%d limit=%d", d.streamUID, dropped, durabilityBatchQueueLimit)
 	}
 }
 
@@ -89,15 +115,47 @@ func (d *DurabilitySyncer) StopAndFlush() {
 		return
 	}
 	d.stopOnce.Do(func() {
-		close(d.stopCh)
-		<-d.doneCh
+		d.stopped.Store(true)
+		if d.dispatcher != nil {
+			d.dispatcher.flushBarrier()
+		}
 	})
 }
 
-func (d *DurabilitySyncer) run() {
+func getDurabilityBatchDispatcher() *durabilityBatchDispatcher {
+	durabilityDispatcherOnce.Do(func() {
+		durabilityDispatcher = &durabilityBatchDispatcher{
+			queue: make(chan durabilityEvent, durabilityBatchQueueLimit),
+		}
+		go durabilityDispatcher.run()
+	})
+	return durabilityDispatcher
+}
+
+func (d *durabilityBatchDispatcher) enqueuePath(path string) bool {
+	if d == nil {
+		return false
+	}
+	select {
+	case d.queue <- durabilityEvent{path: path}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (d *durabilityBatchDispatcher) flushBarrier() {
+	if d == nil {
+		return
+	}
+	done := make(chan struct{})
+	d.queue <- durabilityEvent{barrier: done}
+	<-done
+}
+
+func (d *durabilityBatchDispatcher) run() {
 	ticker := time.NewTicker(durabilityBatchSyncInterval)
 	defer ticker.Stop()
-	defer close(d.doneCh)
 
 	pending := make(map[string]struct{}, durabilityBatchFlushMaxPaths)
 	flush := func() {
@@ -109,50 +167,103 @@ func (d *DurabilitySyncer) run() {
 			paths = append(paths, p)
 		}
 		clear(pending)
-		if err := syncBatchDurability(d.outputDir, paths); err != nil {
-			logging.Warnf("hls.durability.batch_flush_failed uid=%s paths=%d err=%v", d.streamUID, len(paths), err)
-		}
+		flushDurabilityPaths(paths)
 	}
 
 	for {
 		select {
-		case p := <-d.queue:
-			pending[p] = struct{}{}
+		case ev := <-d.queue:
+			if ev.barrier != nil {
+				flush()
+				close(ev.barrier)
+				continue
+			}
+			if ev.path == "" {
+				continue
+			}
+			pending[ev.path] = struct{}{}
 			if len(pending) >= durabilityBatchFlushMaxPaths {
 				flush()
 			}
 		case <-ticker.C:
 			flush()
-		case <-d.stopCh:
-			for {
-				select {
-				case p := <-d.queue:
-					pending[p] = struct{}{}
-				default:
-					flush()
-					return
-				}
-			}
 		}
 	}
 }
 
-func syncBatchDurability(outputDir string, paths []string) error {
-	if outputDir != "" {
-		if err := syncFS(outputDir); err == nil {
-			return nil
+func flushDurabilityPaths(paths []string) {
+	groups := buildDurabilityFlushGroups(paths)
+	for _, g := range groups {
+		err := syncFilesystemPath(g.syncPath)
+		if err != nil {
+			recordBatchFallback()
+			err = syncBatchFallback(g.paths)
+		}
+		recordBatchFlush(len(g.paths), err)
+		if err != nil {
+			logging.Warnf("hls.durability.batch_flush_failed group=%s paths=%d err=%v", g.key, len(g.paths), err)
 		}
 	}
-	return syncBatchDurabilityFallback(paths)
 }
 
-func syncFS(outputDir string) error {
-	f, err := os.Open(outputDir)
+func buildDurabilityFlushGroups(paths []string) []durabilityFlushGroup {
+	if len(paths) == 0 {
+		return nil
+	}
+
+	grouped := make(map[string]*durabilityFlushGroup)
+	for _, raw := range paths {
+		cleanPath := filepath.Clean(strings.TrimSpace(raw))
+		if cleanPath == "" || cleanPath == "." {
+			continue
+		}
+		key, syncPath := durabilityGroupKey(cleanPath)
+		group := grouped[key]
+		if group == nil {
+			group = &durabilityFlushGroup{key: key, syncPath: syncPath}
+			grouped[key] = group
+		}
+		group.paths = append(group.paths, cleanPath)
+	}
+
+	out := make([]durabilityFlushGroup, 0, len(grouped))
+	for _, group := range grouped {
+		out = append(out, *group)
+	}
+	return out
+}
+
+func durabilityGroupKey(path string) (key, syncPath string) {
+	syncPath = filepath.Dir(path)
+	if syncPath == "" || syncPath == "." {
+		syncPath = path
+	}
+
+	info, err := os.Stat(syncPath)
+	if err != nil {
+		return "path:" + syncPath, syncPath
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return fmt.Sprintf("dev:%d", stat.Dev), syncPath
+	}
+	return "path:" + syncPath, syncPath
+}
+
+func syncFilesystem(path string) error {
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return f.Sync()
+
+	if err := unix.Syncfs(int(f.Fd())); err == nil {
+		return nil
+	} else {
+		if err == unix.ENOSYS || err == unix.EINVAL {
+			return f.Sync()
+		}
+		return err
+	}
 }
 
 func syncBatchDurabilityFallback(paths []string) error {
