@@ -59,6 +59,43 @@ func parseIntField(raw string) int {
 	return v
 }
 
+func parseInt64Field(raw string) int64 {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return 0
+	}
+	v, err := strconv.ParseInt(fields[0], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
+type procIOMetrics struct {
+	readBytes           int64
+	writeBytes          int64
+	cancelledWriteBytes int64
+}
+
+func readProcIOMetrics() procIOMetrics {
+	m, err := readProcKeyValueMap("/proc/self/io")
+	if err != nil {
+		return procIOMetrics{}
+	}
+	return parseProcIOMetrics(m)
+}
+
+func parseProcIOMetrics(m map[string]string) procIOMetrics {
+	if len(m) == 0 {
+		return procIOMetrics{}
+	}
+	return procIOMetrics{
+		readBytes:           parseInt64Field(m["read_bytes"]),
+		writeBytes:          parseInt64Field(m["write_bytes"]),
+		cancelledWriteBytes: parseInt64Field(m["cancelled_write_bytes"]),
+	}
+}
+
 func countOpenFDs() int {
 	entries, err := os.ReadDir("/proc/self/fd")
 	if err != nil {

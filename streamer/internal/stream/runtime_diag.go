@@ -40,6 +40,9 @@ type runtimeDiagSnapshot struct {
 	cgFileKB       int64
 	cgShmemKB      int64
 	cgSlabKB       int64
+	ioReadBytes    int64
+	ioWriteBytes   int64
+	ioCancelBytes  int64
 
 	heapAllocKB    int64
 	heapInuseKB    int64
@@ -94,16 +97,23 @@ func startRuntimeDiagnostics(done <-chan struct{}, factory *StreamFactory) {
 
 			rssDeltaMB := 0.0
 			heapAllocDeltaMB := 0.0
+			ioReadDeltaMB := 0.0
+			ioWriteDeltaMB := 0.0
+			ioCancelDeltaMB := 0.0
 			gorDelta := 0
 			if hasPrev {
 				rssDeltaMB = kbToMB(snap.rssKB - prev.rssKB)
 				heapAllocDeltaMB = kbToMB(snap.heapAllocKB - prev.heapAllocKB)
+				ioReadDeltaMB = bytesToMB(snap.ioReadBytes - prev.ioReadBytes)
+				ioWriteDeltaMB = bytesToMB(snap.ioWriteBytes - prev.ioWriteBytes)
+				ioCancelDeltaMB = bytesToMB(snap.ioCancelBytes - prev.ioCancelBytes)
 				gorDelta = snap.goroutines - prev.goroutines
 			}
 
 			logging.Debugf(
 				"diag.runtime rss_mb=%.1f rss_delta_mb=%+.1f pss_anon_mb=%.1f private_dirty_mb=%.1f anon_huge_mb=%.1f swap_mb=%.1f threads=%d fds=%d "+
 					"cgroup_current_mb=%.1f cgroup_anon_mb=%.1f cgroup_file_mb=%.1f cgroup_shmem_mb=%.1f cgroup_slab_mb=%.1f "+
+					"io_read_mb=%.1f io_write_mb=%.1f io_cancel_mb=%.1f io_read_delta_mb=%+.1f io_write_delta_mb=%+.1f io_cancel_delta_mb=%+.1f "+
 					"go_heap_alloc_mb=%.1f go_heap_inuse_mb=%.1f go_heap_idle_mb=%.1f go_heap_released_mb=%.1f go_stack_inuse_mb=%.1f go_sys_mb=%.1f "+
 					"go_heap_alloc_delta_mb=%+.1f gc=%d goroutines=%d gor_delta=%+d cgo_calls=%d "+
 					"runners=%d stream_states=%d rtsp_mounts=%d uid_parallel=%d max_runners_per_uid=%d hls_q=%d/%d trans_workers=%d trans_q=%d/%d trans_stop_timeouts=%d states={run:%d rec:%d stop:%d recv:%d other:%d}",
@@ -120,6 +130,12 @@ func startRuntimeDiagnostics(done <-chan struct{}, factory *StreamFactory) {
 				kbToMB(snap.cgFileKB),
 				kbToMB(snap.cgShmemKB),
 				kbToMB(snap.cgSlabKB),
+				bytesToMB(snap.ioReadBytes),
+				bytesToMB(snap.ioWriteBytes),
+				bytesToMB(snap.ioCancelBytes),
+				ioReadDeltaMB,
+				ioWriteDeltaMB,
+				ioCancelDeltaMB,
 				kbToMB(snap.heapAllocKB),
 				kbToMB(snap.heapInuseKB),
 				kbToMB(snap.heapIdleKB),
@@ -201,6 +217,10 @@ func collectRuntimeDiagSnapshot(factory *StreamFactory) runtimeDiagSnapshot {
 
 	snap.openFDs = countOpenFDs()
 	snap.cgCurrentKB, snap.cgAnonKB, snap.cgFileKB, snap.cgShmemKB, snap.cgSlabKB = readCgroupMemoryStatsKB()
+	ioMetrics := readProcIOMetrics()
+	snap.ioReadBytes = ioMetrics.readBytes
+	snap.ioWriteBytes = ioMetrics.writeBytes
+	snap.ioCancelBytes = ioMetrics.cancelledWriteBytes
 
 	if factory != nil {
 		factory.fillRuntimeDiagSnapshot(&snap)
@@ -279,6 +299,10 @@ func bytesToKB(v uint64) int64 {
 
 func kbToMB(v int64) float64 {
 	return float64(v) / 1024.0
+}
+
+func bytesToMB(v int64) float64 {
+	return float64(v) / 1024.0 / 1024.0
 }
 
 func maybeTrimRuntimeMemory(s runtimeDiagSnapshot) {
