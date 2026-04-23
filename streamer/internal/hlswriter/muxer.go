@@ -142,6 +142,7 @@ type SegmentState struct {
 	LastWriteTime                   time.Time
 	BytesWritten                    int64
 	SegmentStartTime                time.Time
+	ArchiveGapPending               bool
 	SegmentVideoPkts                int64
 	SegmentAudioPkts                int64
 	SegmentFirstVideo               float64

@@ -763,3 +763,70 @@ func TestAbortCurrentSegmentClearsPendingBuffersAndMarksDiscontinuity(t *testing
 		t.Fatalf("abort must not publish playlist file, err=%v", err)
 	}
 }
+
+func TestCloseCurrentSegmentPersistsStableArchiveIntervalFromDuration(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 140.0)
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+
+	// Force observed write activity to look short, while media duration is 4s.
+	// Stable archive timeline must keep interval length equal to playable duration.
+	state.LastWriteTime = state.SegmentStartTime.Add(1500 * time.Millisecond)
+
+	CloseCurrentSegment(state, sc, 144.0)
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 1 {
+		t.Fatalf("archive entries = %d, want 1", len(entries))
+	}
+	entry := entries[0]
+	if entry.DurationMS != 4000 {
+		t.Fatalf("duration_ms = %d, want 4000", entry.DurationMS)
+	}
+
+	expectedEnd := entry.StartTime.Add(4 * time.Second)
+	tolerance := 250 * time.Millisecond
+	if entry.EndTime.Before(expectedEnd.Add(-tolerance)) || entry.EndTime.After(expectedEnd.Add(tolerance)) {
+		t.Fatalf("archive end_time = %s, want ~= %s", entry.EndTime.Format(time.RFC3339Nano), expectedEnd.Format(time.RFC3339Nano))
+	}
+}
+
+func TestCloseCurrentSegmentAppliesArchiveGapOnlyWhenReconnectPending(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+
+	first, _, _ := startLifecycleTestSegment(t, sc, false, 200.0)
+	writeLifecycleSegmentPayload(t, first)
+	seedSegmentForSuccessfulClose(first, 4.0, false)
+	CloseCurrentSegment(first, sc, 204.0)
+
+	entries := loadArchiveEntries(t, first, sc)
+	if len(entries) != 1 {
+		t.Fatalf("archive entries after first close = %d, want 1", len(entries))
+	}
+	firstEnd := entries[0].EndTime
+
+	second, _, _ := startLifecycleTestSegment(t, sc, false, 204.0)
+	writeLifecycleSegmentPayload(t, second)
+	seedSegmentForSuccessfulClose(second, 4.0, false)
+	second.ArchiveGapPending = true
+	second.SegmentStartTime = firstEnd.Add(5 * time.Second)
+	second.LastWriteTime = second.SegmentStartTime.Add(2 * time.Second)
+	CloseCurrentSegment(second, sc, 208.0)
+
+	entries = loadArchiveEntries(t, second, sc)
+	if len(entries) != 2 {
+		t.Fatalf("archive entries after second close = %d, want 2", len(entries))
+	}
+	firstRec := entries[0]
+	secondRec := entries[1]
+
+	gap := secondRec.StartTime.Sub(firstRec.EndTime)
+	if gap < 4500*time.Millisecond || gap > 5500*time.Millisecond {
+		t.Fatalf("archive reconnect gap = %s, want ~= 5s", gap)
+	}
+	secondSpan := secondRec.EndTime.Sub(secondRec.StartTime)
+	if secondSpan < 3750*time.Millisecond || secondSpan > 4250*time.Millisecond {
+		t.Fatalf("second archive interval = %s, want ~= 4s", secondSpan)
+	}
+}

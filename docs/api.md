@@ -862,5 +862,10 @@ Timeshift and filtered manifests (`timeshift_rel-*`, `{kind}-{ts}-{dur}.m3u8`) m
 `#EXT-X-GAP` tags for archive gaps. This is controlled by the global server option
 `hls_gap_tags` in `config.toml` (default: `true`).
 
+When GAP tags are enabled, long archive gaps are split by the stream `segment_duration`
+value (with a fallback to `10s` only if the stream value is not set).
+
+Gap placeholders are emitted only for missing archive timeline ranges.
+
 Set `hls_gap_tags = false` to suppress GAP placeholders - the manifest will contain only
 real segments with no gap entries. See [configuration reference](configuration.md#top-level-fields).

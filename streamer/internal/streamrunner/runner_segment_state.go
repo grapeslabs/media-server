@@ -115,15 +115,32 @@ func (r *StreamRunner) resetSegmentStateForHardReconnect() {
 
 	r.HLSWriteMu.Lock()
 	var durabilitySync hlswriter.DurabilitySink
+	archiveGapPending := false
 	if r.SegState != nil {
 		durabilitySync = r.SegState.DurabilitySync
+		archiveGapPending = r.SegState.ArchiveGapPending
 	}
 	r.SegState = &hlswriter.SegmentState{
-		ArchiveIndex:   r.ArchiveIndex,
-		DurabilitySync: durabilitySync,
+		ArchiveIndex:      r.ArchiveIndex,
+		DurabilitySync:    durabilitySync,
+		ArchiveGapPending: archiveGapPending,
 	}
 	r.HLSWriteMu.Unlock()
 	r.LastReconnectReqNs.Store(0)
+}
+
+func (r *StreamRunner) markArchiveGapPending() {
+	if r == nil {
+		return
+	}
+
+	r.HLSWriteMu.Lock()
+	defer r.HLSWriteMu.Unlock()
+
+	if r.SegState == nil {
+		return
+	}
+	r.SegState.ArchiveGapPending = true
 }
 
 func (r *StreamRunner) cleanupSegmentStateForTeardown() {

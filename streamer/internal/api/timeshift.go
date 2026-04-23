@@ -202,7 +202,8 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 	endTimeLocal := time.Unix(endTs, 0).In(time.Local)
 
 	type segEntry struct {
-		Ts            int64
+		Start         time.Time
+		End           time.Time
 		Dur           float64
 		Path          string
 		Discontinuity bool
@@ -214,26 +215,44 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 		logging.Warnf("timeshift.filtered.index_query_err uid=%s err=%v", sc.StreamUID, err)
 	}
 	for _, seg := range indexSegments {
-		ts := seg.StartTime.Unix()
-		segEndTs := seg.EndTime.Unix()
-		// Only include segments that fall within or overlap the requested range
-		if ts < endTs && segEndTs > startTs {
+		segStart := seg.StartTime.In(time.Local)
+		segEnd := seg.EndTime.In(time.Local)
+		fallbackDur := time.Duration(seg.DurationMS) * time.Millisecond
+		if fallbackDur <= 0 {
+			fallbackDur = time.Millisecond
+		}
+		mediaEnd := segStart.Add(fallbackDur)
+		if !segEnd.After(segStart) {
+			segEnd = mediaEnd
+		}
+		// Guard against legacy/inconsistent rows where end_time is shorter than
+		// playable segment duration. Timeline coverage must not end before EXTINF.
+		if mediaEnd.After(segEnd) {
+			segEnd = mediaEnd
+		}
+		segDur := float64(seg.DurationMS) / 1000.0
+		if segDur <= 0 {
+			segDur = fallbackDur.Seconds()
+		}
+		// Only include segments that fall within or overlap the requested range.
+		if segStart.Before(endTimeLocal) && segEnd.After(startTimeLocal) {
 			realSegments = append(realSegments, segEntry{
-				Ts:            ts,
-				Dur:           float64(seg.DurationMS) / 1000.0,
+				Start:         segStart,
+				End:           segEnd,
+				Dur:           segDur,
 				Path:          filepath.ToSlash(seg.RelativePath),
 				Discontinuity: seg.Discontinuity,
 			})
 		}
 	}
 
-	sort.Slice(realSegments, func(i, j int) bool { return realSegments[i].Ts < realSegments[j].Ts })
+	sort.Slice(realSegments, func(i, j int) bool { return realSegments[i].Start.Before(realSegments[j].Start) })
 
 	if maxSegs > 0 && len(realSegments) > maxSegs {
 		realSegments = realSegments[:maxSegs]
 		lastSeg := realSegments[len(realSegments)-1]
-		endTs = lastSeg.Ts + int64(math.Ceil(lastSeg.Dur))
-		endTimeLocal = time.Unix(endTs, 0).In(time.Local)
+		endTimeLocal = lastSeg.End
+		endTs = endTimeLocal.Unix()
 	}
 
 	type timelineItem struct {
@@ -249,8 +268,8 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 
 	for i := 0; i < len(realSegments); i++ {
 		seg := realSegments[i]
-		segStart := time.Unix(seg.Ts, 0).In(time.Local)
-		segEnd := segStart.Add(time.Duration(seg.Dur * float64(time.Second)))
+		segStart := seg.Start
+		segEnd := seg.End
 
 		if !segEnd.After(currentTime) {
 			continue
@@ -359,7 +378,7 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 		if !enableGapTags {
 			version = 3
 			if len(realSegments) > 0 {
-				sequence = int(realSegments[0].Ts / int64(divisor))
+				sequence = int(realSegments[0].Start.Unix() / int64(divisor))
 			}
 		} else {
 			if len(timeline) > 0 {
@@ -381,12 +400,11 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 
 	if !enableGapTags {
 		var realLines []string
-		var lastTs int64
-		var lastDur float64
+		var lastEnd time.Time
 		firstSeg := true
 		for _, seg := range realSegments {
 			if firstSeg {
-				t := time.Unix(seg.Ts, 0)
+				t := seg.Start
 				pdt := t.In(time.Local).Format(time.RFC3339)
 				if !isLive {
 					pdt = t.UTC().Format("2006-01-02T15:04:05Z")
@@ -394,10 +412,10 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 				realLines = append(realLines, fmt.Sprintf("#EXT-X-PROGRAM-DATE-TIME:%s", pdt))
 				firstSeg = false
 			} else {
-				gap := float64(seg.Ts) - (float64(lastTs) + lastDur)
+				gap := seg.Start.Sub(lastEnd).Seconds()
 				if seg.Discontinuity || gap > 1.5 || gap < -1.5 {
 					realLines = append(realLines, "#EXT-X-DISCONTINUITY")
-					t := time.Unix(seg.Ts, 0)
+					t := seg.Start
 					pdt := t.In(time.Local).Format(time.RFC3339)
 					if !isLive {
 						pdt = t.UTC().Format("2006-01-02T15:04:05Z")
@@ -408,8 +426,7 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 			outDur := normalizeDur(seg.Dur)
 			realLines = append(realLines, fmt.Sprintf("#EXTINF:%.3f,", outDur))
 			realLines = append(realLines, seg.Path)
-			lastTs = seg.Ts
-			lastDur = seg.Dur
+			lastEnd = seg.End
 		}
 		if len(realLines) == 0 {
 			return ""
@@ -444,9 +461,13 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 
 		if it.IsGap {
 			rem := it.Dur
+			gapChunkDur := float64(divisor)
+			if gapChunkDur <= 0 {
+				gapChunkDur = 10.0
+			}
 			for rem > 0 {
-				chunk := 10.0
-				if rem < 10.0+0.001 {
+				chunk := gapChunkDur
+				if rem < gapChunkDur+0.001 {
 					chunk = rem
 					rem = 0
 				} else {
