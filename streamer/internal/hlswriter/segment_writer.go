@@ -21,6 +21,10 @@ var writeSegmentHeader = func(ctx *astiav.FormatContext, dict *astiav.Dictionary
 	return ctx.WriteHeader(dict)
 }
 
+var writeSegmentTrailer = func(ctx *astiav.FormatContext) error {
+	return ctx.WriteTrailer()
+}
+
 // opens a new MPEG-TS file and initializes the muxer context.
 func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *config.StreamConfig, state *SegmentState) error {
 	if sc == nil || state == nil {
@@ -355,7 +359,7 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 	}
 	defer resetSegmentTransitionRuntime(state)
 
-	writeTrailerErr := state.Ctx.WriteTrailer()
+	writeTrailerErr := writeSegmentTrailer(state.Ctx)
 	if writeTrailerErr != nil {
 		rateLimitedLogForTmp(state.TmpPath, fmt.Sprintf("write trailer failed: %v", writeTrailerErr))
 		if utils.IsNoSpaceErr(writeTrailerErr) {
@@ -378,6 +382,13 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 	if state.File != nil {
 		_ = state.File.Sync()
 		_ = state.File.Close()
+	}
+
+	if writeTrailerErr != nil {
+		logging.Warnf("CloseCurrentSegment: dropping trailer-failed segment uid=%s path=%s err=%v",
+			sc.StreamUID, state.TmpPath, writeTrailerErr)
+		discardCurrentSegment(state, true, false, true)
+		return
 	}
 
 	if state.SegmentWriteFailed {

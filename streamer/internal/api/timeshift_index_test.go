@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -301,6 +302,28 @@ func TestHandleScreenshotCompatibilityScreenshotNotFound(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), "Screenshot not found") {
 		t.Fatalf("body = %q, want screenshot compatibility message", rr.Body.String())
+	}
+}
+
+func TestCopySegmentToTempFileStreamsReaderToDisk(t *testing.T) {
+	payload := strings.Repeat("abcd", 512)
+
+	tempPath, size, err := copySegmentToTempFile(strings.NewReader(payload))
+	if err != nil {
+		t.Fatalf("copySegmentToTempFile() failed: %v", err)
+	}
+	defer os.Remove(tempPath)
+
+	if size != int64(len(payload)) {
+		t.Fatalf("copied size = %d, want %d", size, len(payload))
+	}
+
+	data, err := os.ReadFile(tempPath)
+	if err != nil {
+		t.Fatalf("ReadFile() failed: %v", err)
+	}
+	if string(data) != payload {
+		t.Fatalf("copied payload mismatch")
 	}
 }
 

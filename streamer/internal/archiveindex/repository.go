@@ -20,6 +20,7 @@ const (
 
 	offloadRetryBaseDelay  = 1 * time.Minute
 	offloadRetryMaxDelay   = 30 * time.Minute
+	offloadRetryJitterSpan = 5
 	offloadDegradedAttempt = 5
 )
 
@@ -551,7 +552,7 @@ func (s *Store) ClaimDueOffloadJobs(ctx context.Context, now time.Time, limit in
 			 WHERE (
 			         (state = ? AND (next_retry_at IS NULL OR next_retry_at <= ?))
 			         OR (state IN (?, ?) AND next_retry_at IS NOT NULL AND next_retry_at <= ?)
-			         OR (state = ? AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?)
+			         OR (state = ? AND (lease_expires_at IS NULL OR lease_expires_at <= ?))
 			       )
 			   AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
 			 ORDER BY CASE WHEN next_retry_at IS NULL THEN 0 ELSE 1 END ASC, next_retry_at ASC, id ASC
@@ -1184,7 +1185,7 @@ func (s *Store) MarkOffloadJobRetryOwned(ctx context.Context, jobID int64, lease
 	}
 
 	nextAttempts := attempts + 1
-	nextRetryAt := now.Add(computeOffloadRetryDelay(nextAttempts)).UTC()
+	nextRetryAt := now.Add(computeOffloadRetryDelay(nextAttempts, jobID)).UTC()
 	nextState := offloadJobStateRetryWait
 	if !retryable || nextAttempts >= offloadDegradedAttempt {
 		nextState = offloadJobStateDegraded
@@ -1256,7 +1257,12 @@ func (s *Store) MarkOffloadJobRetryOwned(ctx context.Context, jobID int64, lease
 	return result, nil
 }
 
-func computeOffloadRetryDelay(attempt int) time.Duration {
+func computeOffloadRetryDelay(attempt int, jobID int64) time.Duration {
+	delay := computeOffloadRetryBaseDelay(attempt)
+	return applyOffloadRetryJitter(delay, attempt, jobID)
+}
+
+func computeOffloadRetryBaseDelay(attempt int) time.Duration {
 	if attempt <= 1 {
 		return offloadRetryBaseDelay
 	}
@@ -1271,6 +1277,33 @@ func computeOffloadRetryDelay(attempt int) time.Duration {
 		}
 	}
 	return delay
+}
+
+func applyOffloadRetryJitter(delay time.Duration, attempt int, jobID int64) time.Duration {
+	if delay <= 0 {
+		return delay
+	}
+	window := delay / offloadRetryJitterSpan
+	if window <= 0 {
+		return delay
+	}
+
+	seed := uint64(jobID)
+	seed ^= uint64(attempt) * 0x9e3779b97f4a7c15
+	seed ^= seed >> 33
+	seed *= 0xff51afd7ed558ccd
+	seed ^= seed >> 33
+
+	spread := uint64(int64(window)*2 + 1)
+	offset := int64(seed%spread) - int64(window)
+	jittered := delay + time.Duration(offset)
+	if jittered < offloadRetryBaseDelay {
+		return offloadRetryBaseDelay
+	}
+	if jittered > offloadRetryMaxDelay {
+		return offloadRetryMaxDelay
+	}
+	return jittered
 }
 
 func normalizeOffloadJobState(state string) string {

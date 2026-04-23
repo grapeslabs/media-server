@@ -34,6 +34,9 @@ func setArchiveManager(mgr *archive.Manager) {
 }
 
 func EnsureArchiveManager() {
+	if getArchiveManager() != nil {
+		return
+	}
 	archiveInitOnce.Do(func() {
 		cm := currentConfigManager()
 		if cm == nil {
@@ -51,6 +54,11 @@ func EnsureArchiveManager() {
 		setArchiveManager(mgr)
 		logging.Infof("archive.manager: initialized successfully")
 	})
+	if getArchiveManager() == nil {
+		archiveManagerMu.Lock()
+		archiveInitOnce = sync.Once{}
+		archiveManagerMu.Unlock()
+	}
 }
 
 func InitArchiveManager() {
@@ -62,6 +70,7 @@ func ShutdownArchiveManager() {
 	archiveManagerMu.Lock()
 	mgr := GlobalArchiveManager
 	GlobalArchiveManager = nil
+	archiveInitOnce = sync.Once{}
 	archiveManagerMu.Unlock()
 	if mgr == nil {
 		return

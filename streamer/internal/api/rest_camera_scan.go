@@ -40,6 +40,9 @@ func ensureCameraScanManager() *cameradiscovery.Manager {
 }
 
 func EnsureCameraScanManager() {
+	if getCameraScanManager() != nil {
+		return
+	}
 	cameraScanInitOnce.Do(func() {
 		// Hard defaults: camera-scan API should stay operational even if optional
 		// camera_scan_* fields are absent in config.
@@ -87,6 +90,11 @@ func EnsureCameraScanManager() {
 		setCameraScanManager(mgr)
 		logging.Infof("camera_scan.manager: initialized successfully")
 	})
+	if getCameraScanManager() == nil {
+		cameraScanManagerMu.Lock()
+		cameraScanInitOnce = sync.Once{}
+		cameraScanManagerMu.Unlock()
+	}
 }
 
 func InitCameraScanManager() {
@@ -97,6 +105,7 @@ func ShutdownCameraScanManager() {
 	cameraScanManagerMu.Lock()
 	mgr := GlobalCameraScanManager
 	GlobalCameraScanManager = nil
+	cameraScanInitOnce = sync.Once{}
 	cameraScanManagerMu.Unlock()
 	if mgr == nil {
 		return

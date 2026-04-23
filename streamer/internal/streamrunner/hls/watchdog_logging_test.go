@@ -177,7 +177,7 @@ func TestWatchdogLockHangRequestsHardReconnectReason(t *testing.T) {
 	host := newWatchdogTestHost()
 	host.tryLock = false
 
-	updatedLock := maybeRequestLockHangRecovery(now, host, host.segState, now.Add(-46*time.Second))
+	updatedLock := maybeRequestLockHangRecovery(now, host, now.Add(-46*time.Second))
 
 	if !updatedLock.Equal(now) {
 		t.Fatalf("expected watchdog to reset lock timer after hard reconnect")
@@ -202,7 +202,7 @@ func TestWatchdogLockHangDoesNotCloseSegmentFileOutsideWriterLock(t *testing.T) 
 
 	host.segState = &hlswriter.SegmentState{File: tmpFile}
 
-	_ = maybeRequestLockHangRecovery(now, host, host.segState, now.Add(-46*time.Second))
+	_ = maybeRequestLockHangRecovery(now, host, now.Add(-46*time.Second))
 
 	if _, err := tmpFile.Write([]byte("still-open")); err != nil {
 		t.Fatalf("watchdog must not close segment file outside writer lock: %v", err)

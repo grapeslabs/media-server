@@ -445,6 +445,46 @@ func TestCloseCurrentSegmentDropsMuxWriteFailedSegment(t *testing.T) {
 	}
 }
 
+func TestCloseCurrentSegmentDropsTrailerFailedSegment(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 86.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+
+	origWriteTrailer := writeSegmentTrailer
+	writeSegmentTrailer = func(_ *astiav.FormatContext) error {
+		return fmt.Errorf("forced trailer failure")
+	}
+	t.Cleanup(func() {
+		writeSegmentTrailer = origWriteTrailer
+	})
+
+	CloseCurrentSegment(state, sc, 90.0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("trailer-failed segment must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("trailer-failed segment must not publish final file, err=%v", err)
+	}
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0 for trailer-failed segment", state.CompletedSegments)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("trailer-failed segment must arm discontinuity")
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0 for trailer-failed segment", len(entries))
+	}
+
+	if playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID); ok && strings.Contains(playlist, "#EXTINF:") {
+		t.Fatalf("trailer-failed segment must not publish playlist entry, got:\n%s", playlist)
+	}
+}
+
 func TestStartNewSegmentCleansTmpOnWriteHeaderError(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), true)
 	inStreams, _, _ := newLifecycleInputStreams(t, false)

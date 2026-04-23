@@ -1032,6 +1032,56 @@ func TestClaimDueOffloadJobsReclaimsExpiredLease(t *testing.T) {
 	}
 }
 
+func TestClaimDueOffloadJobsReclaimsLegacyNullLeaseExpiry(t *testing.T) {
+	store := openTestStore(t)
+	base := time.Date(2026, 4, 8, 20, 25, 0, 0, time.UTC)
+	segmentID := mustInsertSegment(t, store, SegmentInsert{
+		StartTime:    base,
+		EndTime:      base.Add(2 * time.Second),
+		DurationMS:   2000,
+		RelativePath: "2026/04/08/20/segment_reclaim_legacy_null_lease.ts",
+	})
+	jobID, err := store.InsertOffloadJob(nil, OffloadJobInsert{
+		SegmentID:     segmentID,
+		TargetBackend: "s3_primary",
+		State:         offloadJobStatePending,
+	})
+	if err != nil {
+		t.Fatalf("InsertOffloadJob() failed: %v", err)
+	}
+	if _, err := store.db.Exec(
+		`UPDATE offload_jobs
+		    SET state = ?, lease_owner = ?, lease_token = ?, lease_expires_at = NULL
+		  WHERE id = ?`,
+		offloadJobStateInProgress,
+		"worker-legacy",
+		"token-legacy",
+		jobID,
+	); err != nil {
+		t.Fatalf("seed legacy null lease failed: %v", err)
+	}
+
+	claimed, err := store.ClaimDueOffloadJobs(nil, base, 5, "worker-new", 2*time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimDueOffloadJobs() failed: %v", err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed jobs = %d, want 1", len(claimed))
+	}
+	if claimed[0].ID != jobID {
+		t.Fatalf("claimed job id = %d, want %d", claimed[0].ID, jobID)
+	}
+	if claimed[0].LeaseOwner != "worker-new" {
+		t.Fatalf("lease owner = %q, want worker-new", claimed[0].LeaseOwner)
+	}
+	if strings.TrimSpace(claimed[0].LeaseToken) == "" {
+		t.Fatal("lease token must be refreshed on legacy reclaim")
+	}
+	if claimed[0].LeaseExpiresAt == nil || !claimed[0].LeaseExpiresAt.Equal(base.Add(2*time.Minute)) {
+		t.Fatalf("lease expiry = %v, want %v", claimed[0].LeaseExpiresAt, base.Add(2*time.Minute))
+	}
+}
+
 func TestRenewOffloadJobLeaseOwnedExtendsExpiry(t *testing.T) {
 	store := openTestStore(t)
 	base := time.Date(2026, 4, 8, 20, 30, 0, 0, time.UTC)
@@ -1193,6 +1243,80 @@ func TestMarkOffloadJobTransitionsClearLease(t *testing.T) {
 	}
 	if strings.TrimSpace(ownerRetry.String) != "" || expiresRetry.Valid {
 		t.Fatalf("retry transition must clear lease fields owner=%q expires_valid=%t", ownerRetry.String, expiresRetry.Valid)
+	}
+}
+
+func TestMarkOffloadJobRetryAddsJitterWithinBounds(t *testing.T) {
+	store := openTestStore(t)
+	base := time.Date(2026, 4, 8, 21, 15, 0, 0, time.UTC)
+
+	makeJob := func(rel string) int64 {
+		segmentID := mustInsertSegment(t, store, SegmentInsert{
+			StartTime:    base,
+			EndTime:      base.Add(2 * time.Second),
+			DurationMS:   2000,
+			RelativePath: rel,
+		})
+		jobID, err := store.InsertOffloadJob(nil, OffloadJobInsert{
+			SegmentID:     segmentID,
+			TargetBackend: "s3_primary",
+			State:         offloadJobStatePending,
+		})
+		if err != nil {
+			t.Fatalf("InsertOffloadJob(%q) failed: %v", rel, err)
+		}
+		return jobID
+	}
+
+	minDelay := offloadRetryBaseDelay - offloadRetryBaseDelay/offloadRetryJitterSpan
+	maxDelay := offloadRetryBaseDelay + offloadRetryBaseDelay/offloadRetryJitterSpan
+
+	seen := make(map[time.Duration]struct{})
+	for i := 0; i < 8; i++ {
+		jobID := makeJob(fmt.Sprintf("2026/04/08/21/segment_retry_jitter_%d.ts", i))
+		res, err := store.MarkOffloadJobRetry(nil, jobID, "temporary failure", true, base)
+		if err != nil {
+			t.Fatalf("MarkOffloadJobRetry(job=%d) failed: %v", i, err)
+		}
+		delay := res.NextRetryAt.Sub(base)
+		if delay < minDelay || delay > maxDelay {
+			t.Fatalf("delay(job=%d) = %s, want within [%s, %s]", i, delay, minDelay, maxDelay)
+		}
+		seen[delay] = struct{}{}
+	}
+	if len(seen) < 2 {
+		t.Fatalf("expected jitter to spread retry delays across jobs, got delays=%v", seen)
+	}
+}
+
+func TestMarkOffloadJobRetryJitterPreservesMaxCap(t *testing.T) {
+	store := openTestStore(t)
+	base := time.Date(2026, 4, 8, 21, 30, 0, 0, time.UTC)
+	segmentID := mustInsertSegment(t, store, SegmentInsert{
+		StartTime:    base,
+		EndTime:      base.Add(2 * time.Second),
+		DurationMS:   2000,
+		RelativePath: "2026/04/08/21/segment_retry_jitter_cap.ts",
+	})
+	jobID, err := store.InsertOffloadJob(nil, OffloadJobInsert{
+		SegmentID:     segmentID,
+		TargetBackend: "s3_primary",
+		State:         offloadJobStatePending,
+		Attempts:      99,
+	})
+	if err != nil {
+		t.Fatalf("InsertOffloadJob() failed: %v", err)
+	}
+
+	res, err := store.MarkOffloadJobRetry(nil, jobID, "temporary failure", true, base)
+	if err != nil {
+		t.Fatalf("MarkOffloadJobRetry() failed: %v", err)
+	}
+
+	delay := res.NextRetryAt.Sub(base)
+	minDelay := offloadRetryMaxDelay - offloadRetryMaxDelay/offloadRetryJitterSpan
+	if delay < minDelay || delay > offloadRetryMaxDelay {
+		t.Fatalf("delay = %s, want within [%s, %s]", delay, minDelay, offloadRetryMaxDelay)
 	}
 }
 

@@ -7,6 +7,20 @@ import (
 	"github.com/asticode/go-astiav"
 )
 
+type transcodeRuntimeStub struct {
+	uid string
+}
+
+func (r transcodeRuntimeStub) StreamUID() string {
+	return r.uid
+}
+
+func (transcodeRuntimeStub) RequestInputReconnectHard(string) {}
+
+func (transcodeRuntimeStub) ReconnectRequested() bool {
+	return false
+}
+
 func TestShouldReportTranscodeNoOutput(t *testing.T) {
 	now := time.Now()
 	threshold := 30 * time.Second
@@ -116,5 +130,19 @@ func TestConsumeWaitingForKeyframeResumesOnKeyPacket(t *testing.T) {
 	}
 	if !w.forceKeyframe || !w.flushDecoder {
 		t.Fatal("forceKeyframe/flushDecoder must be armed on key packet")
+	}
+}
+
+func TestMarkStopTimedOutPreservesRuntimePointerForStillRunningWorker(t *testing.T) {
+	runtime := transcodeRuntimeStub{uid: "stream-test"}
+	w := &streamWorker{r: runtime}
+
+	w.markStopTimedOut()
+
+	if !w.hasStopTimedOut() {
+		t.Fatal("worker must record stop timeout")
+	}
+	if got := streamUID(nil, w.r); got != "stream-test" {
+		t.Fatalf("runtime pointer must stay available for still-running worker, got uid=%q", got)
 	}
 }

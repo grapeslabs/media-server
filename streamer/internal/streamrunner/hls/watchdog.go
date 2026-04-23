@@ -165,7 +165,7 @@ func maybeRequestNoOutputRecovery(now time.Time, host WatchdogHost, segState *hl
 	return now
 }
 
-func maybeRequestLockHangRecovery(now time.Time, host WatchdogHost, segState *hlswriter.SegmentState, lastSuccessLock time.Time) time.Time {
+func maybeRequestLockHangRecovery(now time.Time, host WatchdogHost, lastSuccessLock time.Time) time.Time {
 	if host == nil {
 		return lastSuccessLock
 	}
@@ -221,11 +221,6 @@ func RunWatchdog(host WatchdogHost) {
 				continue
 			}
 
-			segState := host.HlsSegmentState()
-			if segState == nil {
-				continue
-			}
-
 			sc := host.StreamConfig()
 			uid := ""
 			if sc != nil {
@@ -234,6 +229,11 @@ func RunWatchdog(host WatchdogHost) {
 
 			if host.TryLockHLSWrite() {
 				lastSuccLock = time.Now()
+				segState := host.HlsSegmentState()
+				if segState == nil {
+					host.UnlockHLSWrite()
+					continue
+				}
 				if !segState.LastWriteTime.IsZero() && segState.LastWriteTime.After(lastSegmentOutputProgress) {
 					lastSegmentOutputProgress = segState.LastWriteTime
 				}
@@ -251,7 +251,7 @@ func RunWatchdog(host WatchdogHost) {
 				lastSegmentOutputProgress = maybeRequestNoOutputRecovery(now, host, segState, lastSegmentOutputProgress)
 				host.UnlockHLSWrite()
 			} else {
-				lastSuccLock = maybeRequestLockHangRecovery(now, host, segState, lastSuccLock)
+				lastSuccLock = maybeRequestLockHangRecovery(now, host, lastSuccLock)
 			}
 		}
 	}

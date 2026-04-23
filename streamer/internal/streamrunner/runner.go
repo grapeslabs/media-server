@@ -132,7 +132,25 @@ readLoop:
 			}
 		}
 
-		if changed, pending, oldMedia, oldCodec, newMedia, newCodec := streamhls.RefreshStreamStateFromInput(s); changed {
+		r.StreamsMu.Lock()
+		s = r.Streams[pkt.StreamIndex()]
+		var changed bool
+		var pending bool
+		var oldMedia astiav.MediaType
+		var oldCodec astiav.CodecID
+		var newMedia astiav.MediaType
+		var newCodec astiav.CodecID
+		if s != nil {
+			changed, pending, oldMedia, oldCodec, newMedia, newCodec = streamhls.RefreshStreamStateFromInput(s)
+		}
+		r.StreamsMu.Unlock()
+		if s == nil {
+			pkt.Unref()
+			r.RequestInputReconnect(fmt.Sprintf("unknown stream index: %d", pkt.StreamIndex()))
+			continue
+		}
+
+		if changed {
 			pkt.Unref()
 			changeReason := fmt.Sprintf("input stream changed idx:%d %v/%v -> %v/%v",
 				s.InputStream.Index(), oldMedia, oldCodec, newMedia, newCodec)

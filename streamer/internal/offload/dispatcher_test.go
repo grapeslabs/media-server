@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -80,6 +81,71 @@ func TestDispatcherEventDedupeByStream(t *testing.T) {
 	waitForCondition(t, 2*time.Second, func() bool {
 		return store.ClaimCalls() >= 1
 	}, "single stream drain scheduling")
+}
+
+func TestDispatcherNotifySegmentEnqueuedCoalescesBackpressureSignals(t *testing.T) {
+	outputDir, relPath := createLocalSegmentFixture(t, "2026/04/07/18/segment_prestart.ts")
+	store := &fakeIndexStore{
+		jobs: []archiveindex.OffloadJobRecord{
+			{
+				ID:            1,
+				SegmentID:     11,
+				TargetBackend: "s3_primary",
+				State:         "pending",
+			},
+		},
+		segments: map[int64]archiveindex.SegmentRecord{
+			11: {
+				ID:           11,
+				RelativePath: relPath,
+			},
+		},
+	}
+	backend := &fakeWritableBackend{name: "s3_primary"}
+	provider := &fakeStoreProvider{stores: map[string]*fakeIndexStore{outputDir: store}}
+
+	dispatcher, err := NewDispatcher([]archivestorage.WritableBackend{backend}, DispatcherOptions{
+		WorkerCount: 1,
+		EventQueue:  1,
+		AcquireStore: func(outputDir string) (ArchiveIndexStore, error) {
+			return provider.Acquire(outputDir)
+		},
+		ReleaseStore: provider.Release,
+	})
+	if err != nil {
+		t.Fatalf("NewDispatcher() failed: %v", err)
+	}
+	dispatcher.RegisterStream(config.StreamConfig{
+		StreamUID:             "stream-prestart",
+		OutputDir:             outputDir,
+		ArchiveOffloadBackend: "s3_primary",
+	})
+
+	before := runtime.NumGoroutine()
+	for i := 0; i < 5000; i++ {
+		dispatcher.NotifySegmentEnqueued(SegmentEnqueuedEvent{
+			StreamUID:     "stream-prestart",
+			OutputDir:     outputDir,
+			SegmentID:     11,
+			TargetBackend: "s3_primary",
+		})
+	}
+	time.Sleep(50 * time.Millisecond)
+	after := runtime.NumGoroutine()
+	if delta := after - before; delta > 64 {
+		t.Fatalf("goroutine delta = %d, want <= 64", delta)
+	}
+
+	if err := dispatcher.Start(); err != nil {
+		t.Fatalf("Start() failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = dispatcher.Stop(2 * time.Second)
+	})
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		return backend.PutCalls() == 1
+	}, "single upload after coalesced pre-start notify")
 }
 
 func TestDispatcherWorkerPoolBounded(t *testing.T) {

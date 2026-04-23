@@ -554,6 +554,81 @@ func TestOpenDedupeOffloadJobsKeepsBestStateAndLatestUpdate(t *testing.T) {
 	}
 }
 
+func TestOpenSanitizesLegacyInProgressNullLeaseOwnerToken(t *testing.T) {
+	outputDir := t.TempDir()
+	dbPath := filepath.Join(outputDir, dbFileName)
+
+	legacyDB, err := sql.Open(sqliteDriverName, dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db failed: %v", err)
+	}
+	start := time.Date(2026, 4, 9, 10, 0, 0, 0, time.UTC).UnixMilli()
+	end := time.Date(2026, 4, 9, 10, 0, 2, 0, time.UTC).UnixMilli()
+	if _, err := legacyDB.Exec(`CREATE TABLE segments (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		start_time    INTEGER NOT NULL,
+		end_time      INTEGER NOT NULL,
+		duration_ms   INTEGER NOT NULL,
+		discontinuity INTEGER NOT NULL DEFAULT 0,
+		relative_path TEXT    NOT NULL,
+		size_bytes    INTEGER NOT NULL DEFAULT 0,
+		storage_state TEXT    NOT NULL DEFAULT 'local',
+		created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+	);`); err != nil {
+		t.Fatalf("legacy create segments failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(`CREATE TABLE offload_jobs (
+		id               INTEGER PRIMARY KEY AUTOINCREMENT,
+		segment_id       INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+		target_backend   TEXT    NOT NULL,
+		state            TEXT    NOT NULL DEFAULT 'pending',
+		attempts         INTEGER NOT NULL DEFAULT 0,
+		last_error       TEXT,
+		created_at       INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+		next_retry_at    INTEGER,
+		lease_owner      TEXT,
+		lease_token      TEXT,
+		lease_expires_at INTEGER,
+		updated_at       INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+	);`); err != nil {
+		t.Fatalf("legacy create offload_jobs failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(`INSERT INTO segments(id, start_time, end_time, duration_ms, discontinuity, relative_path, size_bytes, storage_state)
+		VALUES(1, ?, ?, 2000, 0, '2026/04/09/10/segment_legacy_null_lease.ts', 100, 'local')`, start, end); err != nil {
+		t.Fatalf("legacy insert segment failed: %v", err)
+	}
+	if _, err := legacyDB.Exec(`INSERT INTO offload_jobs(segment_id, target_backend, state, attempts, lease_owner, lease_token, lease_expires_at, updated_at)
+		VALUES(1, 'archive-s3', 'in_progress', 2, 'worker-legacy', 'token-legacy', NULL, 150)`); err != nil {
+		t.Fatalf("legacy insert offload job failed: %v", err)
+	}
+	if err := legacyDB.Close(); err != nil {
+		t.Fatalf("legacy close failed: %v", err)
+	}
+
+	store, err := Open(outputDir)
+	if err != nil {
+		t.Fatalf("Open() failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := store.Close(); closeErr != nil {
+			t.Fatalf("Close() failed: %v", closeErr)
+		}
+	})
+
+	var owner sql.NullString
+	var token sql.NullString
+	var state string
+	if err := store.db.QueryRow(`SELECT state, lease_owner, lease_token FROM offload_jobs WHERE segment_id = 1`).Scan(&state, &owner, &token); err != nil {
+		t.Fatalf("query migrated offload job failed: %v", err)
+	}
+	if state != offloadJobStateInProgress {
+		t.Fatalf("state = %q, want %q", state, offloadJobStateInProgress)
+	}
+	if strings.TrimSpace(owner.String) != "" || strings.TrimSpace(token.String) != "" {
+		t.Fatalf("legacy null-lease owner/token must be cleared, owner=%q token=%q", owner.String, token.String)
+	}
+}
+
 func TestFindSegmentByRelativePath(t *testing.T) {
 	store := openTestStore(t)
 	start := time.Date(2026, 4, 7, 16, 0, 0, 0, time.UTC)

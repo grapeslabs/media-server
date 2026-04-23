@@ -1,13 +1,13 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -586,18 +586,42 @@ func generateScreenshotFromSegment(sc *config.StreamConfig, relPath string) ([]b
 	}
 	defer obj.Reader.Close()
 
-	data, err := io.ReadAll(obj.Reader)
+	tempPath, size, err := copySegmentToTempFile(obj.Reader)
 	if err != nil {
 		return nil, err
 	}
-	if len(data) < 1024 {
+	defer os.Remove(tempPath)
+	if size < 1024 {
 		return nil, fmt.Errorf("file too small")
 	}
-	return generateScreenshotFromTSBytes(data)
+	return generateScreenshotFromTSFile(tempPath)
+}
+
+func copySegmentToTempFile(src io.Reader) (string, int64, error) {
+	tmpFile, err := os.CreateTemp("", "timeshift-screenshot-*.ts")
+	if err != nil {
+		return "", 0, err
+	}
+	defer func() {
+		_ = tmpFile.Close()
+	}()
+
+	size, err := io.Copy(tmpFile, src)
+	if err != nil {
+		path := tmpFile.Name()
+		_ = os.Remove(path)
+		return "", 0, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		path := tmpFile.Name()
+		_ = os.Remove(path)
+		return "", 0, err
+	}
+	return tmpFile.Name(), size, nil
 }
 
 // uses FFmpeg to extract a video frame as a JPEG image.
-func generateScreenshotFromTSBytes(tsData []byte) ([]byte, error) {
+func generateScreenshotFromTSFile(tsPath string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 
@@ -607,28 +631,27 @@ func generateScreenshotFromTSBytes(tsData []byte) ([]byte, error) {
 		"-loglevel", "error",
 		"-fflags", "+genpts",
 		"-f", "mpegts",
-		"-i", "pipe:0",
+		"-i", tsPath,
 		"-frames:v", "1",
 		"-vf", vf,
 		"-q:v", "3",
 		"-f", "mjpeg",
 		"-")
 
-	var out bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdin = bytes.NewReader(tsData)
-	cmd.Stdout = &out
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("ffmpeg error: %v, stderr: %s", err, stderr.String())
+	out, err := cmd.Output()
+	if err != nil {
+		var stderr []byte
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			stderr = exitErr.Stderr
+		}
+		return nil, fmt.Errorf("ffmpeg error: %v, stderr: %s", err, strings.TrimSpace(string(stderr)))
 	}
 
-	data := out.Bytes()
-	if len(data) == 0 {
+	if len(out) == 0 {
 		return nil, fmt.Errorf("ffmpeg returned empty output")
 	}
-	return data, nil
+	return out, nil
 }
 
 // writes an HLS playlist response with appropriate headers.
