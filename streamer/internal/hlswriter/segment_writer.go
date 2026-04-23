@@ -37,6 +37,15 @@ var closeSegmentFile = func(f *os.File) error {
 var (
 	durabilityFallbackLastLog   = make(map[string]time.Time)
 	durabilityFallbackLastLogMu sync.Mutex
+	durabilityFallbackLastClean time.Time
+	durabilityFallbackNow       = time.Now
+)
+
+const (
+	durabilityFallbackLogInterval   = 30 * time.Second
+	durabilityFallbackEntryTTL      = 30 * time.Minute
+	durabilityFallbackCleanupPeriod = 2 * time.Minute
+	durabilityFallbackMaxEntries    = 4096
 )
 
 // opens a new MPEG-TS file and initializes the muxer context.
@@ -609,19 +618,23 @@ func logDurabilitySyncFallback(sc *config.StreamConfig, state *SegmentState) {
 		return
 	}
 
-	now := time.Now()
+	now := durabilityFallbackNow()
 	uid := strings.TrimSpace(sc.StreamUID)
 	if uid == "" {
 		uid = "<empty>"
 	}
 
 	durabilityFallbackLastLogMu.Lock()
+	cleanupDurabilityFallbackCacheLocked(now)
 	last, ok := durabilityFallbackLastLog[uid]
-	if ok && now.Sub(last) < 30*time.Second {
+	if ok && now.Sub(last) < durabilityFallbackLogInterval {
 		durabilityFallbackLastLogMu.Unlock()
 		return
 	}
 	durabilityFallbackLastLog[uid] = now
+	if len(durabilityFallbackLastLog) > durabilityFallbackMaxEntries {
+		trimDurabilityFallbackCacheToLimitLocked(durabilityFallbackMaxEntries)
+	}
 	durabilityFallbackLastLogMu.Unlock()
 
 	sinkNil := state == nil || state.DurabilitySync == nil
@@ -633,6 +646,49 @@ func logDurabilitySyncFallback(sc *config.StreamConfig, state *SegmentState) {
 		sinkNil,
 		sc.OutputDir,
 	)
+}
+
+func cleanupDurabilityFallbackCacheLocked(now time.Time) {
+	if now.Sub(durabilityFallbackLastClean) < durabilityFallbackCleanupPeriod &&
+		len(durabilityFallbackLastLog) <= durabilityFallbackMaxEntries {
+		return
+	}
+	cutoff := now.Add(-durabilityFallbackEntryTTL)
+	for uid, last := range durabilityFallbackLastLog {
+		if last.Before(cutoff) {
+			delete(durabilityFallbackLastLog, uid)
+		}
+	}
+	trimDurabilityFallbackCacheToLimitLocked(durabilityFallbackMaxEntries)
+	durabilityFallbackLastClean = now
+}
+
+func trimDurabilityFallbackCacheToLimitLocked(limit int) {
+	if limit <= 0 || len(durabilityFallbackLastLog) <= limit {
+		return
+	}
+	type logEntry struct {
+		uid  string
+		time time.Time
+	}
+	entries := make([]logEntry, 0, len(durabilityFallbackLastLog))
+	for uid, ts := range durabilityFallbackLastLog {
+		entries = append(entries, logEntry{uid: uid, time: ts})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].time.Before(entries[j].time)
+	})
+	excess := len(entries) - limit
+	for i := 0; i < excess; i++ {
+		delete(durabilityFallbackLastLog, entries[i].uid)
+	}
+}
+
+func resetDurabilityFallbackCacheForTests() {
+	durabilityFallbackLastLogMu.Lock()
+	defer durabilityFallbackLastLogMu.Unlock()
+	durabilityFallbackLastLog = make(map[string]time.Time)
+	durabilityFallbackLastClean = time.Time{}
 }
 
 // stops the current segment without adding it to the playlist.
