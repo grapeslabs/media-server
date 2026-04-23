@@ -50,7 +50,13 @@ func TestProbeHTTPDetectsPopularVendorsFromServerHeader(t *testing.T) {
 		want   string
 	}{
 		{name: "Hikvision", header: "Hikvision-Webs", want: "hikvision"},
+		{name: "EZVIZ", header: "EZVIZ Camera", want: "hikvision"},
+		{name: "HiWatch", header: "HiWatch-Webs", want: "hikvision"},
+		{name: "IFlow", header: "i-FLOW", want: "hikvision"},
 		{name: "Dahua", header: "DahuaHttpd", want: "dahua"},
+		{name: "IMOU", header: "Imou-Web", want: "dahua"},
+		{name: "Lechange", header: "LeChange", want: "dahua"},
+		{name: "EZIP", header: "EZ-IP", want: "dahua"},
 		{name: "Axis", header: "AXIS/2.0", want: "axis"},
 		{name: "Uniview", header: "UNV-Server", want: "uniview"},
 		{name: "Hanwha", header: "Wisenet NVR", want: "hanwha"},
@@ -59,6 +65,10 @@ func TestProbeHTTPDetectsPopularVendorsFromServerHeader(t *testing.T) {
 		{name: "XM", header: "Xiongmai Technology", want: "xm"},
 		{name: "Milesight", header: "Milesight", want: "milesight"},
 		{name: "Tiandy", header: "Tiandy", want: "tiandy"},
+		{name: "Xiaomi", header: "Xiaomi Camera", want: "xiaomi"},
+		{name: "Aqara", header: "Aqara Hub", want: "aqara"},
+		{name: "Botslab", header: "BOTSLAB", want: "botslab"},
+		{name: "Tapo", header: "Tapo Camera", want: "tp-link"},
 	}
 
 	for _, tc := range cases {

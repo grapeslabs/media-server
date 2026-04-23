@@ -346,9 +346,19 @@ func inferVendorModelFromRTSP(headers map[string]string) (vendor string, model s
 	}
 
 	switch {
-	case strings.Contains(joined, "hikvision"), strings.Contains(joined, "haikang"):
+	case strings.Contains(joined, "hikvision"),
+		strings.Contains(joined, "haikang"),
+		strings.Contains(joined, "hiwatch"),
+		strings.Contains(joined, "iflow"),
+		strings.Contains(joined, "i-flow"):
 		vendor = "hikvision"
-	case strings.Contains(joined, "dahua"), strings.Contains(joined, "dhip"):
+	case strings.Contains(joined, "ezviz"):
+		vendor = "hikvision"
+	case strings.Contains(joined, "dahua"),
+		strings.Contains(joined, "dhip"),
+		strings.Contains(joined, "ez-ip"):
+		vendor = "dahua"
+	case strings.Contains(joined, "imou"), strings.Contains(joined, "lechange"), strings.Contains(joined, "amcrest"):
 		vendor = "dahua"
 	case strings.Contains(joined, "axis"):
 		vendor = "axis"
@@ -366,6 +376,16 @@ func inferVendorModelFromRTSP(headers map[string]string) (vendor string, model s
 		vendor = "milesight"
 	case strings.Contains(joined, "tiandy"):
 		vendor = "tiandy"
+	case strings.Contains(joined, "xiaomi"),
+		strings.Contains(joined, "mijia"),
+		strings.Contains(joined, "chuangmi"),
+		strings.Contains(joined, "imilab"),
+		strings.Contains(joined, "imi lab"):
+		vendor = "xiaomi"
+	case strings.Contains(joined, "aqara"), strings.Contains(joined, "lumi united"):
+		vendor = "aqara"
+	case strings.Contains(joined, "botslab"):
+		vendor = "botslab"
 	}
 
 	switch {

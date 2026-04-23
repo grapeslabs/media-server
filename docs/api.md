@@ -477,6 +477,12 @@ Fields in `cameras[]`:
 - `screenshotUrl`
 - `detectedProtocols`
 
+Field behavior notes:
+
+- `model` and `vendor` are normalized scan outputs; values can be inferred from ONVIF/RTSP/HTTP/MAC metadata.
+- `vendor` may be inferred from a strong model signature even when the device does not explicitly report manufacturer.
+- Vendor aliases from device metadata may be normalized to canonical vendor names (for example, `EZVIZ/HiWatch/i-FLOW -> hikvision`, `IMOU/EZ-IP -> dahua`, `Tapo -> tp-link`).
+
 ## `POST /api/v1/camera-scan/cancel`
 
 Example:

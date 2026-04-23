@@ -3,6 +3,8 @@ package cameradiscovery
 import (
 	"context"
 	"testing"
+
+	"videostream/internal/cameradiscovery/probe"
 )
 
 func TestScanSingleHostARPOnlyCreatesCamera(t *testing.T) {
@@ -49,6 +51,7 @@ func TestScanSingleHostARPOnlyPopularOUIVendors(t *testing.T) {
 		{name: "Uniview", mac: "D4:E0:B0:AA:BB:CC", want: "uniview"},
 		{name: "Hanwha", mac: "14:14:4B:AA:BB:CC", want: "hanwha"},
 		{name: "Reolink", mac: "EC:71:DB:AA:BB:CC", want: "reolink"},
+		{name: "Tiandy", mac: "E4:E6:6C:AA:BB:CC", want: "tiandy"},
 	}
 
 	for _, tc := range cases {
@@ -129,6 +132,38 @@ func TestScanSingleHostZeroMACSkipped(t *testing.T) {
 	}
 	if camera != nil {
 		t.Fatalf("expected zero-mac host to be skipped")
+	}
+}
+
+func TestScanSingleHostONVIFModelInfersVendor(t *testing.T) {
+	cfg := ManagerConfig{CommonPorts: nil}
+	camera, reachable, warnings := scanSingleHost(
+		context.Background(),
+		cfg,
+		"192.168.1.200",
+		"",
+		&probe.ONVIFDevice{
+			IP:    "192.168.1.200",
+			Model: "tc-c34hs%20spec%3ai3%2fe%2fy%2fc%2fsd%2f2.8mm%2fv4.2",
+		},
+	)
+	if !reachable {
+		t.Fatalf("expected host to be reachable via ONVIF")
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("expected no warnings, got %v", warnings)
+	}
+	if camera == nil {
+		t.Fatalf("expected camera result")
+	}
+	if camera.Vendor != "tiandy" {
+		t.Fatalf("vendor=%q want=%q", camera.Vendor, "tiandy")
+	}
+	if camera.Model == "" {
+		t.Fatalf("expected normalized model to be non-empty")
+	}
+	if !hasProtocol(camera.DetectedProtocols, "ONVIF") {
+		t.Fatalf("expected ONVIF protocol in detected list: %v", camera.DetectedProtocols)
 	}
 }
 
