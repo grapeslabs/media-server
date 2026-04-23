@@ -24,7 +24,17 @@ var (
 		return os.CreateTemp(dir, pattern)
 	}
 	persistRenameFile = os.Rename
+	persistSyncDir    = syncConfigDir
 )
+
+func syncConfigDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
 
 type persistedStorageBackend struct {
 	Name                 string  `toml:"name"`
@@ -241,6 +251,9 @@ func writeConfigAtomically(path string, cfg *config.Config) error {
 
 	if err := persistRenameFile(tempPath, path); err != nil {
 		return fmt.Errorf("failed to replace config %s: %w", path, err)
+	}
+	if err := persistSyncDir(dir); err != nil {
+		return fmt.Errorf("failed to sync config directory %s: %w", dir, err)
 	}
 
 	cleanupTemp = false

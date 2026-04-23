@@ -145,10 +145,12 @@ func withPersistHooks(t *testing.T) {
 
 	origCreateTempFile := persistCreateTempFile
 	origRenameFile := persistRenameFile
+	origSyncDir := persistSyncDir
 
 	t.Cleanup(func() {
 		persistCreateTempFile = origCreateTempFile
 		persistRenameFile = origRenameFile
+		persistSyncDir = origSyncDir
 	})
 }
 
@@ -213,6 +215,24 @@ func TestSaveToDiskReplacesFileAtomically(t *testing.T) {
 		t.Fatalf("saved config is not parseable TOML: %v", err)
 	}
 	assertOnlyConfigFileInDir(t, dir)
+}
+
+func TestSaveToDiskSyncsConfigDirectoryAfterRename(t *testing.T) {
+	cm := newRepresentativeConfigManager(t)
+	withPersistHooks(t)
+
+	var syncedDir string
+	persistSyncDir = func(dir string) error {
+		syncedDir = dir
+		return nil
+	}
+
+	if err := cm.SaveToDisk(); err != nil {
+		t.Fatalf("SaveToDisk() failed: %v", err)
+	}
+	if syncedDir != filepath.Dir(cm.path) {
+		t.Fatalf("persistSyncDir dir = %q, want %q", syncedDir, filepath.Dir(cm.path))
+	}
 }
 
 func TestSaveToDiskRoundTripsThroughConfigLoad(t *testing.T) {
@@ -526,6 +546,21 @@ func TestSaveToDiskCleansTempFileOnRenameFailure(t *testing.T) {
 	}
 	if _, statErr := os.Stat(tempPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("temp file %q still exists after rename failure: %v", tempPath, statErr)
+	}
+	assertOnlyConfigFileInDir(t, filepath.Dir(cm.path))
+	assertConfigStillLoads(t, cm.path)
+}
+
+func TestSaveToDiskReturnsErrorOnDirectorySyncFailure(t *testing.T) {
+	cm := newRepresentativeConfigManager(t)
+	withPersistHooks(t)
+
+	syncErr := errors.New("dir sync failed")
+	persistSyncDir = func(string) error { return syncErr }
+
+	err := cm.SaveToDisk()
+	if !errors.Is(err, syncErr) {
+		t.Fatalf("SaveToDisk() error = %v, want %v", err, syncErr)
 	}
 	assertOnlyConfigFileInDir(t, filepath.Dir(cm.path))
 	assertConfigStillLoads(t, cm.path)
