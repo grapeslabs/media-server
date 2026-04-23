@@ -1,8 +1,6 @@
 package packet
 
 import (
-	"fmt"
-	"math"
 	"time"
 
 	"videostream/internal/hlswriter"
@@ -75,74 +73,14 @@ func WritePacketLocked(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 	audioCodecFrom := astiav.CodecID(0)
 	audioCodecTo := astiav.CodecID(0)
 	now := time.Now()
-	if !isVideo && !isCorrupt {
-		markAudioPacketSeen(segState, s.InputStream.Index(), now)
-	}
-
-	if segState.Ctx == nil {
-		if segState.StartupWaitSince.IsZero() {
-			segState.StartupWaitSince = now
-		}
-	} else {
-		segState.StartupWaitSince = time.Time{}
-		segState.LastStartupWarn = time.Time{}
-	}
-
 	forceStartup := false
 	startupWaited := time.Duration(0)
-	if segState.Ctx == nil {
-		forceStartup, startupWaited = startupForceAllowed(segState, s, sc, now)
-	}
-
-	if !isVideo && hasVideo && isAudioSyncSuppressed(segState, now) {
-		segState.AudioSyncSuppressedUntil = time.Time{}
-		hasAudio = hasMuxableAudioInStreams(segState, streams)
-		if segState.Ctx != nil {
-			ApplyHLSDiscontinuityLocked(segState, sc, true, "audio resumed after temporary sync suppression")
-			bufferPendingAudio(segState, s, pkt)
-			return nil
-		}
-	}
-
-	if isVideo && segState.WaitingForAudioSync {
-		bufferPendingVideo(segState, s, pkt)
-		if tryStartSegmentWithAudioSync(r, segState, streams, sc) {
-			return nil
-		}
-		forceStartup, startupWaited = startupForceAllowed(segState, s, sc, now)
-		if !forceStartup {
-			maybeLogStartupBlocked(segState, sc, now, "waiting for audio sync", startupWaited, false, hasAudio)
-			return nil
-		}
-		dropLatestPendingVideo(segState, s.InputStream.Index())
-		segState.WaitingForAudioSync = false
-		segState.WaitingAudioSince = time.Time{}
-		segState.PendingKeyPTS = 0
-		segState.AudioSyncSuppressedUntil = now.Add(audioSyncSuppressionDuration(sc))
-		uid := ""
-		if sc != nil {
-			uid = sc.StreamUID
-		}
-		logging.Warnf("HLS startup fallback (uid:%s): forcing start without audio sync after %.1fs",
-			uid, startupWaited.Seconds())
-	}
-
-	if !isVideo && hasVideo {
-		if segState.WaitingForAudioSync {
-			bufferPendingAudio(segState, s, pkt)
-			if !tryStartSegmentWithAudioSync(r, segState, streams, sc) {
-				maybeLogStartupBlocked(segState, sc, now, "waiting for audio while syncing", startupWaited, false, hasAudio)
-			}
-			return nil
-		}
-		if segState.WaitingForKeyframe || segState.Ctx == nil ||
-			segState.LastVideoSec <= 0 || (hasSegmentStartPTS(segState) && segState.LastVideoSec < segState.StartPTS-1e-3) {
-			bufferPendingAudio(segState, s, pkt)
-			if !forceStartup {
-				maybeReconnectOnKeyframeTimeout(r, segState, sc)
-			}
-			return nil
-		}
+	if handled, updatedHasAudio, updatedForceStartup, updatedStartupWaited := handleWritePacketStartupPhase(pkt, s, r, segState, sc, streams, isVideo, hasVideo, hasAudio, isCorrupt, now); handled {
+		return nil
+	} else {
+		hasAudio = updatedHasAudio
+		forceStartup = updatedForceStartup
+		startupWaited = updatedStartupWaited
 	}
 
 	tb := s.CachedTimeBase
@@ -218,150 +156,22 @@ afterAudioCodecProbe:
 		}
 	}
 
-	expectedDelta := expectedDeltaForPacket(pkt, s, num, den)
-	tl := getTimelineState(segState, s.InputStream.Index())
-	origPts := pkt.Pts()
-	origDts := pkt.Dts()
-	useWallClockVideoTS := isVideo && segState != nil && segState.PreferWallclockVideoTS
-	if isVideo && segState != nil && segState.VideoTimeShiftSec != 0 {
-		shiftUnits := int64(math.Round(segState.VideoTimeShiftSec * float64(den) / float64(num)))
-		if origPts >= 0 {
-			origPts += shiftUnits
-		}
-		if origDts >= 0 {
-			origDts += shiftUnits
-		}
-	}
-	if useWallClockVideoTS {
-		origPts = -1
-		origDts = -1
-	}
-	base := origPts
-	if isVideo {
-		if useWallClockVideoTS {
-			base = synthesizeVideoBaseFromWall(segState, sc, s.InputStream.Index(), num, den, now, expectedDelta)
-		} else {
-			base = videoBaseTimestamp(origPts, origDts)
-			if base < 0 {
-				base = synthesizeVideoBaseFromWall(segState, sc, s.InputStream.Index(), num, den, now, expectedDelta)
-			} else {
-				clearNoTSVideoState(segState, s.InputStream.Index())
-			}
-		}
-	} else if base < 0 {
-		base = origDts
-	}
+	units := int64(0)
+	pts := 0.0
 	timingDiscontinuity := false
-	origBase := base
-	step := expectedDelta
-	if step <= 0 && tl != nil {
-		step = tl.LastOutDelta
-	}
-	if step <= 0 {
-		step = 1
-	}
-
-	offsetLimit := timingGapLimit(num, den, expectedDelta, !isVideo)
-	offsetReady := false
-	offset := int64(0)
-	if tl != nil && tl.Init && origBase >= 0 {
-		offset = origBase - tl.LastInPts
-		offsetReady = true
-	}
-
-	if tl != nil && tl.DiscActive {
-		if offsetReady {
-			if offset <= offsetLimit && offset >= -offsetLimit {
-				tl.DiscClearCount++
-				if tl.DiscClearCount >= discClearThreshold {
-					tl.DiscActive = false
-					tl.DiscClearCount = 0
-					uid := ""
-					if sc != nil {
-						uid = sc.StreamUID
-					}
-					logging.Infof("HLS timing recovered (uid:%s idx:%d media:%v)", uid, s.InputStream.Index(), s.CachedMediaType)
-				}
-			} else {
-				tl.DiscClearCount = 0
-			}
-		}
-		if tl.Init {
-			base = tl.LastInPts + step
-		}
-	} else if gap, inDelta, limit := detectTimingDiscontinuity(tl, base, expectedDelta, num, den, !isVideo); gap {
-		timingDiscontinuity = true
-		if tl != nil {
-			tl.DiscActive = true
-			tl.DiscClearCount = 0
-		}
-		if tl != nil && tl.Init {
-			base = tl.LastInPts + step
-		}
-		deltaSec := float64(inDelta) * float64(num) / float64(den)
-		limitSec := float64(limit) * float64(num) / float64(den)
-		uid := ""
-		if sc != nil {
-			uid = sc.StreamUID
-		}
-		logging.Warnf("HLS timing discontinuity detected (uid:%s idx:%d media:%v delta=%.3fs limit=%.3fs)",
-			uid, s.InputStream.Index(), s.CachedMediaType, deltaSec, limitSec)
-		absDelta := inDelta
-		if absDelta < 0 {
-			absDelta = -absDelta
-		}
-		majorLimit := limit * 8
-		if majorLimit <= 0 {
-			majorLimit = limit
-		}
-		if absDelta > majorLimit && (isVideo || !hasVideo) {
-			needDiscontinuity = true
-		}
-	}
-	if !isVideo && segState.SegmentTransitionAudioSwitch && timingDiscontinuity {
-		segState.SegmentAudioTimingDiscontinuity = true
-	}
-
-	units := normalizeTimeline(base, tl, num, den, expectedDelta)
-	videoPtsUnits := units
-	oldUnits := units
-	prevOut := int64(0)
-	if tl != nil && tl.LastOutDelta > 0 {
-		prevOut = oldUnits - tl.LastOutDelta
-	}
-
-	if !isVideo && segState != nil && !isCorrupt {
-		units = applyAudioAVSync(units, oldUnits, prevOut, tl, segState, num, den, expectedDelta)
-	}
-
-	if isVideo {
-		dts := units
-		pts := dts
-		if !useWallClockVideoTS && origPts >= 0 && origDts >= 0 {
-			delta := origPts - origDts
-			if expectedDelta > 0 {
-				if delta < -expectedDelta*4 || delta > expectedDelta*4 {
-					delta = 0
-				}
-			}
-			pts = dts + delta
-		}
-		videoPtsUnits = pts
-		pkt.SetDts(dts)
-		pkt.SetPts(pts)
-		if segState != nil && segState.AVSyncReady {
-			segState.AVSyncOffsetSec = 0
-			segState.AVSyncReady = false
-		}
-	} else {
-		pkt.SetPts(units)
-		pkt.SetDts(units)
-	}
-
-	pts := float64(units) * float64(num) / float64(den)
-	if isVideo {
-		pts = float64(videoPtsUnits) * float64(num) / float64(den)
-	}
+	units, pts, timingDiscontinuity, needDiscontinuity = applyWritePacketAVSyncPolicy(
+		pkt,
+		s,
+		segState,
+		sc,
+		isVideo,
+		hasVideo,
+		isCorrupt,
+		num,
+		den,
+		now,
+		needDiscontinuity,
+	)
 	if !isVideo && segState != nil && segState.Ctx != nil && hasSegmentStartPTS(segState) && pts < segState.StartPTS-1e-3 {
 		return nil
 	}
@@ -680,180 +490,38 @@ afterAudioCodecProbe:
 		return nil
 	}
 
-	if needDiscontinuity && segState != nil {
-		reason := "timing discontinuity"
-		if audioCodecChange {
-			reason = fmt.Sprintf("audio codec changed idx:%d", s.InputStream.Index())
-			fromCodec := audioCodecFrom
-			toCodec := audioCodecTo
-			if fromCodec == 0 && segState.StreamMap != nil {
-				if out, ok := segState.StreamMap[s.InputStream.Index()]; ok && out != nil && out.CodecParameters() != nil {
-					fromCodec = out.CodecParameters().CodecID()
-				}
-			}
-			if toCodec == 0 {
-				toCodec = s.EffectiveCodecID()
-			}
-			markAudioCodecSwitchTransition(segState, s.InputStream.Index(), fromCodec, toCodec, now)
-			if segState.Ctx != nil {
-				segState.SegmentEndedByAudioSwitch = true
-				if timingDiscontinuity {
-					segState.SegmentAudioTimingDiscontinuity = true
-				}
-			}
-		} else if isVideo && s.InputStream != nil && segState.StreamMap != nil {
-			reason = fmt.Sprintf("video format changed idx:%d", s.InputStream.Index())
-		}
-		ApplyHLSDiscontinuityLocked(segState, sc, hasVideo, reason)
-		if audioCodecChange {
-			idx := s.InputStream.Index()
-			if segState.ExtraDataOverride != nil {
-				delete(segState.ExtraDataOverride, idx)
-			}
-			if segState.AudioSampleRateOverride != nil {
-				delete(segState.AudioSampleRateOverride, idx)
-			}
-			if segState.AudioChannelLayoutOverride != nil {
-				delete(segState.AudioChannelLayoutOverride, idx)
-			}
-		}
-		// Preserve the boundary packet for the next segment after discontinuity.
-		// Preserve only clean boundary packets. Non-key video packets at
-		// discontinuity commonly poison the next segment start.
-		if isVideo {
-			if isVideoBoundaryStartPacket(pkt, s) {
-				bufferPendingVideo(segState, s, pkt)
-				if hasAudio && isKey {
-					segState.PendingKeyPTS = pts
-					segState.WaitingForAudioSync = true
-					segState.WaitingAudioSince = time.Now()
-					segState.VideoTimeShiftSec = 0
-					segState.WaitingForKeyframe = false
-					segState.WaitingKeyframeSince = time.Time{}
-				}
-			} else if hasVideo {
-				segState.WaitingForKeyframe = true
-				if segState.WaitingKeyframeSince.IsZero() {
-					segState.WaitingKeyframeSince = time.Now()
-				}
-			}
-		} else {
-			bufferPendingAudio(segState, s, pkt)
-		}
+	if handleWritePacketDiscontinuityTransitionPolicy(
+		pkt,
+		s,
+		segState,
+		sc,
+		hasVideo,
+		hasAudio,
+		isVideo,
+		isKey,
+		needDiscontinuity,
+		audioCodecChange,
+		audioCodecFrom,
+		audioCodecTo,
+		timingDiscontinuity,
+		pts,
+		now,
+	) {
 		return nil
 	}
 
-	applyStaticOverrides(segState, streams, sc)
-	applyTranscodeOverride(segState, s)
-
-	if segState.Ctx == nil {
-		if hasSegmentStartPTS(segState) && segState.StartPTS == segStart {
-			segState.LastPTS = pts
-			if segState.LastPtsUnits == nil {
-				segState.LastPtsUnits = make(map[int]int64)
-			}
-			segState.LastPtsUnits[s.InputStream.Index()] = units
-			return nil
-		}
-
-		inStreams := buildSegmentInputStreams(segState, streams, sc)
-		if len(inStreams) == 0 {
-			return nil
-		}
-		if !transitionStartCandidateConsistent(segState, streams, sc) {
-			return nil
-		}
-
-		segState.VideoTimeShiftSec = 0
-		segState.WaitingForAudioSync = false
-		segState.WaitingAudioSince = time.Time{}
-		segState.WaitingForKeyframe = false
-		segState.WaitingKeyframeSince = time.Time{}
-		segState.PendingKeyPTS = 0
-
-		err := hlswriter.StartNewSegment(segStart, inStreams, sc, segState)
-		if err != nil {
-			segState.StartPTS = segStart
-			segState.HasStartPTS = true
-			osRemoveSafe(segState.TmpPath)
-			reportStartSegmentFailure(r, segState, sc, segStart, "initial", err)
-			return nil
-		}
-		clearStartSegmentFailure(segState)
-
-		segState.FirstPTS = segState.StartPTS
-		segState.LastPTS = segState.StartPTS
-		segState.VideoConfigWaitSince = time.Time{}
-		segState.StartupWaitSince = time.Time{}
-		segState.LastStartupWarn = time.Time{}
-		segState.MuxWriteErrStreak = 0
-		segState.LastMuxWriteErrLog = time.Time{}
-	}
-
-	if hasVideo && isVideo && pts+1e-3 < segState.StartPTS {
-		return nil
-	}
-
-	segState.LastPTS = pts
-	if segState.LastPtsUnits == nil {
-		segState.LastPtsUnits = make(map[int]int64)
-	}
-	segState.LastPtsUnits[s.InputStream.Index()] = units
-
-	if !segState.RotationReq && sc != nil && isVideo && pts-segState.StartPTS >= float64(sc.SegmentDuration) {
-		segState.RotationReq = true
-	}
-
-	if segState.RotationReq && isVideo && isKey {
-		newStart := segmentStartForPacket(pts, sc, hasVideo, isVideo, isKey)
-
-		if newStart > segState.StartPTS {
-			hlswriter.CloseCurrentSegment(segState, sc, newStart)
-			if shouldDeferImmediateSegmentRestart(segState) {
-				segState.RotationReq = false
-				return nil
-			}
-
-			inStreams := buildSegmentInputStreams(segState, streams, sc)
-			if len(inStreams) == 0 {
-				segState.RotationReq = false
-				return nil
-			}
-			if !transitionStartCandidateConsistent(segState, streams, sc) {
-				segState.RotationReq = false
-				return nil
-			}
-
-			segState.VideoTimeShiftSec = 0
-			segState.WaitingForAudioSync = false
-			segState.WaitingAudioSince = time.Time{}
-			segState.WaitingForKeyframe = false
-			segState.WaitingKeyframeSince = time.Time{}
-			segState.PendingKeyPTS = 0
-
-			if err := hlswriter.StartNewSegment(newStart, inStreams, sc, segState); err != nil {
-				segState.StartPTS = newStart
-				segState.HasStartPTS = true
-				segState.RotationReq = false
-				osRemoveSafe(segState.TmpPath)
-				reportStartSegmentFailure(r, segState, sc, newStart, "rotation", err)
-				return nil
-			}
-			clearStartSegmentFailure(segState)
-			segState.FirstPTS = segState.StartPTS
-			segState.LastPTS = segState.StartPTS
-			segState.VideoConfigWaitSince = time.Time{}
-			segState.StartupWaitSince = time.Time{}
-			segState.LastStartupWarn = time.Time{}
-			segState.MuxWriteErrStreak = 0
-			segState.LastMuxWriteErrLog = time.Time{}
-			segState.RotationReq = false
-		}
-	}
-
-	writePacketToMuxer(pkt, s, segState, sc, isVideo)
-	if isVideo && segState.PendingAudio != nil {
-		flushPendingAudio(segState, streams, sc)
-	}
-	return nil
+	return handleWritePacketSegmentLifecycleAndWrite(
+		pkt,
+		s,
+		r,
+		segState,
+		sc,
+		streams,
+		isVideo,
+		hasVideo,
+		isKey,
+		pts,
+		units,
+		segStart,
+	)
 }

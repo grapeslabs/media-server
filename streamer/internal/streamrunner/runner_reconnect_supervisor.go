@@ -1,0 +1,210 @@
+package streamrunner
+
+import (
+	"fmt"
+	"time"
+
+	"videostream/internal/logging"
+)
+
+const recoveryProgressTimeoutDefault = 25 * time.Second
+
+func sleepOrDone(done <-chan struct{}, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-done:
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+type reconnectSupervisor struct {
+	r                *StreamRunner
+	inputPacer       *inputPacer
+	sanitizedInput   string
+	reconnectCtl     reconnectController
+	recoveryAttempts int
+
+	trackRecoveryProgress   bool
+	recoveryProgressTimeout time.Duration
+	awaitingRecovery        bool
+	recoveryDeadline        time.Time
+	nextRecoveryCheck       time.Time
+	lastCompletedSegments   int64
+}
+
+func newReconnectSupervisor(r *StreamRunner, inputPacer *inputPacer, sanitizedInputURL string) *reconnectSupervisor {
+	rs := &reconnectSupervisor{
+		r:                       r,
+		inputPacer:              inputPacer,
+		sanitizedInput:          sanitizedInputURL,
+		reconnectCtl:            newReconnectController(),
+		recoveryProgressTimeout: recoveryProgressTimeoutDefault,
+	}
+	if r != nil && r.SC != nil && r.SC.EnableHLS {
+		rs.trackRecoveryProgress = true
+		rs.lastCompletedSegments = rs.readCompletedSegments()
+	}
+	return rs
+}
+
+func (rs *reconnectSupervisor) readCompletedSegments() int64 {
+	if rs == nil || rs.r == nil {
+		return 0
+	}
+	rs.r.HLSWriteMu.Lock()
+	defer rs.r.HLSWriteMu.Unlock()
+	if rs.r.SegState == nil {
+		return 0
+	}
+	return rs.r.SegState.CompletedSegments
+}
+
+func (rs *reconnectSupervisor) applyHardReconnectReset() {
+	if rs == nil || rs.r == nil {
+		return
+	}
+	rs.r.resetSegmentStateForHardReconnect()
+	if rs.trackRecoveryProgress {
+		rs.lastCompletedSegments = 0
+		rs.awaitingRecovery = false
+		rs.recoveryDeadline = time.Time{}
+	}
+}
+
+func (rs *reconnectSupervisor) markReconnectSuccess(now time.Time) {
+	if rs == nil {
+		return
+	}
+	if rs.trackRecoveryProgress {
+		rs.awaitingRecovery = true
+		rs.recoveryDeadline = now.Add(rs.recoveryProgressTimeout)
+	}
+	rs.reconnectCtl.markReconnectSuccess(now)
+}
+
+func (rs *reconnectSupervisor) observeRecoveryProgress(now time.Time) {
+	if rs == nil || !rs.trackRecoveryProgress {
+		return
+	}
+	completed := rs.readCompletedSegments()
+	if completed < rs.lastCompletedSegments {
+		rs.lastCompletedSegments = completed
+	}
+	if completed > rs.lastCompletedSegments {
+		rs.lastCompletedSegments = completed
+		if rs.awaitingRecovery || rs.recoveryAttempts > 0 {
+			rs.awaitingRecovery = false
+			rs.recoveryDeadline = time.Time{}
+			rs.recoveryAttempts = 0
+			rs.reconnectCtl.markHealthy()
+			logging.Infof("recovery stabilized (uid:%s): completed segment observed", rs.r.SC.StreamUID)
+		}
+	}
+	if rs.awaitingRecovery && !rs.recoveryDeadline.IsZero() && now.After(rs.recoveryDeadline) {
+		reason := fmt.Sprintf("no completed segment for %.0fs after reconnect attempt=%d", rs.recoveryProgressTimeout.Seconds(), rs.recoveryAttempts)
+		if rs.reconnectCtl.shouldHardReconnect() {
+			rs.r.RequestInputReconnectHard(reason)
+		} else {
+			rs.r.RequestInputReconnect(reason)
+		}
+		rs.awaitingRecovery = false
+		rs.recoveryDeadline = time.Time{}
+	}
+}
+
+func (rs *reconnectSupervisor) tick(now time.Time) {
+	if rs == nil {
+		return
+	}
+	if rs.nextRecoveryCheck.IsZero() || !now.Before(rs.nextRecoveryCheck) {
+		rs.observeRecoveryProgress(now)
+		if rs.reconnectCtl.maybeResetForStability(now) {
+			rs.recoveryAttempts = 0
+		}
+		rs.nextRecoveryCheck = now.Add(time.Second)
+	}
+}
+
+func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, successLog string, memtrimReason string, hardRequested bool, beforeCleanup func()) bool {
+	if rs == nil || rs.r == nil {
+		return false
+	}
+	now := time.Now()
+	if rs.reconnectCtl.maybeResetForStability(now) {
+		rs.recoveryAttempts = 0
+	}
+	rs.reconnectCtl.noteFailure(now)
+	rs.recoveryAttempts++
+	hardReconnect := hardRequested || rs.reconnectCtl.shouldHardReconnect()
+
+	if hardReconnect {
+		logging.Warnf(
+			"forcing HARD reconnect (uid:%s): trigger=%s attempt=%d rapid=%d reason=%s",
+			rs.r.SC.StreamUID,
+			trigger,
+			rs.reconnectCtl.attemptCount(),
+			rs.reconnectCtl.rapidCount(),
+			reason,
+		)
+	} else {
+		logging.Warnf(
+			"forcing reconnect (uid:%s): trigger=%s attempt=%d rapid=%d reason=%s",
+			rs.r.SC.StreamUID,
+			trigger,
+			rs.reconnectCtl.attemptCount(),
+			rs.reconnectCtl.rapidCount(),
+			reason,
+		)
+	}
+
+	rs.r.setState(StateReconnecting)
+
+	if beforeCleanup != nil {
+		beforeCleanup()
+	}
+	rs.r.CleanupStreamRunnerResources()
+	maybeTrimAfterReconnect(rs.r.SC.StreamUID, memtrimReason)
+	if hardReconnect {
+		rs.applyHardReconnectReset()
+	}
+
+	for {
+		select {
+		case <-rs.r.Done:
+			return false
+		default:
+		}
+
+		waitBase := rs.reconnectCtl.currentDelay()
+		waitFor := reconnectDelayWithJitter(waitBase, time.Now())
+		if waitFor > 0 && !sleepOrDone(rs.r.Done, waitFor) {
+			return false
+		}
+
+		if err := rs.r.reopenInput(rs.inputPacer, rs.sanitizedInput); err != nil {
+			rs.reconnectCtl.noteOpenFailure(time.Now())
+			nextWait := reconnectDelayWithJitter(rs.reconnectCtl.currentDelay(), time.Now())
+			logging.Warnf(
+				"reopenInput failed (uid:%s): %v - retrying in %s (attempt=%d rapid=%d)",
+				rs.r.SC.StreamUID,
+				err,
+				nextWait,
+				rs.reconnectCtl.attemptCount(),
+				rs.reconnectCtl.rapidCount(),
+			)
+			continue
+		}
+
+		successAt := time.Now()
+		rs.r.setState(StateRunning)
+		rs.markReconnectSuccess(successAt)
+		logging.Infof("%s (uid:%s)", successLog, rs.r.SC.StreamUID)
+		return true
+	}
+}

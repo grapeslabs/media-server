@@ -84,6 +84,13 @@ func archiveCleanupLoop(done <-chan struct{}, sc *config.StreamConfig, depthHour
 
 // creates and initializes a new StreamRunner.
 func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp.ServerHandler, done chan struct{}) (*StreamRunner, error) {
+	if sc == nil {
+		return nil, fmt.Errorf("stream config is nil")
+	}
+	runtimeContainer := defaultRunnerRuntimeContainer()
+	normalized := config.NormalizedRuntimeStreamConfig(*sc)
+	sc = &normalized
+
 	if sc != nil && sc.EnableHLS && sc.OutputDir != "" {
 		if err := os.MkdirAll(sc.OutputDir, 0755); err != nil {
 			return nil, fmt.Errorf("create output_dir %s: %w", sc.OutputDir, err)
@@ -91,10 +98,10 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 	}
 	preferredRTSPTransport := ""
 	if sc != nil {
-		preferredRTSPTransport = streamio.DefaultRTSPTransportForInput(sc.InputURL)
+		preferredRTSPTransport = runtimeContainer.defaultRTSPTransportForInput(sc.InputURL)
 	}
 
-	ifc, streams, gstreamOriginal, gstreamTranscode, segState, selectedRTSPTransport, err := initStream(sc, server, handler)
+	ifc, streams, gstreamOriginal, gstreamTranscode, segState, selectedRTSPTransport, err := initStream(sc, server, handler, runtimeContainer)
 	if err != nil {
 		uid := ""
 		if sc != nil {
@@ -124,6 +131,7 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 	}
 
 	runner := &StreamRunner{
+		runtime:                runtimeContainer,
 		IFC:                    ifc,
 		Streams:                streams,
 		GStream:                gstreamOriginal,
@@ -142,7 +150,7 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 		HLSStop:                make(chan struct{}),
 	}
 	if runner.IFC != nil {
-		registerFFmpegFormatContextRunner(runner.IFC, runner)
+		runtimeContainer.registerFormatContextRunner(runner.IFC, runner)
 	}
 	if runner.ActiveRTSPTransport != "" {
 		runner.PreferredRTSPTransport = runner.ActiveRTSPTransport
@@ -169,22 +177,22 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 }
 
 // opens the input RTSP stream and initializes internal state.
-func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp.ServerHandler) (
+func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp.ServerHandler, runtimeContainer runnerRuntimeContainer) (
 	*astiav.FormatContext, map[int]*StreamState, *gortsplib.ServerStream, *gortsplib.ServerStream, *hlswriter.SegmentState, string, error,
 ) {
 	sanitizedInputURL := logging.RedactURLCredentials(sc.InputURL)
 	ensureFFmpegLogCallbackInstalled()
 
-	preferredRTSPTransport := streamio.DefaultRTSPTransportForInput(sc.InputURL)
-	ifc, activeRTSPTransport, err := streamio.OpenInputWithFallback(sc.InputURL, preferredRTSPTransport)
+	preferredRTSPTransport := runtimeContainer.defaultRTSPTransportForInput(sc.InputURL)
+	ifc, activeRTSPTransport, err := runtimeContainer.openInputWithFallback(sc.InputURL, preferredRTSPTransport)
 	if err != nil {
 		logging.Errorf("initStream failed: open input %s: %v", sanitizedInputURL, err)
 		return nil, nil, nil, nil, nil, "", fmt.Errorf("open input %s: %w", sanitizedInputURL, err)
 	}
 	if sc != nil {
-		registerFFmpegFormatContext(ifc, sc.StreamUID)
+		runtimeContainer.registerFormatContext(ifc, sc.StreamUID)
 	} else {
-		registerFFmpegFormatContext(ifc, "")
+		runtimeContainer.registerFormatContext(ifc, "")
 	}
 	if activeRTSPTransport != "" && activeRTSPTransport != preferredRTSPTransport {
 		logging.Warnf("initStream: RTSP transport fallback selected uid:%s transport=%s", sc.StreamUID, activeRTSPTransport)
@@ -217,7 +225,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 			}
 		}
 		if err := initBSF(ss); err != nil {
-			closeFFmpegInput(ifc)
+			runtimeContainer.closeInput(ifc)
 			logging.Errorf("initStream failed: init bsf: %v", err)
 			return nil, nil, nil, nil, nil, "", fmt.Errorf("init bsf: %w", err)
 		}
@@ -237,7 +245,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 				Desc:   desc,
 			}
 			if err := gstreamOriginal.Initialize(); err != nil {
-				closeFFmpegInput(ifc)
+				runtimeContainer.closeInput(ifc)
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("gstreamOriginal initialize: %w", err)
 			}
 
@@ -254,7 +262,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 						s.BSFPkt = nil
 					}
 				}
-				closeFFmpegInput(ifc)
+				runtimeContainer.closeInput(ifc)
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("bind rtp encoders original: %w", err)
 			}
 
@@ -285,7 +293,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 						s.BSFPkt = nil
 					}
 				}
-				closeFFmpegInput(ifc)
+				runtimeContainer.closeInput(ifc)
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("gstreamTranscode initialize: %w", err)
 			}
 
@@ -306,7 +314,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 						s.BSFPkt = nil
 					}
 				}
-				closeFFmpegInput(ifc)
+				runtimeContainer.closeInput(ifc)
 				return nil, nil, nil, nil, nil, "", fmt.Errorf("bind rtp encoders transcode: %w", err)
 			}
 

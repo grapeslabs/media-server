@@ -177,9 +177,10 @@ func (d *Dispatcher) RegisterStream(sc config.StreamConfig) {
 	if d == nil {
 		return
 	}
-	streamUID := strings.TrimSpace(sc.StreamUID)
-	outputDir := strings.TrimSpace(sc.OutputDir)
-	targetBackend := strings.TrimSpace(sc.ArchiveOffloadBackend)
+	sc = config.NormalizedRuntimeStreamConfig(sc)
+	streamUID := sc.StreamUID
+	outputDir := sc.OutputDir
+	targetBackend := sc.ArchiveOffloadBackend
 	if streamUID == "" || outputDir == "" {
 		return
 	}
@@ -193,9 +194,6 @@ func (d *Dispatcher) RegisterStream(sc config.StreamConfig) {
 		return
 	}
 
-	sc.StreamUID = streamUID
-	sc.OutputDir = outputDir
-	sc.ArchiveOffloadBackend = targetBackend
 	d.streams[key] = streamRegistration{config: sc}
 	if _, ok := d.schedule[key]; !ok {
 		d.schedule[key] = &streamScheduleState{}

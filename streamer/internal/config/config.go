@@ -1041,14 +1041,13 @@ func validateStreamOffloadConfig(streams []StreamConfig, backends []StorageBacke
 
 // Init sets derived fields for stream configuration.
 func (sc *StreamConfig) Init(humanIdx int) {
-	sc.MountPath = strings.TrimPrefix(sc.MountPath, "/")
-	sc.TranscodeMountPath = strings.TrimPrefix(sc.TranscodeMountPath, "/")
+	NormalizeRuntimeStreamConfig(sc)
 
 	if sc.EnableHLS && sc.OutputDir != "" {
 		sc.PlaylistPath = filepath.Join(sc.OutputDir, "index.m3u8")
 	}
-	videoCodec := strings.TrimSpace(sc.TranscodeVideoCodec)
-	audioCodec := strings.TrimSpace(sc.TranscodeAudioCodec)
+	videoCodec := sc.TranscodeVideoCodec
+	audioCodec := sc.TranscodeAudioCodec
 	if videoCodec == "" {
 		videoCodec = "none"
 	}
@@ -1057,6 +1056,27 @@ func (sc *StreamConfig) Init(humanIdx int) {
 	}
 	logging.Debugf("stream %d -> uid:%s mount:/%s transcode_mount:/%s hls:%t rtsp:%t depthHours:%d transcode_codecs:v=%s a=%s",
 		humanIdx, sc.StreamUID, sc.MountPath, sc.TranscodeMountPath, sc.EnableHLS, sc.EnableRTSP, sc.ArchiveDepthHours, videoCodec, audioCodec)
+}
+
+// NormalizeRuntimeStreamConfig normalizes hot runtime fields without changing semantics.
+func NormalizeRuntimeStreamConfig(sc *StreamConfig) {
+	if sc == nil {
+		return
+	}
+	sc.StreamUID = strings.TrimSpace(sc.StreamUID)
+	sc.InputURL = strings.TrimSpace(sc.InputURL)
+	sc.OutputDir = strings.TrimSpace(sc.OutputDir)
+	sc.MountPath = strings.TrimPrefix(strings.TrimSpace(sc.MountPath), "/")
+	sc.TranscodeMountPath = strings.TrimPrefix(strings.TrimSpace(sc.TranscodeMountPath), "/")
+	sc.ArchiveOffloadBackend = strings.TrimSpace(sc.ArchiveOffloadBackend)
+	sc.TranscodeVideoCodec = strings.TrimSpace(sc.TranscodeVideoCodec)
+	sc.TranscodeAudioCodec = strings.TrimSpace(sc.TranscodeAudioCodec)
+}
+
+// NormalizedRuntimeStreamConfig returns a normalized copy for runtime wiring paths.
+func NormalizedRuntimeStreamConfig(sc StreamConfig) StreamConfig {
+	NormalizeRuntimeStreamConfig(&sc)
+	return sc
 }
 
 func (cfg *Config) CameraScanPortTimeout() time.Duration {
