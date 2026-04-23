@@ -179,14 +179,16 @@ Common errors:
 
 ## `POST /api/v1/stream/update`
 
-Replaces existing stream settings (full update model).
+Updates existing stream settings (partial update model).
 
 - `stream_uid` is required;
 - stream must already exist;
-- omitted optional fields reset to defaults/empty according to normalization rules;
+- only fields provided in request are changed;
+- omitted fields are preserved as-is (not reset);
+- if `url` is provided, it must be non-empty and valid;
 - restart is asynchronous; only the latest saved config snapshot is allowed to start.
 
-Request body example:
+Request body example (full payload):
 
 ```json
 {
@@ -204,6 +206,15 @@ Request body example:
   "archive_disabled": false,
   "archive_offload_backend": "archive-s3",
   "archive_local_retention_hours": 24
+}
+```
+
+Request body example (partial payload):
+
+```json
+{
+  "stream_uid": "camera-1",
+  "archive_disabled": true
 }
 ```
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"videostream/internal/config"
@@ -38,6 +39,14 @@ func newRepresentativeConfigManager(t *testing.T) *ConfigManager {
 			Streams:                  []config.StreamConfig{},
 			APIType:                  "tcp",
 			LogLevel:                 "error",
+			SentryDSN:                "https://public@example.invalid/1",
+			SentryEnv:                "prod",
+			SentryRelease:            "media-server@1.2.3",
+			SentryServerName:         "ms-edge-01",
+			SentryMinLevel:           "warn",
+			SentryEnableTracing:      true,
+			SentryTracesSampleRate:   0.25,
+			SentryProfilesSampleRate: 0.1,
 			APIUnixSocket:            "/tmp/videostream.sock",
 			APIListenAddr:            "127.0.0.1:18555",
 			BaseArchiveDir:           "/srv/media",
@@ -45,6 +54,7 @@ func newRepresentativeConfigManager(t *testing.T) *ConfigManager {
 			StatusFileDir:            "/srv/media/status",
 			ArchiveLifetime:          45,
 			HLSGapTags:               false,
+			HLSDurabilitySyncMode:    config.HLSDurabilitySyncModeBatch,
 			CameraScanEnabled:        true,
 			CameraScanMaxHosts:       128,
 			CameraScanMaxConcurrent:  2,
@@ -252,14 +262,77 @@ func TestSaveToDiskRoundTripsThroughConfigLoad(t *testing.T) {
 	if loaded.LogLevel != cm.cfg.LogLevel {
 		t.Fatalf("LogLevel = %q, want %q", loaded.LogLevel, cm.cfg.LogLevel)
 	}
+	if loaded.SentryDSN != cm.cfg.SentryDSN {
+		t.Fatalf("SentryDSN = %q, want %q", loaded.SentryDSN, cm.cfg.SentryDSN)
+	}
+	if loaded.SentryEnv != cm.cfg.SentryEnv {
+		t.Fatalf("SentryEnv = %q, want %q", loaded.SentryEnv, cm.cfg.SentryEnv)
+	}
+	if loaded.SentryRelease != cm.cfg.SentryRelease {
+		t.Fatalf("SentryRelease = %q, want %q", loaded.SentryRelease, cm.cfg.SentryRelease)
+	}
+	if loaded.SentryServerName != cm.cfg.SentryServerName {
+		t.Fatalf("SentryServerName = %q, want %q", loaded.SentryServerName, cm.cfg.SentryServerName)
+	}
+	if loaded.SentryMinLevel != cm.cfg.SentryMinLevel {
+		t.Fatalf("SentryMinLevel = %q, want %q", loaded.SentryMinLevel, cm.cfg.SentryMinLevel)
+	}
+	if loaded.SentryEnableTracing != cm.cfg.SentryEnableTracing {
+		t.Fatalf("SentryEnableTracing = %t, want %t", loaded.SentryEnableTracing, cm.cfg.SentryEnableTracing)
+	}
+	if loaded.SentryTracesSampleRate != cm.cfg.SentryTracesSampleRate {
+		t.Fatalf("SentryTracesSampleRate = %v, want %v", loaded.SentryTracesSampleRate, cm.cfg.SentryTracesSampleRate)
+	}
+	if loaded.SentryProfilesSampleRate != cm.cfg.SentryProfilesSampleRate {
+		t.Fatalf("SentryProfilesSampleRate = %v, want %v", loaded.SentryProfilesSampleRate, cm.cfg.SentryProfilesSampleRate)
+	}
+	if loaded.APIUnixSocket != cm.cfg.APIUnixSocket {
+		t.Fatalf("APIUnixSocket = %q, want %q", loaded.APIUnixSocket, cm.cfg.APIUnixSocket)
+	}
 	if loaded.BaseArchiveDir != cm.cfg.BaseArchiveDir {
 		t.Fatalf("BaseArchiveDir = %q, want %q", loaded.BaseArchiveDir, cm.cfg.BaseArchiveDir)
+	}
+	if loaded.ArchiveDir != cm.cfg.ArchiveDir {
+		t.Fatalf("ArchiveDir = %q, want %q", loaded.ArchiveDir, cm.cfg.ArchiveDir)
+	}
+	if loaded.StatusFileDir != cm.cfg.StatusFileDir {
+		t.Fatalf("StatusFileDir = %q, want %q", loaded.StatusFileDir, cm.cfg.StatusFileDir)
 	}
 	if loaded.ArchiveLifetime != cm.cfg.ArchiveLifetime {
 		t.Fatalf("ArchiveLifetime = %d, want %d", loaded.ArchiveLifetime, cm.cfg.ArchiveLifetime)
 	}
+	if loaded.HLSGapTags != cm.cfg.HLSGapTags {
+		t.Fatalf("HLSGapTags = %t, want %t", loaded.HLSGapTags, cm.cfg.HLSGapTags)
+	}
+	if loaded.HLSDurabilitySyncMode != cm.cfg.HLSDurabilitySyncMode {
+		t.Fatalf("HLSDurabilitySyncMode = %q, want %q", loaded.HLSDurabilitySyncMode, cm.cfg.HLSDurabilitySyncMode)
+	}
+	if loaded.CameraScanEnabled != cm.cfg.CameraScanEnabled {
+		t.Fatalf("CameraScanEnabled = %t, want %t", loaded.CameraScanEnabled, cm.cfg.CameraScanEnabled)
+	}
+	if loaded.CameraScanMaxHosts != cm.cfg.CameraScanMaxHosts {
+		t.Fatalf("CameraScanMaxHosts = %d, want %d", loaded.CameraScanMaxHosts, cm.cfg.CameraScanMaxHosts)
+	}
+	if loaded.CameraScanMaxConcurrent != cm.cfg.CameraScanMaxConcurrent {
+		t.Fatalf("CameraScanMaxConcurrent = %d, want %d", loaded.CameraScanMaxConcurrent, cm.cfg.CameraScanMaxConcurrent)
+	}
+	if loaded.CameraScanHostWorkers != cm.cfg.CameraScanHostWorkers {
+		t.Fatalf("CameraScanHostWorkers = %d, want %d", loaded.CameraScanHostWorkers, cm.cfg.CameraScanHostWorkers)
+	}
+	if loaded.CameraScanPortTimeoutMS != cm.cfg.CameraScanPortTimeoutMS {
+		t.Fatalf("CameraScanPortTimeoutMS = %d, want %d", loaded.CameraScanPortTimeoutMS, cm.cfg.CameraScanPortTimeoutMS)
+	}
+	if loaded.CameraScanProbeTimeoutMS != cm.cfg.CameraScanProbeTimeoutMS {
+		t.Fatalf("CameraScanProbeTimeoutMS = %d, want %d", loaded.CameraScanProbeTimeoutMS, cm.cfg.CameraScanProbeTimeoutMS)
+	}
+	if loaded.CameraScanResultTTLMin != cm.cfg.CameraScanResultTTLMin {
+		t.Fatalf("CameraScanResultTTLMin = %d, want %d", loaded.CameraScanResultTTLMin, cm.cfg.CameraScanResultTTLMin)
+	}
 	if loaded.CameraScanScreenshotDir != cm.cfg.CameraScanScreenshotDir {
 		t.Fatalf("CameraScanScreenshotDir = %q, want %q", loaded.CameraScanScreenshotDir, cm.cfg.CameraScanScreenshotDir)
+	}
+	if loaded.CameraScanPrivateOnly != cm.cfg.CameraScanPrivateOnly {
+		t.Fatalf("CameraScanPrivateOnly = %t, want %t", loaded.CameraScanPrivateOnly, cm.cfg.CameraScanPrivateOnly)
 	}
 	if len(loaded.StorageBackends) != len(cm.cfg.StorageBackends) {
 		t.Fatalf("StorageBackends count = %d, want %d", len(loaded.StorageBackends), len(cm.cfg.StorageBackends))
@@ -456,4 +529,106 @@ func TestSaveToDiskCleansTempFileOnRenameFailure(t *testing.T) {
 	}
 	assertOnlyConfigFileInDir(t, filepath.Dir(cm.path))
 	assertConfigStillLoads(t, cm.path)
+}
+
+func TestSaveToDiskPersistsArchiveDisabledFalse(t *testing.T) {
+	cm := newRepresentativeConfigManager(t)
+	if len(cm.cfg.Streams) == 0 {
+		t.Fatal("expected representative config to include stream")
+	}
+	cm.cfg.Streams[0].ArchiveDisabled = false
+
+	if err := cm.SaveToDisk(); err != nil {
+		t.Fatalf("SaveToDisk() failed: %v", err)
+	}
+
+	saved := string(mustReadFile(t, cm.path))
+	if !strings.Contains(saved, "archive_disabled = false") {
+		t.Fatalf("saved config must persist archive_disabled=false explicitly, got:\n%s", saved)
+	}
+
+	loaded, err := config.Load(cm.path)
+	if err != nil {
+		t.Fatalf("config.Load() failed: %v", err)
+	}
+	if len(loaded.Streams) != 1 {
+		t.Fatalf("loaded %d streams, want 1", len(loaded.Streams))
+	}
+	if loaded.Streams[0].ArchiveDisabled {
+		t.Fatal("ArchiveDisabled = true, want false")
+	}
+}
+
+func TestSaveToDiskPersistsHLSDurabilitySyncMode(t *testing.T) {
+	cm := newRepresentativeConfigManager(t)
+	cm.cfg.HLSDurabilitySyncMode = config.HLSDurabilitySyncModeBatch
+
+	if err := cm.SaveToDisk(); err != nil {
+		t.Fatalf("SaveToDisk() failed: %v", err)
+	}
+
+	saved := string(mustReadFile(t, cm.path))
+	if !strings.Contains(saved, "hls_durability_sync_mode = \"batch\"") {
+		t.Fatalf("saved config must persist hls_durability_sync_mode, got:\n%s", saved)
+	}
+
+	loaded, err := config.Load(cm.path)
+	if err != nil {
+		t.Fatalf("config.Load() failed: %v", err)
+	}
+	if loaded.HLSDurabilitySyncMode != config.HLSDurabilitySyncModeBatch {
+		t.Fatalf("HLSDurabilitySyncMode = %q, want %q", loaded.HLSDurabilitySyncMode, config.HLSDurabilitySyncModeBatch)
+	}
+}
+
+func TestSaveToDiskPersistsFTPTLSFalseExplicitly(t *testing.T) {
+	cm := newRepresentativeConfigManager(t)
+	cm.cfg.Streams = nil
+	cm.streamRevisions = make(map[string]uint64)
+	cm.cfg.StorageBackends = []config.StorageBackendConfig{
+		{
+			Name:                 "archive-ftp",
+			Type:                 "ftp",
+			Host:                 "ftp.example.local",
+			Username:             "user",
+			Password:             "pass",
+			BasePath:             "/archive",
+			Port:                 21,
+			UseTLS:               false,
+			MaxConcurrentUploads: 2,
+		},
+	}
+	if _, _, err := cm.SaveStream(config.StreamConfig{
+		StreamUID:             "cam-ftp",
+		InputURL:              "rtsp://example.com/cam-ftp",
+		OutputDir:             "/srv/media/cam-ftp",
+		SegmentDuration:       10,
+		EnableHLS:             true,
+		EnableRTSP:            false,
+		ArchiveDepthHours:     24,
+		ArchiveDisabled:       false,
+		ArchiveOffloadBackend: "archive-ftp",
+	}, StreamSaveModeAdd); err != nil {
+		t.Fatalf("SaveStream(add) with ftp backend failed: %v", err)
+	}
+
+	if err := cm.SaveToDisk(); err != nil {
+		t.Fatalf("SaveToDisk() failed: %v", err)
+	}
+
+	saved := string(mustReadFile(t, cm.path))
+	if !strings.Contains(saved, "use_tls = false") {
+		t.Fatalf("saved config must persist use_tls=false explicitly, got:\n%s", saved)
+	}
+
+	loaded, err := config.Load(cm.path)
+	if err != nil {
+		t.Fatalf("config.Load() failed: %v", err)
+	}
+	if len(loaded.StorageBackends) != 1 {
+		t.Fatalf("loaded %d backends, want 1", len(loaded.StorageBackends))
+	}
+	if loaded.StorageBackends[0].UseTLS {
+		t.Fatal("StorageBackends[0].UseTLS = true, want false")
+	}
 }

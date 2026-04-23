@@ -73,7 +73,7 @@ func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode)
 		knownBackends[name] = struct{}{}
 	}
 
-	normalized, err := normalizeForAPI(sc, baseArchiveDir, knownBackends)
+	normalized, err := normalizeForAPI(sc, baseArchiveDir, knownBackends, cm.cfg.HLSDurabilitySyncMode)
 	if err != nil {
 		return false, config.StreamConfig{}, err
 	}
@@ -149,7 +149,14 @@ func (cm *ConfigManager) SaveStream(sc config.StreamConfig, mode StreamSaveMode)
 	return true, cm.cfg.Streams[len(cm.cfg.Streams)-1], nil
 }
 
-func normalizeForAPI(sc config.StreamConfig, baseArchiveDir string, knownBackends map[string]struct{}) (config.StreamConfig, error) {
+func normalizeForAPI(sc config.StreamConfig, baseArchiveDir string, knownBackends map[string]struct{}, globalHLSDurabilityMode string) (config.StreamConfig, error) {
+	mode := strings.ToLower(strings.TrimSpace(globalHLSDurabilityMode))
+	if mode == "" {
+		mode = config.HLSDurabilitySyncModeAlways
+	}
+	// Runtime durability mode is server-level and must be applied uniformly
+	// to all API-created/updated streams.
+	sc.HLSDurabilitySyncMode = mode
 	config.NormalizeRuntimeStreamConfig(&sc)
 
 	baseArchiveDir = strings.TrimSpace(baseArchiveDir)

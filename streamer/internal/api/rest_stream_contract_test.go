@@ -282,6 +282,18 @@ func assertIntField(t *testing.T, payload map[string]json.RawMessage, key string
 	}
 }
 
+func assertBoolField(t *testing.T, payload map[string]json.RawMessage, key string, want bool) {
+	t.Helper()
+
+	var got bool
+	if err := json.Unmarshal(payload[key], &got); err != nil {
+		t.Fatalf("unmarshal %s failed: %v raw=%s", key, err, string(payload[key]))
+	}
+	if got != want {
+		t.Fatalf("%s mismatch: got=%t want=%t", key, got, want)
+	}
+}
+
 func TestStreamListAndGetContract(t *testing.T) {
 	handler, cleanup := setupStreamContractEnv(t)
 	defer cleanup()
@@ -511,6 +523,29 @@ func TestStreamAddAndUpdateContract(t *testing.T) {
 	assertStringField(t, updatedStream, "mount_path", "new-updated")
 	assertStringField(t, updatedStream, "url", "rtsp://example.com/new-updated")
 	updatedArchive := decodeObjectField(t, updatedStream, "archive")
+	assertStringField(t, updatedArchive, "archive_offload_backend", "")
+	assertIntField(t, updatedArchive, "archive_local_retention_hours", 12)
+
+	rr = performJSONRequest(t, handler, http.MethodPost, "/api/v1/stream/update", []byte(`{
+		"stream_uid":"stream_new",
+		"archive_disabled":true
+	}`))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("partial update expected 200, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	assertResponseEnvelope(t, rr, "ok", "status")
+
+	rr = performJSONRequest(t, handler, http.MethodGet, "/api/v1/stream/get?stream_uid=stream_new", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get stream after partial update expected 200, got %d body=%s", rr.Code, rr.Body.String())
+	}
+	updated = assertResponseEnvelope(t, rr, "ok", "status", "data")
+	updatedStream = decodeObjectField(t, decodeObjectField(t, updated, "data"), "stream")
+	assertStringField(t, updatedStream, "stream_uid", "stream_new")
+	assertStringField(t, updatedStream, "mount_path", "new-updated")
+	assertStringField(t, updatedStream, "url", "rtsp://example.com/new-updated")
+	updatedArchive = decodeObjectField(t, updatedStream, "archive")
+	assertBoolField(t, updatedArchive, "disabled", true)
 	assertStringField(t, updatedArchive, "archive_offload_backend", "")
 	assertIntField(t, updatedArchive, "archive_local_retention_hours", 12)
 }
