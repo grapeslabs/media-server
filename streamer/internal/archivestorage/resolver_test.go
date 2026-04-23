@@ -243,6 +243,82 @@ func TestResolverWithoutHintsSkipsRemoteBlindProbing(t *testing.T) {
 	}
 }
 
+func TestResolverDoesNotFallbackOnInvalidPath(t *testing.T) {
+	order := make([]string, 0, 2)
+	local := &resolverTestBackend{
+		name:      "local",
+		callOrder: &order,
+		openFn: func(ObjectRef) (*SegmentObject, error) {
+			return nil, ErrInvalidPath
+		},
+	}
+	hinted := &resolverTestBackend{
+		name:      "remote-a",
+		callOrder: &order,
+		openFn: func(ObjectRef) (*SegmentObject, error) {
+			return segmentFromBackend("remote-a"), nil
+		},
+	}
+
+	resolver := NewWritableResolver(local, hinted)
+	obj, err := resolver.OpenSegmentWithHints(nil, OpenRequest{
+		RelativePath: "../segment.ts",
+		Hints: []BackendHint{
+			{BackendName: "remote-a", ObjectKey: "bucket/segment.ts"},
+		},
+	})
+	if !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("OpenSegmentWithHints() error = %v, want ErrInvalidPath", err)
+	}
+	if obj != nil {
+		t.Fatalf("expected nil object, got %+v", obj)
+	}
+	if len(order) != 1 || order[0] != "local" {
+		t.Fatalf("unexpected call order: %v", order)
+	}
+	if len(hinted.calls) != 0 {
+		t.Fatalf("hinted backend must not be called on invalid path error")
+	}
+}
+
+func TestResolverFallsBackOnRetryableLocalError(t *testing.T) {
+	order := make([]string, 0, 2)
+	local := &resolverTestBackend{
+		name:      "local",
+		callOrder: &order,
+		openFn: func(ObjectRef) (*SegmentObject, error) {
+			return nil, Retryable(errors.New("transient local io error"))
+		},
+	}
+	hinted := &resolverTestBackend{
+		name:      "remote-a",
+		callOrder: &order,
+		openFn: func(ref ObjectRef) (*SegmentObject, error) {
+			if ref.ObjectKey != "bucket/segment.ts" {
+				return nil, ErrNotFound
+			}
+			return segmentFromBackend("remote-a"), nil
+		},
+	}
+
+	resolver := NewWritableResolver(local, hinted)
+	obj, err := resolver.OpenSegmentWithHints(nil, OpenRequest{
+		RelativePath: "2026/04/07/20/segment.ts",
+		Hints: []BackendHint{
+			{BackendName: "remote-a", ObjectKey: "bucket/segment.ts"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenSegmentWithHints() failed: %v", err)
+	}
+	if obj == nil {
+		t.Fatal("expected segment object")
+	}
+	if len(order) != 2 || order[0] != "local" || order[1] != "remote-a" {
+		t.Fatalf("unexpected call order: %v", order)
+	}
+}
+
 func TestResolverUsesConfiguredS3HintedRemote(t *testing.T) {
 	order := make([]string, 0)
 	local := &resolverTestBackend{

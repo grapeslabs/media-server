@@ -29,8 +29,6 @@ paths:
                 $ref: "#/components/schemas/StreamListResponse"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
-        "500":
-          $ref: "#/components/responses/ApiError"
 
   /api/v1/stream/get:
     get:
@@ -52,8 +50,6 @@ paths:
           $ref: "#/components/responses/ApiError"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
-        "500":
-          $ref: "#/components/responses/ApiError"
 
   /api/v1/stream/add:
     post:
@@ -77,14 +73,12 @@ paths:
           $ref: "#/components/responses/ApiError"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
-        "500":
-          $ref: "#/components/responses/ApiError"
 
   /api/v1/stream/update:
     post:
       tags: [Streams]
       operationId: updateStream
-      summary: Replace stream configuration
+      summary: Update stream configuration (partial)
       requestBody:
         required: true
         content:
@@ -104,8 +98,6 @@ paths:
           $ref: "#/components/responses/ApiError"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
-        "500":
-          $ref: "#/components/responses/ApiError"
 
   /api/v1/stream/pause:
     post:
@@ -131,8 +123,6 @@ paths:
           $ref: "#/components/responses/ApiError"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
-        "500":
-          $ref: "#/components/responses/ApiError"
 
   /api/v1/stream/resume:
     post:
@@ -158,8 +148,6 @@ paths:
           $ref: "#/components/responses/ApiError"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
-        "500":
-          $ref: "#/components/responses/ApiError"
 
   /api/v1/stream/del:
     delete:
@@ -189,8 +177,6 @@ paths:
           $ref: "#/components/responses/ApiError"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
-        "500":
-          $ref: "#/components/responses/ApiError"
 
   /api/v1/camera-scan/start:
     post:
@@ -800,6 +786,8 @@ paths:
               schema:
                 type: string
                 format: binary
+        "400":
+          $ref: "#/components/responses/PlainTextError"
         "404":
           $ref: "#/components/responses/PlainTextError"
         "405":
@@ -1164,13 +1152,44 @@ components:
       required: [url]
 
     StreamUpdateRequest:
-      allOf:
-        - $ref: "#/components/schemas/StreamAddRequest"
-        - type: object
-          properties:
-            stream_uid:
-              type: string
-          required: [stream_uid]
+      type: object
+      description: >
+        Partial update. Only provided fields are changed; omitted fields are kept unchanged.
+      properties:
+        stream_uid:
+          type: string
+        url:
+          type: string
+        output_dir:
+          type: string
+        segment_duration:
+          type: integer
+          minimum: 4
+          maximum: 59
+        mount_path:
+          type: string
+        transcode_mount_path:
+          type: string
+        enable_hls:
+          type: boolean
+        enable_rtsp:
+          type: boolean
+        transcode_video_codec:
+          type: string
+          enum: ["", h264, h265, avc, hevc]
+        transcode_audio_codec:
+          type: string
+          enum: ["", copy, aac, opus, pcma, pcm_alaw, pcmu, pcm_mulaw]
+        depthHours:
+          type: integer
+        archive_disabled:
+          type: boolean
+        archive_offload_backend:
+          type: string
+        archive_local_retention_hours:
+          type: integer
+          minimum: 0
+      required: [stream_uid]
 
     StreamUIDRequest:
       type: object

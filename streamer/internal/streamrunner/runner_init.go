@@ -129,6 +129,9 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 			segState.ArchiveIndex = idx
 		}
 	}
+	if segState != nil {
+		segState.DurabilitySync = hlswriter.NewDurabilitySyncer(sc)
+	}
 
 	runner := &StreamRunner{
 		runtime:                runtimeContainer,

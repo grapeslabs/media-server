@@ -3,15 +3,10 @@ package api
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
 func TestApplyUnixSocketPermissions(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix socket mode semantics are not applicable on windows")
-	}
-
 	tmpDir := t.TempDir()
 	socketPath := filepath.Join(tmpDir, "videostream.sock")
 	if err := os.WriteFile(socketPath, []byte("x"), 0o777); err != nil {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"videostream/internal/config"
@@ -24,6 +25,28 @@ var writeSegmentHeader = func(ctx *astiav.FormatContext, dict *astiav.Dictionary
 var writeSegmentTrailer = func(ctx *astiav.FormatContext) error {
 	return ctx.WriteTrailer()
 }
+
+var syncSegmentFile = func(f *os.File) error {
+	return f.Sync()
+}
+
+var closeSegmentFile = func(f *os.File) error {
+	return f.Close()
+}
+
+var (
+	durabilityFallbackLastLog   = make(map[string]time.Time)
+	durabilityFallbackLastLogMu sync.Mutex
+	durabilityFallbackLastClean time.Time
+	durabilityFallbackNow       = time.Now
+)
+
+const (
+	durabilityFallbackLogInterval   = 30 * time.Second
+	durabilityFallbackEntryTTL      = 30 * time.Minute
+	durabilityFallbackCleanupPeriod = 2 * time.Minute
+	durabilityFallbackMaxEntries    = 4096
+)
 
 // opens a new MPEG-TS file and initializes the muxer context.
 func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *config.StreamConfig, state *SegmentState) error {
@@ -380,8 +403,11 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 	}
 
 	if state.File != nil {
-		_ = state.File.Sync()
-		_ = state.File.Close()
+		if !useBatchDurabilitySync(sc, state) {
+			logDurabilitySyncFallback(sc, state)
+			recordAlwaysSync(syncSegmentFile(state.File))
+		}
+		_ = closeSegmentFile(state.File)
 	}
 
 	if writeTrailerErr != nil {
@@ -421,11 +447,6 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		state.LastPtsUnits = nil
 		state.LastMuxerDts = nil
 		return
-	}
-
-	fullDir := filepath.Join(sc.OutputDir, hourRel)
-	if err := os.MkdirAll(fullDir, 0755); err != nil {
-		rateLimitedLogForTmp(fullDir, fmt.Sprintf("CloseCurrentSegment: mkdir %s failed: %v", fullDir, err))
 	}
 
 	finalPath := strings.TrimSuffix(state.TmpPath, tmpSuffix)
@@ -559,8 +580,115 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		resetFinalizedSegmentState(state, false)
 		return
 	}
+	if useBatchDurabilitySync(sc, state) {
+		state.DurabilitySync.Enqueue(finalPath)
+	}
 
 	finalizePublishedSegment(state, sc, hourRel, finalPath, dur, dataSize)
+}
+
+func useBatchDurabilitySync(sc *config.StreamConfig, state *SegmentState) bool {
+	if sc == nil || state == nil {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(sc.HLSDurabilitySyncMode))
+	if mode == "" {
+		mode = config.HLSDurabilitySyncModeAlways
+	}
+	if mode != config.HLSDurabilitySyncModeBatch {
+		return false
+	}
+	if state.DurabilitySync == nil {
+		state.DurabilitySync = NewDurabilitySyncer(sc)
+	}
+	return state.DurabilitySync != nil
+}
+
+func logDurabilitySyncFallback(sc *config.StreamConfig, state *SegmentState) {
+	if sc == nil {
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(sc.HLSDurabilitySyncMode))
+	if mode == "" {
+		mode = config.HLSDurabilitySyncModeAlways
+	}
+	if mode != config.HLSDurabilitySyncModeBatch {
+		// "always" mode performs per-segment fsync by design and should not be warned.
+		return
+	}
+
+	now := durabilityFallbackNow()
+	uid := strings.TrimSpace(sc.StreamUID)
+	if uid == "" {
+		uid = "<empty>"
+	}
+
+	durabilityFallbackLastLogMu.Lock()
+	cleanupDurabilityFallbackCacheLocked(now)
+	last, ok := durabilityFallbackLastLog[uid]
+	if ok && now.Sub(last) < durabilityFallbackLogInterval {
+		durabilityFallbackLastLogMu.Unlock()
+		return
+	}
+	durabilityFallbackLastLog[uid] = now
+	if len(durabilityFallbackLastLog) > durabilityFallbackMaxEntries {
+		trimDurabilityFallbackCacheToLimitLocked(durabilityFallbackMaxEntries)
+	}
+	durabilityFallbackLastLogMu.Unlock()
+
+	sinkNil := state == nil || state.DurabilitySync == nil
+
+	logging.Warnf(
+		"hls.durability.sync_fallback uid=%s mode=%s sink_nil=%t output_dir=%s",
+		uid,
+		mode,
+		sinkNil,
+		sc.OutputDir,
+	)
+}
+
+func cleanupDurabilityFallbackCacheLocked(now time.Time) {
+	if now.Sub(durabilityFallbackLastClean) < durabilityFallbackCleanupPeriod &&
+		len(durabilityFallbackLastLog) <= durabilityFallbackMaxEntries {
+		return
+	}
+	cutoff := now.Add(-durabilityFallbackEntryTTL)
+	for uid, last := range durabilityFallbackLastLog {
+		if last.Before(cutoff) {
+			delete(durabilityFallbackLastLog, uid)
+		}
+	}
+	trimDurabilityFallbackCacheToLimitLocked(durabilityFallbackMaxEntries)
+	durabilityFallbackLastClean = now
+}
+
+func trimDurabilityFallbackCacheToLimitLocked(limit int) {
+	if limit <= 0 || len(durabilityFallbackLastLog) <= limit {
+		return
+	}
+	type logEntry struct {
+		uid  string
+		time time.Time
+	}
+	entries := make([]logEntry, 0, len(durabilityFallbackLastLog))
+	for uid, ts := range durabilityFallbackLastLog {
+		entries = append(entries, logEntry{uid: uid, time: ts})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].time.Before(entries[j].time)
+	})
+	excess := len(entries) - limit
+	for i := 0; i < excess; i++ {
+		delete(durabilityFallbackLastLog, entries[i].uid)
+	}
+}
+
+func resetDurabilityFallbackCacheForTests() {
+	durabilityFallbackLastLogMu.Lock()
+	defer durabilityFallbackLastLogMu.Unlock()
+	durabilityFallbackLastLog = make(map[string]time.Time)
+	durabilityFallbackLastClean = time.Time{}
 }
 
 // stops the current segment without adding it to the playlist.

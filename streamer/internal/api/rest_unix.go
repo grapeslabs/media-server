@@ -367,21 +367,21 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		StreamUID          string `json:"stream_uid"`
-		URL                string `json:"url"`
-		OutputDir          string `json:"output_dir,omitempty"`
-		SegmentDuration    *int   `json:"segment_duration,omitempty"`
-		MountPath          string `json:"mount_path,omitempty"`
-		TranscodeMountPath string `json:"transcode_mount_path,omitempty"`
-		EnableHLS          bool   `json:"enable_hls"`
-		EnableRTSP         bool   `json:"enable_rtsp"`
+		StreamUID          string  `json:"stream_uid"`
+		URL                *string `json:"url,omitempty"`
+		OutputDir          *string `json:"output_dir,omitempty"`
+		SegmentDuration    *int    `json:"segment_duration,omitempty"`
+		MountPath          *string `json:"mount_path,omitempty"`
+		TranscodeMountPath *string `json:"transcode_mount_path,omitempty"`
+		EnableHLS          *bool   `json:"enable_hls,omitempty"`
+		EnableRTSP         *bool   `json:"enable_rtsp,omitempty"`
 
-		TranscodeVideoCodec        string `json:"transcode_video_codec,omitempty"`
-		TranscodeAudioCodec        string `json:"transcode_audio_codec,omitempty"`
-		ArchiveDepthHours          int    `json:"depthHours,omitempty"`
-		ArchiveDisabled            bool   `json:"archive_disabled,omitempty"`
-		ArchiveOffloadBackend      string `json:"archive_offload_backend,omitempty"`
-		ArchiveLocalRetentionHours int    `json:"archive_local_retention_hours,omitempty"`
+		TranscodeVideoCodec        *string `json:"transcode_video_codec,omitempty"`
+		TranscodeAudioCodec        *string `json:"transcode_audio_codec,omitempty"`
+		ArchiveDepthHours          *int    `json:"depthHours,omitempty"`
+		ArchiveDisabled            *bool   `json:"archive_disabled,omitempty"`
+		ArchiveOffloadBackend      *string `json:"archive_offload_backend,omitempty"`
+		ArchiveLocalRetentionHours *int    `json:"archive_local_retention_hours,omitempty"`
 	}
 	if err := readJSONBody(r, &input); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json: " + err.Error()})
@@ -405,11 +405,11 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oldOutputDir := prev.OutputDir
-	if input.URL == "" {
+	if input.URL != nil && *input.URL == "" {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "url is required"})
 		return
 	}
-	if !validation.ValidateInputURL(input.URL) {
+	if input.URL != nil && !validation.ValidateInputURL(*input.URL) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid input url"})
 		return
 	}
@@ -417,26 +417,54 @@ func handleUpdateStreamHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "segment_duration must be integer in range [4..59]"})
 		return
 	}
-	segmentDuration := validation.DefaultSegmentDuration
-	if input.SegmentDuration != nil {
-		segmentDuration = *input.SegmentDuration
-	}
 
-	updated := config.StreamConfig{
-		StreamUID:                  input.StreamUID,
-		InputURL:                   input.URL,
-		OutputDir:                  input.OutputDir,
-		SegmentDuration:            segmentDuration,
-		MountPath:                  input.MountPath,
-		TranscodeMountPath:         input.TranscodeMountPath,
-		EnableHLS:                  input.EnableHLS,
-		EnableRTSP:                 input.EnableRTSP,
-		ArchiveDepthHours:          input.ArchiveDepthHours,
-		ArchiveDisabled:            input.ArchiveDisabled,
-		ArchiveOffloadBackend:      input.ArchiveOffloadBackend,
-		ArchiveLocalRetentionHours: input.ArchiveLocalRetentionHours,
-		TranscodeVideoCodec:        input.TranscodeVideoCodec,
-		TranscodeAudioCodec:        input.TranscodeAudioCodec,
+	updated := prev
+	if input.URL != nil {
+		updated.InputURL = *input.URL
+	}
+	if updated.InputURL == "" {
+		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "url is required"})
+		return
+	}
+	if !validation.ValidateInputURL(updated.InputURL) {
+		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid input url"})
+		return
+	}
+	if input.OutputDir != nil {
+		updated.OutputDir = *input.OutputDir
+	}
+	if input.SegmentDuration != nil {
+		updated.SegmentDuration = *input.SegmentDuration
+	}
+	if input.MountPath != nil {
+		updated.MountPath = *input.MountPath
+	}
+	if input.TranscodeMountPath != nil {
+		updated.TranscodeMountPath = *input.TranscodeMountPath
+	}
+	if input.EnableHLS != nil {
+		updated.EnableHLS = *input.EnableHLS
+	}
+	if input.EnableRTSP != nil {
+		updated.EnableRTSP = *input.EnableRTSP
+	}
+	if input.ArchiveDepthHours != nil {
+		updated.ArchiveDepthHours = *input.ArchiveDepthHours
+	}
+	if input.ArchiveDisabled != nil {
+		updated.ArchiveDisabled = *input.ArchiveDisabled
+	}
+	if input.ArchiveOffloadBackend != nil {
+		updated.ArchiveOffloadBackend = *input.ArchiveOffloadBackend
+	}
+	if input.ArchiveLocalRetentionHours != nil {
+		updated.ArchiveLocalRetentionHours = *input.ArchiveLocalRetentionHours
+	}
+	if input.TranscodeVideoCodec != nil {
+		updated.TranscodeVideoCodec = *input.TranscodeVideoCodec
+	}
+	if input.TranscodeAudioCodec != nil {
+		updated.TranscodeAudioCodec = *input.TranscodeAudioCodec
 	}
 
 	_, stored, err := cm.SaveStream(updated, apihelper.StreamSaveModeUpdateReplace)

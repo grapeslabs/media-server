@@ -10,6 +10,7 @@ archive_dir = "/var/www/archive"
 status_file_dir = "/var/www/status"
 archive_lifetime = 30
 hls_gap_tags = true # insert #EXT-X-GAP tags in timeshift manifests; optional, default true
+hls_durability_sync_mode = "always" # always = fsync every segment, batch = grouped durability flush
 offload_workers = 4
 offload_sweep_interval_min = 5
 offload_lease_timeout_min = 10

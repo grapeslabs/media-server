@@ -24,7 +24,17 @@ var (
 		return os.CreateTemp(dir, pattern)
 	}
 	persistRenameFile = os.Rename
+	persistSyncDir    = syncConfigDir
 )
+
+func syncConfigDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
 
 type persistedStorageBackend struct {
 	Name                 string  `toml:"name"`
@@ -73,6 +83,7 @@ type persistedConfig struct {
 	StatusFileDir              string                    `toml:"status_file_dir"`
 	ArchiveLifetime            int                       `toml:"archive_lifetime"`
 	HLSGapTags                 bool                      `toml:"hls_gap_tags"`
+	HLSDurabilitySyncMode      string                    `toml:"hls_durability_sync_mode"`
 	CameraScanEnabled          bool                      `toml:"camera_scan_enabled"`
 	CameraScanMaxHosts         int                       `toml:"camera_scan_max_hosts"`
 	CameraScanMaxConcurrent    int                       `toml:"camera_scan_max_concurrent"`
@@ -143,9 +154,7 @@ func buildPersistedStorageBackends(backends []config.StorageBackendConfig) []per
 			if backend.BasePath != "" {
 				persisted.BasePath = stringPtr(backend.BasePath)
 			}
-			if backend.UseTLS {
-				persisted.UseTLS = boolPtr(true)
-			}
+			persisted.UseTLS = boolPtr(backend.UseTLS)
 			if backend.MaxConcurrentUploads > 0 {
 				persisted.MaxConcurrentUploads = intPtr(backend.MaxConcurrentUploads)
 			}
@@ -181,6 +190,7 @@ func buildPersistedConfig(cfg *config.Config) persistedConfig {
 		StatusFileDir:              cfg.StatusFileDir,
 		ArchiveLifetime:            cfg.ArchiveLifetime,
 		HLSGapTags:                 cfg.HLSGapTags,
+		HLSDurabilitySyncMode:      cfg.HLSDurabilitySyncMode,
 		CameraScanEnabled:          cfg.CameraScanEnabled,
 		CameraScanMaxHosts:         cfg.CameraScanMaxHosts,
 		CameraScanMaxConcurrent:    cfg.CameraScanMaxConcurrent,
@@ -241,6 +251,9 @@ func writeConfigAtomically(path string, cfg *config.Config) error {
 
 	if err := persistRenameFile(tempPath, path); err != nil {
 		return fmt.Errorf("failed to replace config %s: %w", path, err)
+	}
+	if err := persistSyncDir(dir); err != nil {
+		return fmt.Errorf("failed to sync config directory %s: %w", dir, err)
 	}
 
 	cleanupTemp = false

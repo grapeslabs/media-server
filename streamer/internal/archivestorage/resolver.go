@@ -47,9 +47,18 @@ func (r *Resolver) OpenSegmentWithHints(sc *config.StreamConfig, request OpenReq
 	}
 
 	var firstErr error
-
-	if obj, err := r.tryOpen(sc, r.local, ref, &firstErr); obj != nil || err != nil {
-		return obj, err
+	if r.local != nil {
+		obj, err := r.local.Open(sc, ref)
+		if err == nil {
+			return obj, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			wrappedErr := fmt.Errorf("%s backend: %w", r.local.Name(), err)
+			if !ShouldAttemptHintFallback(err) {
+				return nil, wrappedErr
+			}
+			firstErr = wrappedErr
+		}
 	}
 
 	hints := sanitizeHints(request.Hints)
@@ -72,6 +81,43 @@ func (r *Resolver) OpenSegmentWithHints(sc *config.StreamConfig, request OpenReq
 			return nil, firstErr
 		}
 		return nil, ErrNotFound
+	}
+
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return nil, ErrNotFound
+}
+
+func (r *Resolver) OpenSegmentWithHintsOnly(sc *config.StreamConfig, request OpenRequest) (*SegmentObject, error) {
+	if r == nil {
+		return nil, fmt.Errorf("resolver is nil")
+	}
+
+	relativePath := strings.TrimSpace(request.RelativePath)
+	ref := ObjectRef{
+		RelativePath: relativePath,
+		ObjectKey:    relativePath,
+	}
+
+	hints := sanitizeHints(request.Hints)
+	if len(hints) == 0 {
+		return nil, ErrNotFound
+	}
+
+	remoteByName := r.namedRemotes()
+	var firstErr error
+	for _, hint := range hints {
+		backend, ok := remoteByName[hint.BackendName]
+		if !ok {
+			continue
+		}
+		hintRef := ref
+		hintRef.BackendName = hint.BackendName
+		hintRef.ObjectKey = hint.ObjectKey
+		if obj, err := r.tryOpen(sc, backend, hintRef, &firstErr); obj != nil || err != nil {
+			return obj, err
+		}
 	}
 
 	if firstErr != nil {

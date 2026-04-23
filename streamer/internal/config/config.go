@@ -34,7 +34,8 @@ type StreamConfig struct {
 	TranscodeVideoCodec        string `toml:"transcode_video_codec"`
 	TranscodeAudioCodec        string `toml:"transcode_audio_codec"`
 
-	PlaylistPath string `toml:"-"`
+	PlaylistPath          string `toml:"-"`
+	HLSDurabilitySyncMode string `toml:"-"`
 }
 
 // overall application configuration.
@@ -63,6 +64,7 @@ type Config struct {
 	StatusFileDir              string                 `toml:"status_file_dir"`
 	ArchiveLifetime            int                    `toml:"archive_lifetime"` // Minutes
 	HLSGapTags                 bool                   `toml:"hls_gap_tags"`
+	HLSDurabilitySyncMode      string                 `toml:"hls_durability_sync_mode"`
 	CameraScanEnabled          bool                   `toml:"camera_scan_enabled"`
 	CameraScanMaxHosts         int                    `toml:"camera_scan_max_hosts"`
 	CameraScanMaxConcurrent    int                    `toml:"camera_scan_max_concurrent"`
@@ -123,6 +125,7 @@ type rawConfig struct {
 	StatusFileDir              string           `toml:"status_file_dir"`
 	ArchiveLifetime            int              `toml:"archive_lifetime"`
 	HLSGapTags                 *bool            `toml:"hls_gap_tags"`
+	HLSDurabilitySyncMode      string           `toml:"hls_durability_sync_mode"`
 	CameraScanEnabled          *bool            `toml:"camera_scan_enabled"`
 	CameraScanMaxHosts         *int             `toml:"camera_scan_max_hosts"`
 	CameraScanMaxConcurrent    *int             `toml:"camera_scan_max_concurrent"`
@@ -209,6 +212,11 @@ var storageBackendKnownKeys = map[string]struct{}{
 }
 
 const reservedLocalBackendName = "_local"
+
+const (
+	HLSDurabilitySyncModeAlways = "always"
+	HLSDurabilitySyncModeBatch  = "batch"
+)
 
 var storageBackendAllowedKeys = map[string]map[string]struct{}{
 	"s3": {
@@ -299,7 +307,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	cfg.StorageBackends = backends
-	cfg.Streams = normalizeStreams(decodedStreams, cfg.BaseArchiveDir)
+	cfg.Streams = normalizeStreams(decodedStreams, cfg.BaseArchiveDir, cfg.HLSDurabilitySyncMode)
 	if err := validateStreamOffloadConfig(cfg.Streams, cfg.StorageBackends); err != nil {
 		return nil, err
 	}
@@ -372,6 +380,7 @@ func defaultConfig() *Config {
 		StatusFileDir:              "/var/www/status",
 		ArchiveLifetime:            30,
 		HLSGapTags:                 true,
+		HLSDurabilitySyncMode:      HLSDurabilitySyncModeAlways,
 		CameraScanEnabled:          true,
 		CameraScanMaxHosts:         256,
 		CameraScanMaxConcurrent:    1,
@@ -452,6 +461,9 @@ func mergeServerConfig(dst *Config, src rawConfig) {
 	}
 	if src.HLSGapTags != nil {
 		dst.HLSGapTags = *src.HLSGapTags
+	}
+	if strings.TrimSpace(src.HLSDurabilitySyncMode) != "" {
+		dst.HLSDurabilitySyncMode = strings.ToLower(strings.TrimSpace(src.HLSDurabilitySyncMode))
 	}
 	if src.CameraScanEnabled != nil {
 		dst.CameraScanEnabled = *src.CameraScanEnabled
@@ -535,6 +547,13 @@ func validateServerConfig(cfg *Config) error {
 	}
 	if cfg.OffloadLeaseTimeoutMin <= 0 {
 		return fmt.Errorf("offload_lease_timeout_min must be > 0")
+	}
+	cfg.HLSDurabilitySyncMode = strings.ToLower(strings.TrimSpace(cfg.HLSDurabilitySyncMode))
+	if cfg.HLSDurabilitySyncMode == "" {
+		cfg.HLSDurabilitySyncMode = HLSDurabilitySyncModeAlways
+	}
+	if cfg.HLSDurabilitySyncMode != HLSDurabilitySyncModeAlways && cfg.HLSDurabilitySyncMode != HLSDurabilitySyncModeBatch {
+		return fmt.Errorf("hls_durability_sync_mode must be '%s' or '%s'", HLSDurabilitySyncModeAlways, HLSDurabilitySyncModeBatch)
 	}
 	baseArchiveDir, err := validation.ValidateOutputDir(cfg.BaseArchiveDir)
 	if err != nil {
@@ -651,7 +670,7 @@ func decodeRawStreams(primitives []toml.Primitive, md toml.MetaData) []indexedRa
 	return out
 }
 
-func normalizeStreams(rawStreams []indexedRawStream, baseArchiveDir string) []StreamConfig {
+func normalizeStreams(rawStreams []indexedRawStream, baseArchiveDir string, hlsDurabilitySyncMode string) []StreamConfig {
 	uidSeen := make(map[string]struct{})
 	usedMounts := make(map[string]string)
 	valid := make([]StreamConfig, 0, len(rawStreams))
@@ -664,6 +683,7 @@ func normalizeStreams(rawStreams []indexedRawStream, baseArchiveDir string) []St
 		if !ok {
 			continue
 		}
+		sc.HLSDurabilitySyncMode = hlsDurabilitySyncMode
 
 		if _, exists := uidSeen[sc.StreamUID]; exists {
 			logging.Errorf("stream %d skipped: duplicate stream_uid '%s'", humanIdx, sc.StreamUID)
@@ -1071,6 +1091,10 @@ func NormalizeRuntimeStreamConfig(sc *StreamConfig) {
 	sc.ArchiveOffloadBackend = strings.TrimSpace(sc.ArchiveOffloadBackend)
 	sc.TranscodeVideoCodec = strings.TrimSpace(sc.TranscodeVideoCodec)
 	sc.TranscodeAudioCodec = strings.TrimSpace(sc.TranscodeAudioCodec)
+	sc.HLSDurabilitySyncMode = strings.ToLower(strings.TrimSpace(sc.HLSDurabilitySyncMode))
+	if sc.HLSDurabilitySyncMode == "" {
+		sc.HLSDurabilitySyncMode = HLSDurabilitySyncModeAlways
+	}
 }
 
 // NormalizedRuntimeStreamConfig returns a normalized copy for runtime wiring paths.

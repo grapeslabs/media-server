@@ -31,6 +31,7 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 | `status_file_dir` | string | `"/var/www/status"` | no | Archive task state files (`*.json`). |
 | `archive_lifetime` | integer | `30` | yes | Minutes before archive task expiration; must be `> 0`. |
 | `hls_gap_tags` | bool | `true` | no | Insert `#EXT-X-GAP` tags in timeshift/filtered manifests. Set `false` to emit only real segments, omitting gap placeholders. |
+| `hls_durability_sync_mode` | string | `"always"` | no | HLS durability flush strategy: `always` (sync each closed segment) or `batch` (grouped background durability flush). |
 | `storage_backends` | array[table] | `[]` | no | Flat backend registry for archive offload (`s3`, `sftp`, `ftp`). |
 | `offload_workers` | integer | `4` | no | Global offload worker pool size (`> 0`). |
 | `offload_sweep_interval_min` | integer | `5` | no | Global periodic sweep interval in minutes (`> 0`). |
@@ -195,6 +196,7 @@ archive_dir = "/var/www/archive"
 status_file_dir = "/var/www/status"
 archive_lifetime = 30
 hls_gap_tags = true  # optional; default true - set false to disable EXT-X-GAP tags
+hls_durability_sync_mode = "always" # always | batch
 
 sentry_dsn = ""
 sentry_environment = "production"

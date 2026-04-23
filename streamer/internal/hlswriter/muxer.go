@@ -161,7 +161,8 @@ type SegmentState struct {
 
 	SegmentHealthState
 	SegmentPublicationState
-	ArchiveIndex *archiveindex.Store
+	ArchiveIndex   *archiveindex.Store
+	DurabilitySync DurabilitySink
 }
 
 type TimelineState struct {

@@ -3,15 +3,18 @@ package api
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
+	"videostream/internal/apihelper"
 
 	"videostream/internal/archiveindex"
 	"videostream/internal/archivestorage"
@@ -259,6 +262,57 @@ func TestFindClosestSegmentUsesArchiveIndexDownloadUsesHintedResolver(t *testing
 	}
 }
 
+func TestServeSegmentDownloadPreservesPrimaryRetryableErrorWhenHintedNotFound(t *testing.T) {
+	sc := &config.StreamConfig{
+		StreamUID: "timeshift_preserve_primary_retryable",
+		OutputDir: t.TempDir(),
+	}
+	idx := openTimeshiftIndex(t, sc.OutputDir)
+
+	base := time.Date(2026, 4, 7, 19, 0, 0, 0, time.UTC)
+	relPath := "2026/04/07/19/segment_2026-04-07_19-00-00.ts"
+	segmentID := insertTimeshiftSegment(t, idx, base, relPath)
+	insertTimeshiftStorageObject(t, idx.DBPath(), segmentID, "remote-main", "bucket/stream/missing.ts", "active")
+
+	order := make([]string, 0, 2)
+	local := &timeshiftResolverBackend{
+		name:      "local",
+		callOrder: &order,
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return nil, archivestorage.Retryable(errors.New("transient local io error"))
+		},
+	}
+	hinted := &timeshiftResolverBackend{
+		name:      "remote-main",
+		callOrder: &order,
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return nil, archivestorage.ErrNotFound
+		},
+	}
+
+	prevResolver := archivestorage.DefaultResolver
+	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(local, hinted)
+	t.Cleanup(func() {
+		archivestorage.DefaultResolver = prevResolver
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/timeshift/download.ts", nil)
+	rec := httptest.NewRecorder()
+	err := serveSegmentDownload(rec, req, sc, relPath)
+	if err == nil {
+		t.Fatal("expected error from serveSegmentDownload")
+	}
+	if errors.Is(err, archivestorage.ErrNotFound) {
+		t.Fatalf("error = %v, want preserved retryable primary error", err)
+	}
+	if !strings.Contains(err.Error(), "transient local io error") {
+		t.Fatalf("error = %q, want preserved primary local io error", err.Error())
+	}
+	if len(order) != 2 || order[0] != "local" || order[1] != "remote-main" {
+		t.Fatalf("unexpected resolver call order: %v", order)
+	}
+}
+
 func TestFindClosestSegmentUsesArchiveIndexSkipsUnreadableCandidates(t *testing.T) {
 	sc := &config.StreamConfig{
 		StreamUID: "timeshift_idx_readable_only",
@@ -388,5 +442,90 @@ func TestHandleArchiveDownloadCompatibilityMissingTask(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), "task not found") {
 		t.Fatalf("body = %q, want task-not-found error", rr.Body.String())
+	}
+}
+
+func TestServeSegmentDownloadReturnsInvalidPathError(t *testing.T) {
+	sc := &config.StreamConfig{
+		StreamUID: "timeshift_invalid_path",
+		OutputDir: t.TempDir(),
+	}
+
+	order := make([]string, 0, 2)
+	local := &timeshiftResolverBackend{
+		name:      "local",
+		callOrder: &order,
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return nil, archivestorage.ErrInvalidPath
+		},
+	}
+	hinted := &timeshiftResolverBackend{
+		name:      "remote-main",
+		callOrder: &order,
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return timeshiftSegmentObject("hinted.ts", "hinted-bytes"), nil
+		},
+	}
+
+	prevResolver := archivestorage.DefaultResolver
+	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(local, hinted)
+	t.Cleanup(func() {
+		archivestorage.DefaultResolver = prevResolver
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/timeshift/download.ts", nil)
+	rec := httptest.NewRecorder()
+	err := serveSegmentDownload(rec, req, sc, "../segment.ts")
+	if !errors.Is(err, archivestorage.ErrInvalidPath) {
+		t.Fatalf("serveSegmentDownload() error = %v, want ErrInvalidPath", err)
+	}
+	if len(order) != 1 || order[0] != "local" {
+		t.Fatalf("unexpected resolver call order: %v", order)
+	}
+	if len(hinted.calls) != 0 {
+		t.Fatalf("hinted backend must not be called on invalid path")
+	}
+}
+
+func TestHandleTimeshiftRootSegmentReturnsInternalErrorOnHintsLookupFailure(t *testing.T) {
+	prevCfgMgr := apihelper.GlobalConfigManager
+	cfg := &config.Config{
+		Streams: []config.StreamConfig{
+			{
+				StreamUID: "stream_exists",
+				OutputDir: "",
+			},
+		},
+	}
+	if err := apihelper.InitConfigManager(filepath.Join(t.TempDir(), "config.toml"), cfg); err != nil {
+		t.Fatalf("InitConfigManager() failed: %v", err)
+	}
+	restoreProvider := setConfigManagerProviderForTest(func() configManager { return apihelper.GlobalConfigManager })
+	defer func() {
+		restoreProvider()
+		apihelper.GlobalConfigManager = prevCfgMgr
+	}()
+
+	local := &timeshiftResolverBackend{
+		name: "local",
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return nil, archivestorage.ErrNotFound
+		},
+	}
+	prevResolver := archivestorage.DefaultResolver
+	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(local)
+	t.Cleanup(func() {
+		archivestorage.DefaultResolver = prevResolver
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/stream_exists/2026/04/08/12/segment.ts", nil)
+	rr := httptest.NewRecorder()
+	handleTimeshiftRoot(rr, req)
+
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d body=%q", rr.Code, http.StatusInternalServerError, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "internal server error") {
+		t.Fatalf("body = %q, want internal server error message", rr.Body.String())
 	}
 }

@@ -179,14 +179,16 @@ Common errors:
 
 ## `POST /api/v1/stream/update`
 
-Replaces existing stream settings (full update model).
+Updates existing stream settings (partial update model).
 
 - `stream_uid` is required;
 - stream must already exist;
-- omitted optional fields reset to defaults/empty according to normalization rules;
+- only fields provided in request are changed;
+- omitted fields are preserved as-is (not reset);
+- if `url` is provided, it must be non-empty and valid;
 - restart is asynchronous; only the latest saved config snapshot is allowed to start.
 
-Request body example:
+Request body example (full payload):
 
 ```json
 {
@@ -204,6 +206,15 @@ Request body example:
   "archive_disabled": false,
   "archive_offload_backend": "archive-s3",
   "archive_local_retention_hours": 24
+}
+```
+
+Request body example (partial payload):
+
+```json
+{
+  "stream_uid": "camera-1",
+  "archive_disabled": true
 }
 ```
 
@@ -538,6 +549,7 @@ Common errors:
 - `404` JSON `stream not found`
 - `404` JSON `segment not found`
 - `405` `method not allowed`
+- `500` JSON `internal server error`
 - `500` `config manager not initialized`
 
 ## `GET /api/v1/stream/{stream_uid}/archive/index.m3u8`
@@ -581,6 +593,7 @@ Common errors:
 - `404` JSON `stream not found`
 - `404` JSON `segment not found`
 - `405` `method not allowed`
+- `500` JSON `internal server error`
 - `500` `config manager not initialized`
 
 ## 4. Archive Download API
@@ -830,6 +843,7 @@ curl -O "http://127.0.0.1:1111/camera-1/2026/03/04/10/segment_2026-03-04_10-20-0
 
 Common errors:
 
+- `400` `invalid path`
 - `404` segment not found
 - `404` not found
 - `405` method not allowed
@@ -840,6 +854,7 @@ Common errors:
 - `404` when stream/segment not found or path does not match supported format.
 - `400` for malformed timeshift/screenshot parameters.
 - `500` for runtime screenshot generation errors (FFmpeg extraction failure).
+- `500` for internal segment resolution/index failures on TS/screenshot routes.
 
 ## Notes on `#EXT-X-GAP`
 

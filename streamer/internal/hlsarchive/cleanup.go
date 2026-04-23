@@ -79,22 +79,48 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 		}
 
 		removedThisPass := 0
+		incompleteCount := 0
+		var firstIncompleteSegID int64
+		var firstIncompleteBackend string
+		var firstIncompleteAttempts int
+		var firstIncompleteError string
+		blockedCount := 0
+		var firstBlockedSegID int64
+		var firstBlockedRelPath string
+		var firstBlockedStorageState string
 		for _, seg := range candidates {
-			hasActiveLease, hasIncompleteOffload, warnErr := warnExpiredBeforeOffloadComplete(sc, idx, seg)
+			offloadState, warnErr := inspectExpiredOffloadState(idx, seg)
 			if warnErr != nil {
 				logging.Warnf("CleanupArchive: inspect offload state failed stream_uid=%s segment_id=%d relative_path=%s backend=%s attempts=%d last_error=%s",
 					streamUID(sc), seg.ID, seg.RelativePath, "<unknown>", 0, strings.TrimSpace(warnErr.Error()))
 			}
-			if hasActiveLease {
+			if offloadState.hasIncomplete {
+				incompleteCount++
+				if firstIncompleteSegID == 0 {
+					firstIncompleteSegID = seg.ID
+					firstIncompleteBackend = offloadState.backend
+					firstIncompleteAttempts = offloadState.attempts
+					firstIncompleteError = offloadState.lastError
+				}
+			}
+			if offloadState.hasActiveLease {
 				logging.Debugf("CleanupArchive: skip segment with active offload lease stream_uid=%s segment_id=%d relative_path=%s",
 					streamUID(sc), seg.ID, seg.RelativePath)
 				continue
 			}
 
-			ready, remoteErr := deleteRemotePayloadsForSegment(sc, idx, seg, hasIncompleteOffload)
+			ready, blockedUnverified, remoteErr := deleteRemotePayloadsForSegment(sc, idx, seg, offloadState.hasIncomplete)
 			if remoteErr != nil {
 				logging.Warnf("CleanupArchive: remote payload cleanup failed stream_uid=%s segment_id=%d relative_path=%s backend=%s attempts=%d last_error=%s",
 					streamUID(sc), seg.ID, seg.RelativePath, "<unknown>", 0, strings.TrimSpace(remoteErr.Error()))
+			}
+			if blockedUnverified {
+				blockedCount++
+				if firstBlockedSegID == 0 {
+					firstBlockedSegID = seg.ID
+					firstBlockedRelPath = seg.RelativePath
+					firstBlockedStorageState = strings.TrimSpace(seg.StorageState)
+				}
 			}
 			if !ready {
 				continue
@@ -115,6 +141,27 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 				cleanupThrottleSleep(cleanupThrottleInterval)
 			}
 		}
+		if incompleteCount > 0 && firstIncompleteSegID != 0 {
+			logging.Warnf(
+				"CleanupArchive: expired before offload complete stream_uid=%s segment_id=%d backend=%s attempts=%d last_error=%s pending_segments=%d",
+				streamUID(sc),
+				firstIncompleteSegID,
+				firstIncompleteBackend,
+				firstIncompleteAttempts,
+				firstIncompleteError,
+				incompleteCount,
+			)
+		}
+		if blockedCount > 0 && firstBlockedSegID != 0 {
+			logging.Warnf(
+				"CleanupArchive: skip segment until remote verified stream_uid=%s segment_id=%d relative_path=%s storage_state=%s blocked_segments=%d",
+				streamUID(sc),
+				firstBlockedSegID,
+				firstBlockedRelPath,
+				firstBlockedStorageState,
+				blockedCount,
+			)
+		}
 
 		if removedThisPass == 0 {
 			return removed
@@ -125,64 +172,66 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 	}
 }
 
-func warnExpiredBeforeOffloadComplete(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord) (bool, bool, error) {
-	jobs, err := idx.ListOffloadJobsBySegment(nil, seg.ID)
-	if err != nil {
-		return false, false, err
-	}
-	hasActiveLease := false
-	hasIncomplete := false
-	for _, job := range jobs {
-		state := strings.TrimSpace(job.State)
-		if state != offloadJobStatePending &&
-			state != offloadJobStateRetryWait &&
-			state != offloadJobStateInProgress &&
-			state != offloadJobStateDegraded {
-			continue
-		}
-		hasIncomplete = true
-		if state == offloadJobStateInProgress && job.LeaseExpiresAt != nil && job.LeaseExpiresAt.After(time.Now().UTC()) {
-			hasActiveLease = true
-		}
-		backend := strings.TrimSpace(job.TargetBackend)
-		if backend == "" {
-			backend = "<unknown>"
-		}
-		logging.Warnf(
-			"CleanupArchive: expired before offload complete stream_uid=%s segment_id=%d backend=%s attempts=%d last_error=%s",
-			streamUID(sc),
-			seg.ID,
-			backend,
-			job.Attempts,
-			strings.TrimSpace(job.LastError),
-		)
-	}
-	return hasActiveLease, hasIncomplete, nil
+type offloadInspection struct {
+	hasActiveLease bool
+	hasIncomplete  bool
+	backend        string
+	attempts       int
+	lastError      string
 }
 
-func deleteRemotePayloadsForSegment(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord, hasIncompleteOffload bool) (bool, error) {
+func inspectExpiredOffloadState(idx *archiveindex.Store, seg archiveindex.SegmentRecord) (offloadInspection, error) {
+	state := offloadInspection{}
+	jobs, err := idx.ListOffloadJobsBySegment(nil, seg.ID)
+	if err != nil {
+		return state, err
+	}
+	for _, job := range jobs {
+		jobState := strings.TrimSpace(job.State)
+		if jobState != offloadJobStatePending &&
+			jobState != offloadJobStateRetryWait &&
+			jobState != offloadJobStateInProgress &&
+			jobState != offloadJobStateDegraded {
+			continue
+		}
+		state.hasIncomplete = true
+		if state.backend == "" {
+			backend := strings.TrimSpace(job.TargetBackend)
+			if backend == "" {
+				backend = "<unknown>"
+			}
+			state.backend = backend
+			state.attempts = job.Attempts
+			state.lastError = strings.TrimSpace(job.LastError)
+		}
+		if jobState == offloadJobStateInProgress && job.LeaseExpiresAt != nil && job.LeaseExpiresAt.After(time.Now().UTC()) {
+			state.hasActiveLease = true
+		}
+	}
+	return state, nil
+}
+
+func deleteRemotePayloadsForSegment(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord, hasIncompleteOffload bool) (bool, bool, error) {
 	objects, err := idx.QueryStorageObjectsBySegment(nil, seg.ID)
 	if err != nil {
-		return false, fmt.Errorf("query storage objects: %w", err)
+		return false, false, fmt.Errorf("query storage objects: %w", err)
 	}
 	hints := remoteDeleteHints(objects)
 	if len(hints) == 0 {
 		if hasIncompleteOffload || strings.TrimSpace(seg.StorageState) != storageStateLocal {
-			logging.Warnf("CleanupArchive: skip segment until remote verified stream_uid=%s segment_id=%d relative_path=%s storage_state=%s",
-				streamUID(sc), seg.ID, seg.RelativePath, strings.TrimSpace(seg.StorageState))
-			return false, nil
+			return false, true, nil
 		}
 	}
 	for _, hint := range hints {
 		canProceed, err := deleteRemotePayloadWithRetryCap(sc, idx, seg, hint)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		if !canProceed {
-			return false, nil
+			return false, false, nil
 		}
 	}
-	return true, nil
+	return true, false, nil
 }
 
 func deleteRemotePayloadWithRetryCap(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord, hint archivestorage.BackendHint) (bool, error) {

@@ -29,6 +29,7 @@ func newTestConfigManager(t *testing.T) *ConfigManager {
 
 func TestSaveStreamAddAndUpdateReplace(t *testing.T) {
 	cm := newTestConfigManager(t)
+	cm.cfg.HLSDurabilitySyncMode = config.HLSDurabilitySyncModeBatch
 
 	add := config.StreamConfig{
 		StreamUID:                  "stream1",
@@ -56,6 +57,9 @@ func TestSaveStreamAddAndUpdateReplace(t *testing.T) {
 	if stored.ArchiveLocalRetentionHours != 24 {
 		t.Fatalf("expected local retention 24, got %d", stored.ArchiveLocalRetentionHours)
 	}
+	if stored.HLSDurabilitySyncMode != config.HLSDurabilitySyncModeBatch {
+		t.Fatalf("expected stream mode %q, got %q", config.HLSDurabilitySyncModeBatch, stored.HLSDurabilitySyncMode)
+	}
 
 	update := config.StreamConfig{
 		StreamUID:                  "stream1",
@@ -82,9 +86,33 @@ func TestSaveStreamAddAndUpdateReplace(t *testing.T) {
 	if stored.ArchiveLocalRetentionHours != 0 {
 		t.Fatalf("expected local retention 0, got %d", stored.ArchiveLocalRetentionHours)
 	}
+	if stored.HLSDurabilitySyncMode != config.HLSDurabilitySyncModeBatch {
+		t.Fatalf("expected stream mode %q after update, got %q", config.HLSDurabilitySyncModeBatch, stored.HLSDurabilitySyncMode)
+	}
 
 	if err := cm.SaveToDisk(); err != nil {
 		t.Fatalf("SaveToDisk() failed: %v", err)
+	}
+}
+
+func TestSaveStreamAppliesGlobalHLSDurabilityMode(t *testing.T) {
+	cm := newTestConfigManager(t)
+	cm.cfg.HLSDurabilitySyncMode = config.HLSDurabilitySyncModeBatch
+
+	add := config.StreamConfig{
+		StreamUID:       "stream_mode",
+		InputURL:        "rtsp://example.com/stream_mode",
+		EnableHLS:       true,
+		EnableRTSP:      false,
+		SegmentDuration: 10,
+	}
+
+	_, stored, err := cm.SaveStream(add, StreamSaveModeAdd)
+	if err != nil {
+		t.Fatalf("SaveStream(add) failed: %v", err)
+	}
+	if stored.HLSDurabilitySyncMode != config.HLSDurabilitySyncModeBatch {
+		t.Fatalf("HLSDurabilitySyncMode = %q, want %q", stored.HLSDurabilitySyncMode, config.HLSDurabilitySyncModeBatch)
 	}
 }
 
@@ -185,7 +213,7 @@ func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
 	}
 	norm, err := normalizeForAPI(sc, "/var/www/media", map[string]struct{}{
 		"s3-main": {},
-	})
+	}, config.HLSDurabilitySyncModeBatch)
 	if err != nil {
 		t.Fatalf("normalizeForAPI() failed: %v", err)
 	}
@@ -206,7 +234,7 @@ func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
 		EnableRTSP:      false,
 		SegmentDuration: 10,
 	}
-	if _, err := normalizeForAPI(invalidNoOutputs, "/var/www/media", nil); err == nil {
+	if _, err := normalizeForAPI(invalidNoOutputs, "/var/www/media", nil, config.HLSDurabilitySyncModeBatch); err == nil {
 		t.Fatal("expected error when both enable_hls and enable_rtsp are false")
 	}
 
@@ -217,7 +245,7 @@ func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
 		EnableRTSP:      true,
 		SegmentDuration: 10,
 	}
-	if _, err := normalizeForAPI(invalidRTSP, "/var/www/media", nil); err == nil {
+	if _, err := normalizeForAPI(invalidRTSP, "/var/www/media", nil, config.HLSDurabilitySyncModeBatch); err == nil {
 		t.Fatal("expected error when rtsp enabled without mounts")
 	}
 
@@ -229,7 +257,7 @@ func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
 		SegmentDuration:     10,
 		TranscodeVideoCodec: "vp9",
 	}
-	if _, err := normalizeForAPI(invalidCodec, "/var/www/media", nil); err == nil {
+	if _, err := normalizeForAPI(invalidCodec, "/var/www/media", nil, config.HLSDurabilitySyncModeBatch); err == nil {
 		t.Fatal("expected error for unsupported video codec")
 	}
 
@@ -242,7 +270,7 @@ func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
 	}
 	if _, err := normalizeForAPI(invalidBackend, "/var/www/media", map[string]struct{}{
 		"s3-main": {},
-	}); err == nil {
+	}, config.HLSDurabilitySyncModeBatch); err == nil {
 		t.Fatal("expected error for unknown archive_offload_backend")
 	}
 
@@ -256,7 +284,7 @@ func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
 	}
 	if _, err := normalizeForAPI(invalidRetention, "/var/www/media", map[string]struct{}{
 		"s3-main": {},
-	}); err == nil {
+	}, config.HLSDurabilitySyncModeBatch); err == nil {
 		t.Fatal("expected error for negative archive_local_retention_hours")
 	}
 
@@ -270,7 +298,7 @@ func TestNormalizeForAPIDefaultsAndValidation(t *testing.T) {
 	}
 	normLocalOnly, err := normalizeForAPI(localOnly, "/var/www/media", map[string]struct{}{
 		"s3-main": {},
-	})
+	}, config.HLSDurabilitySyncModeBatch)
 	if err != nil {
 		t.Fatalf("local-only normalizeForAPI() failed: %v", err)
 	}

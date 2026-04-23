@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +14,6 @@ import (
 )
 
 func TestFTPBackendIntegrationReadWriteDelete(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("linux-authoritative integration test")
-	}
 	if testing.Short() {
 		t.Skip("integration test skipped with -short")
 	}
