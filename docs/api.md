@@ -549,6 +549,7 @@ Common errors:
 - `404` JSON `stream not found`
 - `404` JSON `segment not found`
 - `405` `method not allowed`
+- `500` JSON `internal server error`
 - `500` `config manager not initialized`
 
 ## `GET /api/v1/stream/{stream_uid}/archive/index.m3u8`
@@ -592,6 +593,7 @@ Common errors:
 - `404` JSON `stream not found`
 - `404` JSON `segment not found`
 - `405` `method not allowed`
+- `500` JSON `internal server error`
 - `500` `config manager not initialized`
 
 ## 4. Archive Download API
@@ -841,6 +843,7 @@ curl -O "http://127.0.0.1:1111/camera-1/2026/03/04/10/segment_2026-03-04_10-20-0
 
 Common errors:
 
+- `400` `invalid path`
 - `404` segment not found
 - `404` not found
 - `405` method not allowed
@@ -851,6 +854,7 @@ Common errors:
 - `404` when stream/segment not found or path does not match supported format.
 - `400` for malformed timeshift/screenshot parameters.
 - `500` for runtime screenshot generation errors (FFmpeg extraction failure).
+- `500` for internal segment resolution/index failures on TS/screenshot routes.
 
 ## Notes on `#EXT-X-GAP`
 

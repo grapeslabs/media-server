@@ -3,6 +3,7 @@ package hlshttp
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -378,5 +379,145 @@ func TestServeArchiveManifestReturnsRelativeSegmentPathsOnly(t *testing.T) {
 	}
 	if strings.Contains(body, "\\") {
 		t.Fatalf("manifest must not use backslashes in segment paths:\n%s", body)
+	}
+}
+
+func TestServeSegmentReturnsBadRequestForInvalidPathWithoutHintFallback(t *testing.T) {
+	sc := &config.StreamConfig{
+		StreamUID: "manifest_invalid_path",
+		OutputDir: t.TempDir(),
+	}
+
+	order := make([]string, 0, 2)
+	local := &manifestResolverBackend{
+		name:      "local",
+		callOrder: &order,
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return nil, archivestorage.ErrInvalidPath
+		},
+	}
+	hinted := &manifestResolverBackend{
+		name:      "remote-main",
+		callOrder: &order,
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return manifestSegmentObject("hinted.ts", "hinted-bytes"), nil
+		},
+	}
+
+	prevResolver := archivestorage.DefaultResolver
+	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(local, hinted)
+	t.Cleanup(func() {
+		archivestorage.DefaultResolver = prevResolver
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/hls/../segment.ts", nil)
+	rec := httptest.NewRecorder()
+	ServeSegment(rec, req, sc, "../segment.ts")
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid path") {
+		t.Fatalf("body = %q, want invalid path message", rec.Body.String())
+	}
+	if len(order) != 1 || order[0] != "local" {
+		t.Fatalf("unexpected resolver call order: %v", order)
+	}
+	if len(hinted.calls) != 0 {
+		t.Fatalf("hinted backend must not be called on invalid path")
+	}
+}
+
+func TestServeSegmentReturnsInternalErrorWhenHintsLookupFails(t *testing.T) {
+	sc := &config.StreamConfig{
+		StreamUID: "manifest_hints_lookup_error",
+		OutputDir: "",
+	}
+
+	order := make([]string, 0, 2)
+	local := &manifestResolverBackend{
+		name:      "local",
+		callOrder: &order,
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return nil, archivestorage.ErrNotFound
+		},
+	}
+	hinted := &manifestResolverBackend{
+		name:      "remote-main",
+		callOrder: &order,
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return manifestSegmentObject("hinted.ts", "hinted-bytes"), nil
+		},
+	}
+
+	prevResolver := archivestorage.DefaultResolver
+	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(local, hinted)
+	t.Cleanup(func() {
+		archivestorage.DefaultResolver = prevResolver
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/hls/segment.ts", nil)
+	rec := httptest.NewRecorder()
+	ServeSegment(rec, req, sc, "2026/04/07/segment.ts")
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d body=%s", rec.Code, http.StatusInternalServerError, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "internal server error") {
+		t.Fatalf("body = %q, want internal error message", rec.Body.String())
+	}
+	if len(order) != 1 || order[0] != "local" {
+		t.Fatalf("unexpected resolver call order: %v", order)
+	}
+	if len(hinted.calls) != 0 {
+		t.Fatalf("hinted backend must not be called when hints lookup fails")
+	}
+}
+
+func TestServeSegmentPreservesPrimaryRetryableErrorWhenHintedNotFound(t *testing.T) {
+	sc := &config.StreamConfig{
+		StreamUID: "manifest_preserve_primary_retryable",
+		OutputDir: t.TempDir(),
+	}
+	idx := openManifestIndex(t, sc.OutputDir)
+
+	relPath := "2026/04/07/18/segment_2026-04-07_18-00-00.ts"
+	segmentID := insertManifestSegment(t, idx, time.Date(2026, 4, 7, 18, 0, 0, 0, time.UTC), relPath)
+	insertManifestStorageObject(t, idx.DBPath(), segmentID, "remote-main", "bucket/missing.ts", "active")
+
+	order := make([]string, 0, 2)
+	local := &manifestResolverBackend{
+		name:      "local",
+		callOrder: &order,
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return nil, archivestorage.Retryable(errors.New("transient local io error"))
+		},
+	}
+	hinted := &manifestResolverBackend{
+		name:      "remote-main",
+		callOrder: &order,
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return nil, archivestorage.ErrNotFound
+		},
+	}
+
+	prevResolver := archivestorage.DefaultResolver
+	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(local, hinted)
+	t.Cleanup(func() {
+		archivestorage.DefaultResolver = prevResolver
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/hls/"+relPath, nil)
+	rec := httptest.NewRecorder()
+	ServeSegment(rec, req, sc, relPath)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d body=%s", rec.Code, http.StatusInternalServerError, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "internal server error") {
+		t.Fatalf("body = %q, want internal server error", rec.Body.String())
+	}
+	if len(order) != 2 || order[0] != "local" || order[1] != "remote-main" {
+		t.Fatalf("unexpected resolver call order: %v", order)
 	}
 }

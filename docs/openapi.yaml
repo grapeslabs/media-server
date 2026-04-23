@@ -786,6 +786,8 @@ paths:
               schema:
                 type: string
                 format: binary
+        "400":
+          $ref: "#/components/responses/PlainTextError"
         "404":
           $ref: "#/components/responses/PlainTextError"
         "405":

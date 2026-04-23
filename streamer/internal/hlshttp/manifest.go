@@ -106,29 +106,33 @@ func ServeSegment(w http.ResponseWriter, r *http.Request, sc *config.StreamConfi
 		return
 	}
 	obj, err := resolver.OpenSegment(sc, relPath)
-	if err != nil && !errors.Is(err, archivestorage.ErrNotFound) {
-		logging.Warnf("hls.segment.err open stream=%s rel=%s err=%v", sc.StreamUID, relPath, err)
-		writeJSONError(w, http.StatusBadRequest, "invalid path")
-		return
-	}
-	if errors.Is(err, archivestorage.ErrNotFound) {
-		hints, hintErr := hlsarchive.BuildResolverHintsByRelativePath(sc, relPath)
-		if hintErr != nil {
-			logging.Warnf("hls.segment.warn hints stream=%s rel=%s err=%v", sc.StreamUID, relPath, hintErr)
-		}
-		obj, err = resolver.OpenSegmentWithHintsOnly(sc, archivestorage.OpenRequest{
-			RelativePath: relPath,
-			Hints:        hints,
-		})
-		if err != nil {
-			if errors.Is(err, archivestorage.ErrNotFound) {
-				writeJSONError(w, http.StatusNotFound, "segment not found")
+	if err != nil {
+		primaryErr := err
+		if archivestorage.ShouldAttemptHintFallback(primaryErr) {
+			hints, hintErr := hlsarchive.BuildResolverHintsByRelativePath(sc, relPath)
+			if hintErr != nil {
+				logging.Errorf("hls.segment.err hints stream=%s rel=%s err=%v", sc.StreamUID, relPath, hintErr)
+				writeJSONError(w, http.StatusInternalServerError, "internal server error")
 				return
 			}
-			logging.Warnf("hls.segment.err open_hinted stream=%s rel=%s err=%v", sc.StreamUID, relPath, err)
-			writeJSONError(w, http.StatusBadRequest, "invalid path")
-			return
+			obj, err = resolver.OpenSegmentWithHintsOnly(sc, archivestorage.OpenRequest{
+				RelativePath: relPath,
+				Hints:        hints,
+			})
+			if err != nil && errors.Is(err, archivestorage.ErrNotFound) && shouldPreservePrimaryHintFallbackError(primaryErr) {
+				err = primaryErr
+			}
 		}
+	}
+	if err != nil {
+		status, message := mapSegmentOpenError(err)
+		if status >= http.StatusInternalServerError {
+			logging.Errorf("hls.segment.err open stream=%s rel=%s err=%v", sc.StreamUID, relPath, err)
+		} else {
+			logging.Warnf("hls.segment.err open stream=%s rel=%s err=%v", sc.StreamUID, relPath, err)
+		}
+		writeJSONError(w, status, message)
+		return
 	}
 	defer obj.Reader.Close()
 
@@ -139,4 +143,24 @@ func ServeSegment(w http.ResponseWriter, r *http.Request, sc *config.StreamConfi
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.Size))
 	}
 	http.ServeContent(w, r, obj.Name, obj.ModTime, obj.Reader)
+}
+
+func mapSegmentOpenError(err error) (int, string) {
+	if errors.Is(err, archivestorage.ErrNotFound) {
+		return http.StatusNotFound, "segment not found"
+	}
+	if errors.Is(err, archivestorage.ErrInvalidPath) {
+		return http.StatusBadRequest, "invalid path"
+	}
+	return http.StatusInternalServerError, "internal server error"
+}
+
+func shouldPreservePrimaryHintFallbackError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, archivestorage.ErrNotFound) || errors.Is(err, archivestorage.ErrInvalidPath) {
+		return false
+	}
+	return archivestorage.ShouldAttemptHintFallback(err)
 }

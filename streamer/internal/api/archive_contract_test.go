@@ -20,8 +20,14 @@ func setupArchiveContractEnv(t *testing.T) func() {
 	base := t.TempDir()
 	cfg := &config.Config{
 		Streams: []config.StreamConfig{
-			{StreamUID: "stream_exists"},
-			{StreamUID: "stream_other"},
+			{
+				StreamUID: "stream_exists",
+				OutputDir: filepath.Join(base, "hls", "stream_exists"),
+			},
+			{
+				StreamUID: "stream_other",
+				OutputDir: filepath.Join(base, "hls", "stream_other"),
+			},
 		},
 		BaseArchiveDir:  filepath.Join(base, "hls"),
 		ArchiveDir:      filepath.Join(base, "archive"),

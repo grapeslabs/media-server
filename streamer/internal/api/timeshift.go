@@ -94,7 +94,14 @@ func handleTimeshiftRoot(w http.ResponseWriter, r *http.Request) {
 		logging.Debugf("timeshift.segment uid=%s file=%s", uid, rest)
 		if err := serveSegmentDownload(w, r, &sc, rest); err != nil {
 			logging.Debugf("timeshift.segment.error uid=%s file=%s err=%v", uid, rest, err)
-			http.NotFound(w, r)
+			switch {
+			case errors.Is(err, archivestorage.ErrNotFound):
+				http.NotFound(w, r)
+			case errors.Is(err, archivestorage.ErrInvalidPath):
+				http.Error(w, "invalid path", http.StatusBadRequest)
+			default:
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+			}
 		}
 		return
 	}
@@ -505,6 +512,16 @@ func handleScreenshot(w http.ResponseWriter, r *http.Request, sc *config.StreamC
 
 	jpegData, err := generateScreenshotFromSegment(sc, segRelPath)
 	if err != nil {
+		if errors.Is(err, archivestorage.ErrNotFound) {
+			logging.Debugf("timeshift.screenshot.segment_not_found uid=%s seg=%s", sc.StreamUID, segRelPath)
+			http.Error(w, "Screenshot not found", http.StatusNotFound)
+			return
+		}
+		if errors.Is(err, archivestorage.ErrInvalidPath) {
+			logging.Debugf("timeshift.screenshot.invalid_path uid=%s seg=%s err=%v", sc.StreamUID, segRelPath, err)
+			http.Error(w, "Invalid segment path", http.StatusBadRequest)
+			return
+		}
 		logging.Errorf("timeshift.screenshot.generate_error uid=%s seg=%s err=%v", sc.StreamUID, segRelPath, err)
 		http.Error(w, "Failed to generate screenshot", http.StatusInternalServerError)
 		return
@@ -563,8 +580,12 @@ func openArchiveSegment(sc *config.StreamConfig, relPath string) (*archivestorag
 		return nil, fmt.Errorf("storage resolver is not configured")
 	}
 	obj, err := resolver.OpenSegment(sc, relPath)
-	if err == nil || !errors.Is(err, archivestorage.ErrNotFound) {
+	if err == nil {
 		return obj, err
+	}
+	primaryErr := err
+	if !archivestorage.ShouldAttemptHintFallback(primaryErr) {
+		return nil, primaryErr
 	}
 
 	hints, hintErr := hlsarchive.BuildResolverHintsByRelativePath(sc, relPath)
@@ -573,19 +594,24 @@ func openArchiveSegment(sc *config.StreamConfig, relPath string) (*archivestorag
 		if sc != nil {
 			uid = sc.StreamUID
 		}
-		logging.Warnf("timeshift.segment.hints_err uid=%s rel=%s err=%v", uid, relPath, hintErr)
+		logging.Errorf("timeshift.segment.hints_err uid=%s rel=%s err=%v", uid, relPath, hintErr)
+		return nil, hintErr
 	}
-	return resolver.OpenSegmentWithHintsOnly(sc, archivestorage.OpenRequest{
+	obj, err = resolver.OpenSegmentWithHintsOnly(sc, archivestorage.OpenRequest{
 		RelativePath: relPath,
 		Hints:        hints,
 	})
+	if err != nil && errors.Is(err, archivestorage.ErrNotFound) && shouldPreservePrimaryHintFallbackError(primaryErr) {
+		return nil, primaryErr
+	}
+	return obj, err
 }
 
 func generateScreenshotFromSegment(sc *config.StreamConfig, relPath string) ([]byte, error) {
 	obj, err := openArchiveSegment(sc, relPath)
 	if err != nil {
 		if errors.Is(err, archivestorage.ErrNotFound) {
-			return nil, fmt.Errorf("segment not found")
+			return nil, archivestorage.ErrNotFound
 		}
 		return nil, err
 	}
@@ -687,9 +713,6 @@ func isNumeric(s string) bool {
 func serveSegmentDownload(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, rest string) error {
 	obj, err := openArchiveSegment(sc, rest)
 	if err != nil {
-		if errors.Is(err, archivestorage.ErrNotFound) {
-			return fmt.Errorf("segment not found")
-		}
 		return err
 	}
 	defer obj.Reader.Close()
@@ -708,4 +731,14 @@ func serveSegmentDownload(w http.ResponseWriter, r *http.Request, sc *config.Str
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	http.ServeContent(w, r, obj.Name, obj.ModTime, obj.Reader)
 	return nil
+}
+
+func shouldPreservePrimaryHintFallbackError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, archivestorage.ErrNotFound) || errors.Is(err, archivestorage.ErrInvalidPath) {
+		return false
+	}
+	return archivestorage.ShouldAttemptHintFallback(err)
 }
