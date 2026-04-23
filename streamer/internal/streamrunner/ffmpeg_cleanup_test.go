@@ -20,9 +20,6 @@ func resetFFmpegCleanupState() {
 	ffmpegCodecCtxLabels = map[*astiav.CodecContext]string{}
 	ffmpegFormatCtxLabels = map[*astiav.FormatContext]string{}
 	ffmpegFormatCtxRunner = map[*astiav.FormatContext]*StreamRunner{}
-	ffmpegClassKeyToLabels = map[string]string{}
-	ffmpegCodecNameByCtx = map[*astiav.CodecContext]string{}
-	ffmpegCodecNameLabels = map[string]map[string]int{}
 	ffmpegCtxMu.Unlock()
 }
 
@@ -50,13 +47,18 @@ func TestClearFFmpegThrottleByUID(t *testing.T) {
 func TestCleanupFFmpegRuntimeForUIDClearsPerUIDState(t *testing.T) {
 	resetFFmpegCleanupState()
 
+	fcA := new(astiav.FormatContext)
+	fcB := new(astiav.FormatContext)
+	ccA := new(astiav.CodecContext)
+	ccB := new(astiav.CodecContext)
+
 	ffmpegCtxMu.Lock()
-	ffmpegClassKeyToLabels["ctx-a"] = "uid:uid-a idx:0 media:video role:decoder"
-	ffmpegClassKeyToLabels["ctx-b"] = "uid:uid-b idx:0 media:video role:decoder"
-	ffmpegCodecNameLabels["h264"] = map[string]int{
-		"uid:uid-a idx:0 media:video role:decoder": 1,
-		"uid:uid-b idx:0 media:video role:decoder": 1,
-	}
+	ffmpegFormatCtxLabels[fcA] = "uid:uid-a"
+	ffmpegFormatCtxLabels[fcB] = "uid:uid-b"
+	ffmpegCodecCtxLabels[ccA] = "uid:uid-a idx:0 media:video role:decoder"
+	ffmpegCodecCtxLabels[ccB] = "uid:uid-b idx:0 media:video role:decoder"
+	ffmpegFormatCtxRunner[fcA] = &StreamRunner{}
+	ffmpegFormatCtxRunner[fcB] = &StreamRunner{}
 	ffmpegCtxMu.Unlock()
 
 	ffmpegLogMu.Lock()
@@ -72,21 +74,29 @@ func TestCleanupFFmpegRuntimeForUIDClearsPerUIDState(t *testing.T) {
 	cleanupFFmpegRuntimeForUID("uid-a", nil)
 
 	ffmpegCtxMu.RLock()
-	if _, ok := ffmpegClassKeyToLabels["ctx-a"]; ok {
+	if _, ok := ffmpegFormatCtxLabels[fcA]; ok {
 		ffmpegCtxMu.RUnlock()
-		t.Fatalf("uid-a context label must be removed")
+		t.Fatalf("uid-a format context label must be removed")
 	}
-	if _, ok := ffmpegClassKeyToLabels["ctx-b"]; !ok {
+	if _, ok := ffmpegFormatCtxLabels[fcB]; !ok {
 		ffmpegCtxMu.RUnlock()
-		t.Fatalf("uid-b context label must remain")
+		t.Fatalf("uid-b format context label must remain")
 	}
-	if labels := ffmpegCodecNameLabels["h264"]; labels["uid:uid-a idx:0 media:video role:decoder"] != 0 {
+	if _, ok := ffmpegCodecCtxLabels[ccA]; ok {
 		ffmpegCtxMu.RUnlock()
 		t.Fatalf("uid-a codec label must be removed")
 	}
-	if labels := ffmpegCodecNameLabels["h264"]; labels["uid:uid-b idx:0 media:video role:decoder"] != 1 {
+	if _, ok := ffmpegCodecCtxLabels[ccB]; !ok {
 		ffmpegCtxMu.RUnlock()
 		t.Fatalf("uid-b codec label must remain")
+	}
+	if _, ok := ffmpegFormatCtxRunner[fcA]; ok {
+		ffmpegCtxMu.RUnlock()
+		t.Fatalf("uid-a format runner binding must be removed")
+	}
+	if _, ok := ffmpegFormatCtxRunner[fcB]; !ok {
+		ffmpegCtxMu.RUnlock()
+		t.Fatalf("uid-b format runner binding must remain")
 	}
 	ffmpegCtxMu.RUnlock()
 
@@ -112,4 +122,3 @@ func TestCleanupFFmpegRuntimeForUIDClearsPerUIDState(t *testing.T) {
 	}
 	ffmpegBadCseqMu.Unlock()
 }
-
