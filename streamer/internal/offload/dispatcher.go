@@ -42,8 +42,10 @@ type Dispatcher struct {
 	streams  map[string]streamRegistration
 	schedule map[string]*streamScheduleState
 	started  bool
+	pending  map[string]SegmentEnqueuedEvent
 
 	notifyCh chan SegmentEnqueuedEvent
+	signalCh chan struct{}
 	workCh   chan string
 	doneCh   chan workerDoneEvent
 	stopCh   chan struct{}
@@ -155,7 +157,9 @@ func NewDispatcher(backends []archivestorage.WritableBackend, opts DispatcherOpt
 		backendSlots:    backendSlots,
 		streams:         make(map[string]streamRegistration),
 		schedule:        make(map[string]*streamScheduleState),
+		pending:         make(map[string]SegmentEnqueuedEvent),
 		notifyCh:        make(chan SegmentEnqueuedEvent, eventQueue),
+		signalCh:        make(chan struct{}, 1),
 		workCh:          make(chan string, workerCount),
 		doneCh:          make(chan workerDoneEvent, workerCount),
 		stopCh:          make(chan struct{}),
@@ -191,6 +195,7 @@ func (d *Dispatcher) RegisterStream(sc config.StreamConfig) {
 	if targetBackend == "" {
 		delete(d.streams, key)
 		delete(d.schedule, key)
+		delete(d.pending, key)
 		return
 	}
 
@@ -211,6 +216,7 @@ func (d *Dispatcher) UnregisterStream(streamUID string, outputDir string) {
 	d.mu.Lock()
 	delete(d.streams, key)
 	delete(d.schedule, key)
+	delete(d.pending, key)
 	d.mu.Unlock()
 }
 
@@ -293,20 +299,26 @@ func (d *Dispatcher) NotifySegmentEnqueued(event SegmentEnqueuedEvent) {
 	if event.StreamUID == "" || event.OutputDir == "" {
 		return
 	}
+	key := streamKey(event.StreamUID, event.OutputDir)
 
+	d.mu.Lock()
+	if existing, ok := d.pending[key]; ok && strings.TrimSpace(event.TargetBackend) == "" {
+		event.TargetBackend = existing.TargetBackend
+	}
+	d.pending[key] = event
+	d.mu.Unlock()
+
+	d.signalScheduler()
+}
+
+func (d *Dispatcher) signalScheduler() {
 	select {
 	case <-d.stopCh:
 		return
-	case d.notifyCh <- event:
+	case d.signalCh <- struct{}{}:
 		return
 	default:
-		go func(ev SegmentEnqueuedEvent) {
-			select {
-			case <-d.stopCh:
-				return
-			case d.notifyCh <- ev:
-			}
-		}(event)
+		return
 	}
 }
 
@@ -339,6 +351,8 @@ func (d *Dispatcher) runScheduler() {
 			return
 		case event := <-d.notifyCh:
 			d.enqueueStream(event, &queue)
+		case <-d.signalCh:
+			d.flushPending(&queue)
 		case <-sweepCh:
 			d.enqueueAllStreams(&queue)
 		case done := <-d.doneCh:
@@ -352,6 +366,26 @@ func (d *Dispatcher) runScheduler() {
 			d.mu.Unlock()
 		}
 	}
+}
+
+func (d *Dispatcher) flushPending(queue *[]string) {
+	d.mu.Lock()
+	if len(d.pending) == 0 {
+		d.mu.Unlock()
+		return
+	}
+	keys := make([]string, 0, len(d.pending))
+	for key := range d.pending {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	pending := d.pending
+	d.pending = make(map[string]SegmentEnqueuedEvent, len(pending))
+	for _, key := range keys {
+		event := pending[key]
+		d.enqueueStreamKeyLocked(key, event.TargetBackend, queue)
+	}
+	d.mu.Unlock()
 }
 
 func (d *Dispatcher) enqueueStream(event SegmentEnqueuedEvent, queue *[]string) {

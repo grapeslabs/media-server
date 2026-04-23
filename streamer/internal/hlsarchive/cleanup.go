@@ -78,6 +78,7 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 			return removed
 		}
 
+		removedThisPass := 0
 		for _, seg := range candidates {
 			hasActiveLease, hasIncompleteOffload, warnErr := warnExpiredBeforeOffloadComplete(sc, idx, seg)
 			if warnErr != nil {
@@ -109,11 +110,15 @@ func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {
 				continue
 			}
 			removed++
+			removedThisPass++
 			if cleanupThrottleBurst > 0 && removed%cleanupThrottleBurst == 0 {
 				cleanupThrottleSleep(cleanupThrottleInterval)
 			}
 		}
 
+		if removedThisPass == 0 {
+			return removed
+		}
 		if len(candidates) < cleanupBatchSize {
 			return removed
 		}

@@ -638,3 +638,39 @@ func TestCleanupArchiveMarkerReasonIncludesDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanupIndexedSegmentsStopsAfterNoProgressBatch(t *testing.T) {
+	outputDir := t.TempDir()
+	idx := openTestIndex(t, outputDir)
+	now := time.Now().UTC().Truncate(time.Second)
+	oldEnd := now.Add(-6 * time.Hour)
+
+	for i := 0; i < cleanupBatchSize; i++ {
+		relPath := filepath.ToSlash(filepath.Join(oldEnd.Format("2006/01/02/15"), "segment_no_progress_"+strconv.Itoa(i)+".ts"))
+		segmentID := insertCleanupSegment(t, idx, oldEnd.Add(-time.Duration(i)*time.Second), relPath, "local")
+		if _, err := idx.InsertOffloadJob(nil, archiveindex.OffloadJobInsert{
+			SegmentID:     segmentID,
+			TargetBackend: "archive-s3",
+			State:         offloadJobStatePending,
+		}); err != nil {
+			t.Fatalf("InsertOffloadJob(%d) failed: %v", i, err)
+		}
+	}
+
+	done := make(chan int, 1)
+	go func() {
+		done <- cleanupIndexedSegments(&config.StreamConfig{
+			StreamUID: "stream-cleanup-no-progress",
+			OutputDir: outputDir,
+		}, now.Add(-2*time.Hour))
+	}()
+
+	select {
+	case removed := <-done:
+		if removed != 0 {
+			t.Fatalf("removed segments = %d, want 0", removed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cleanupIndexedSegments() did not return after a no-progress full batch")
+	}
+}

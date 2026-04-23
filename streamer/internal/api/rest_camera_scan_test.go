@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"videostream/internal/apihelper"
 	"videostream/internal/cameradiscovery"
+	"videostream/internal/config"
 )
 
 func newCameraScanTestManager(t *testing.T) *cameradiscovery.Manager {
@@ -160,4 +162,42 @@ func TestHandleCameraScanStatusDuringShutdown(t *testing.T) {
 
 	ShutdownCameraScanManager()
 	wg.Wait()
+}
+
+func TestCameraScanManagerCanReinitializeAfterShutdown(t *testing.T) {
+	prevCfgMgr := apihelper.GlobalConfigManager
+	base := t.TempDir()
+	cfg := &config.Config{
+		StatusFileDir:             filepath.Join(base, "status"),
+		CameraScanScreenshotDir:   filepath.Join(base, "screenshots"),
+		CameraScanEnabled:         true,
+		CameraScanMaxHosts:        16,
+		CameraScanMaxConcurrent:   1,
+		CameraScanHostWorkers:     1,
+		CameraScanCommonPorts:     []int{554},
+		CameraScanPrivateOnly:     false,
+		CameraScanResultTTLMin:    60,
+	}
+	if err := apihelper.InitConfigManager(filepath.Join(base, "config.toml"), cfg); err != nil {
+		t.Fatalf("InitConfigManager() failed: %v", err)
+	}
+	defer func() {
+		apihelper.GlobalConfigManager = prevCfgMgr
+		ShutdownCameraScanManager()
+	}()
+
+	EnsureCameraScanManager()
+	if getCameraScanManager() == nil {
+		t.Fatalf("camera scan manager must initialize")
+	}
+
+	ShutdownCameraScanManager()
+	if getCameraScanManager() != nil {
+		t.Fatalf("camera scan manager must be cleared after shutdown")
+	}
+
+	EnsureCameraScanManager()
+	if getCameraScanManager() == nil {
+		t.Fatalf("camera scan manager must reinitialize after shutdown")
+	}
 }

@@ -532,7 +532,6 @@ func (w *streamWorker) markStopTimedOut() {
 	}
 	w.mu.Lock()
 	w.stopTimedOut = true
-	w.r = nil
 	w.mu.Unlock()
 }
 

@@ -766,6 +766,17 @@ func ensureOffloadJobsSchema(db *sql.DB) error {
 	if _, err := db.Exec(`UPDATE offload_jobs SET updated_at = created_at WHERE updated_at IS NULL OR updated_at <= 0`); err != nil {
 		return fmt.Errorf("archiveindex: backfill offload_jobs.updated_at failed: %w", err)
 	}
+	if _, err := db.Exec(
+		`UPDATE offload_jobs
+		    SET lease_owner = NULL,
+		        lease_token = NULL
+		  WHERE state = ?
+		    AND lease_expires_at IS NULL
+		    AND (lease_owner IS NOT NULL OR lease_token IS NOT NULL)`,
+		offloadJobStateInProgress,
+	); err != nil {
+		return fmt.Errorf("archiveindex: sanitize legacy offload_jobs null lease owners failed: %w", err)
+	}
 	stmts := []string{
 		`CREATE INDEX IF NOT EXISTS idx_oj_state ON offload_jobs(state, next_retry_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_oj_lease_due ON offload_jobs(state, lease_expires_at);`,

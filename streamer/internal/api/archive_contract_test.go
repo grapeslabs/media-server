@@ -159,3 +159,23 @@ func TestArchiveDeleteIsScopedByStreamUID(t *testing.T) {
 		t.Fatalf("task must remain after denied cross-stream delete: %v", getErr)
 	}
 }
+
+func TestArchiveManagerCanReinitializeAfterShutdown(t *testing.T) {
+	cleanup := setupArchiveContractEnv(t)
+	defer cleanup()
+	defer ShutdownArchiveManager()
+
+	if getArchiveManager() == nil {
+		t.Fatalf("archive manager must be initialized for test")
+	}
+
+	ShutdownArchiveManager()
+	if getArchiveManager() != nil {
+		t.Fatalf("archive manager must be cleared after shutdown")
+	}
+
+	EnsureArchiveManager()
+	if getArchiveManager() == nil {
+		t.Fatalf("archive manager must reinitialize after shutdown")
+	}
+}
