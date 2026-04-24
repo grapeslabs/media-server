@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
     nasm \
     yasm \
+    libssl-dev \
     libavcodec-dev \
     libavformat-dev \
     libavutil-dev \
@@ -29,7 +30,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libdav1d-dev \
     libaom-dev \
     libsrt-openssl-dev \
-    libshaderc-dev \
     libass-dev \
     libva-dev \
     libvdpau-dev \
@@ -102,7 +102,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libdav1d7 \
     libaom3 \
     libsrt1.5-openssl \
-    libshaderc1 \
     libass9 \
     libva2 \
     libva-drm2 \

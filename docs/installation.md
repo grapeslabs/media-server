@@ -33,11 +33,14 @@ sudo apt-get install -y --no-install-recommends \
   ca-certificates wget xz-utils \
   build-essential git yasm pkg-config \
   gcc g++ make nasm \
+  libssl-dev \
   libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
   libx264-dev libx265-dev libnuma-dev libvpx-dev libmp3lame-dev \
-  libopus-dev libdav1d-dev libaom-dev libsrt-openssl-dev libshaderc-dev libass-dev \
+  libopus-dev libdav1d-dev libaom-dev libsrt-openssl-dev libass-dev \
   libva-dev libvdpau-dev libwebp-dev libxml2-dev zlib1g-dev
 ```
+
+If your Debian/Ubuntu release does not provide `libsrt-openssl-dev`, use the distro-provided SRT development package instead (for example `libsrt-gnutls-dev`). The bundled `build.sh` detects this automatically and only enables `--enable-libsrt` when `pkg-config` can resolve `srt`.
 
 ## 2. Install Go 1.25.x
 
