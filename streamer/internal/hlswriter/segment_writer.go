@@ -544,8 +544,13 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 
 	if segmentRequiresVideoParamSets(state) && state.SegmentVideoPkts > 0 {
 		if !state.SegmentFirstVideoWritten || !state.SegmentFirstVideoIsKey || !state.SegmentFirstVideoHasParamSets {
+			reasonPrefix := "invalid video start boundary"
+			if segmentHasVideoCodec(state, astiav.CodecIDHevc) {
+				reasonPrefix = "invalid video start boundary: incomplete HEVC decoder init chain"
+			}
 			reason := fmt.Sprintf(
-				"invalid video start boundary (written=%t key=%t param_sets=%t video_pkts=%d audio_pkts=%d)",
+				"%s (written=%t key=%t param_sets=%t video_pkts=%d audio_pkts=%d)",
+				reasonPrefix,
 				state.SegmentFirstVideoWritten,
 				state.SegmentFirstVideoIsKey,
 				state.SegmentFirstVideoHasParamSets,

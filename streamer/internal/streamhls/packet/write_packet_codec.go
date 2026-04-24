@@ -114,32 +114,36 @@ func videoConfigReadyForStart(segState *hlswriter.SegmentState, s *StreamState, 
 	}
 	codecID := s.EffectiveCodecID()
 	cp := s.InputStream.CodecParameters()
-	transcodeExtraReady := false
 	syncVideoParamSetStateForCodec(s, codecID)
 	if len(s.InitNALUs) > 0 {
 		s.MarkObservedVideoParamSetsFromNALUs(codecID, s.InitNALUs)
+		updateCachedVideoParamSetPrefix(s, codecID, buildVideoParamSetPrefixFromNALUs(codecID, s.InitNALUs))
 	}
 	if pkt != nil {
 		observeVideoParamSetsFromPacketData(s, codecID, pkt.Data())
 	}
 	if s.UseTranscode && len(s.TranscodeExtraData) > 0 {
 		observeVideoParamSetsFromExtraData(s, codecID, s.TranscodeExtraData)
-		transcodeExtraReady = s.HasCompleteVideoParamSets(codecID)
+		updateCachedVideoParamSetPrefix(s, codecID, buildVideoParamSetPrefixFromExtraData(codecID, s.TranscodeExtraData))
 	}
 	if segState != nil && segState.ExtraDataOverride != nil {
 		if extra, ok := segState.ExtraDataOverride[s.InputStream.Index()]; ok && len(extra) > 0 {
 			observeVideoParamSetsFromExtraData(s, codecID, extra)
-			transcodeExtraReady = transcodeExtraReady || s.HasCompleteVideoParamSets(codecID)
+			updateCachedVideoParamSetPrefix(s, codecID, buildVideoParamSetPrefixFromExtraData(codecID, extra))
 		}
 	}
 	if cp != nil {
 		observeVideoParamSetsFromExtraData(s, codecID, cp.ExtraData())
+		updateCachedVideoParamSetPrefix(s, codecID, buildVideoParamSetPrefixFromExtraData(codecID, cp.ExtraData()))
 	}
-	hasCompleteParamSets := s.HasCompleteVideoParamSets(codecID)
-	packetHasAnyParamSets := pkt != nil && packetHasParamSets(pkt.Data(), codecID, s.NALULengthSize)
+	packetHasCompletePrefix := pkt != nil && packetHasCompleteParamSets(pkt.Data(), codecID, s.NALULengthSize)
+	boundaryPrefixReady := false
+	if pkt != nil {
+		_, boundaryPrefixReady = buildBoundaryVideoParamSetPrefix(s, pkt.Data())
+	}
 	switch codecID {
 	case astiav.CodecIDH264, astiav.CodecIDHevc:
-		if packetHasAnyParamSets && hasCompleteParamSets {
+		if packetHasCompletePrefix {
 			return true
 		}
 		if segState != nil && (segState.PendingAudioSwitchTransition ||
@@ -147,23 +151,10 @@ func videoConfigReadyForStart(segState *hlswriter.SegmentState, s *StreamState, 
 			segState.SegmentEndedByAudioSwitch) {
 			return false
 		}
-		if hasUsableCachedVideoParamPrefix(s) {
+		if boundaryPrefixReady {
 			return true
 		}
-		// Strict startup: first segment after process start waits for in-band
-		// SPS/PPS (or VPS/SPS/PPS for HEVC), not just a "key" flag.
-		if segState != nil && segState.Ctx == nil && segState.LastWriteTime.IsZero() {
-			return transcodeExtraReady && hasCompleteParamSets
-		}
-		// During discontinuity/reconnect, prefer in-band param sets, but allow
-		// transcoder-provided codec config if available.
-		if segState != nil && segState.PendingDiscontinuity {
-			return hasCompleteParamSets && (transcodeExtraReady || hasUsableCachedVideoParamPrefix(s))
-		}
-		if hasCompleteParamSets {
-			return true
-		}
-		return hasCompleteParamSets && videoCodecParamsUsable(cp, codecID)
+		return false
 	case astiav.CodecIDMpeg2Video:
 		return videoCodecParamsUsable(cp, codecID)
 	default:
@@ -240,9 +231,14 @@ func audioSamplesPerFrame(codecID astiav.CodecID) int {
 }
 
 func packetHasParamSets(data []byte, codecID astiav.CodecID, lengthSize int) bool {
+	return packetParamSetMask(data, codecID, lengthSize) != 0
+}
+
+func packetParamSetMask(data []byte, codecID astiav.CodecID, lengthSize int) streamstate.VideoParamSetMask {
 	if len(data) == 0 {
-		return false
+		return 0
 	}
+	mask := streamstate.VideoParamSetMask(0)
 	switch codecID {
 	case astiav.CodecIDH264:
 		for _, n := range utils.SplitNALUsForCodec(data, lengthSize, codecID) {
@@ -250,8 +246,10 @@ func packetHasParamSets(data []byte, codecID astiav.CodecID, lengthSize int) boo
 				continue
 			}
 			typ := n[0] & 0x1F
-			if typ == 7 || typ == 8 {
-				return true
+			if typ == 7 {
+				mask |= streamstate.VideoParamSPS
+			} else if typ == 8 {
+				mask |= streamstate.VideoParamPPS
 			}
 		}
 	case astiav.CodecIDHevc:
@@ -260,12 +258,234 @@ func packetHasParamSets(data []byte, codecID astiav.CodecID, lengthSize int) boo
 				continue
 			}
 			typ := (n[0] >> 1) & 0x3F
-			if typ == 32 || typ == 33 || typ == 34 {
-				return true
+			switch typ {
+			case 32:
+				mask |= streamstate.VideoParamVPS
+			case 33:
+				mask |= streamstate.VideoParamSPS
+			case 34:
+				mask |= streamstate.VideoParamPPS
 			}
 		}
 	}
-	return false
+	return mask
+}
+
+func packetHasCompleteParamSets(data []byte, codecID astiav.CodecID, lengthSize int) bool {
+	required := streamstate.RequiredVideoParamSets(codecID)
+	if required == 0 {
+		return false
+	}
+	return packetParamSetMask(data, codecID, lengthSize)&required == required
+}
+
+func splitVideoParamSets(codecID astiav.CodecID, data []byte, lengthSize int) (vps, sps, pps []byte) {
+	if len(data) == 0 {
+		return nil, nil, nil
+	}
+	for _, n := range utils.SplitNALUsForCodec(data, lengthSize, codecID) {
+		if len(n) == 0 {
+			continue
+		}
+		switch codecID {
+		case astiav.CodecIDH264:
+			typ := n[0] & 0x1F
+			if typ == 7 && sps == nil {
+				sps = append([]byte(nil), n...)
+			} else if typ == 8 && pps == nil {
+				pps = append([]byte(nil), n...)
+			}
+		case astiav.CodecIDHevc:
+			typ := (n[0] >> 1) & 0x3F
+			if typ == 32 && vps == nil {
+				vps = append([]byte(nil), n...)
+			} else if typ == 33 && sps == nil {
+				sps = append([]byte(nil), n...)
+			} else if typ == 34 && pps == nil {
+				pps = append([]byte(nil), n...)
+			}
+		}
+	}
+	return vps, sps, pps
+}
+
+func buildVideoParamSetPrefix(codecID astiav.CodecID, vps, sps, pps []byte) []byte {
+	addAnnexB := func(dst []byte, nal []byte) []byte {
+		if len(nal) == 0 {
+			return dst
+		}
+		dst = append(dst, 0x00, 0x00, 0x00, 0x01)
+		dst = append(dst, nal...)
+		return dst
+	}
+
+	out := make([]byte, 0, len(vps)+len(sps)+len(pps)+12)
+	switch codecID {
+	case astiav.CodecIDH264:
+		out = addAnnexB(out, sps)
+		out = addAnnexB(out, pps)
+	case astiav.CodecIDHevc:
+		out = addAnnexB(out, vps)
+		out = addAnnexB(out, sps)
+		out = addAnnexB(out, pps)
+	default:
+		return nil
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func buildVideoParamSetPrefixFromNALUs(codecID astiav.CodecID, nalus [][]byte) []byte {
+	if len(nalus) == 0 {
+		return nil
+	}
+	vps, sps, pps := splitParamSetsFromNALUs(codecID, nalus)
+	return buildVideoParamSetPrefix(codecID, vps, sps, pps)
+}
+
+func splitParamSetsFromNALUs(codecID astiav.CodecID, nalus [][]byte) (vps, sps, pps []byte) {
+	for _, n := range nalus {
+		if len(n) == 0 {
+			continue
+		}
+		switch codecID {
+		case astiav.CodecIDH264:
+			typ := n[0] & 0x1F
+			if typ == 7 && sps == nil {
+				sps = append([]byte(nil), n...)
+			} else if typ == 8 && pps == nil {
+				pps = append([]byte(nil), n...)
+			}
+		case astiav.CodecIDHevc:
+			typ := (n[0] >> 1) & 0x3F
+			if typ == 32 && vps == nil {
+				vps = append([]byte(nil), n...)
+			} else if typ == 33 && sps == nil {
+				sps = append([]byte(nil), n...)
+			} else if typ == 34 && pps == nil {
+				pps = append([]byte(nil), n...)
+			}
+		}
+	}
+	return vps, sps, pps
+}
+
+func mergeVideoParamSetPrefix(codecID astiav.CodecID, existingPrefix []byte, updateData []byte, updateLengthSize int) []byte {
+	curVPS, curSPS, curPPS := splitVideoParamSets(codecID, existingPrefix, 0)
+	nextVPS, nextSPS, nextPPS := splitVideoParamSets(codecID, updateData, updateLengthSize)
+	if nextVPS != nil {
+		curVPS = nextVPS
+	}
+	if nextSPS != nil {
+		curSPS = nextSPS
+	}
+	if nextPPS != nil {
+		curPPS = nextPPS
+	}
+	return buildVideoParamSetPrefix(codecID, curVPS, curSPS, curPPS)
+}
+
+func buildVideoParamSetPrefixFromExtraData(codecID astiav.CodecID, extra []byte) []byte {
+	if len(extra) == 0 {
+		return nil
+	}
+	switch codecID {
+	case astiav.CodecIDH264:
+		sps, pps, err := utils.ParseH264Extra(extra)
+		if err != nil {
+			return nil
+		}
+		return buildVideoParamSetPrefix(codecID, nil, sps, pps)
+	case astiav.CodecIDHevc:
+		vps, sps, pps, err := utils.ParseH265Extra(extra)
+		if err != nil {
+			return nil
+		}
+		return buildVideoParamSetPrefix(codecID, vps, sps, pps)
+	default:
+		return nil
+	}
+}
+
+func updateCachedVideoParamSetPrefix(s *StreamState, codecID astiav.CodecID, prefix []byte) {
+	if s == nil || len(prefix) == 0 {
+		return
+	}
+	merged := mergeVideoParamSetPrefix(codecID, s.LastVideoParamSetPrefix, prefix, 0)
+	if len(merged) == 0 {
+		return
+	}
+	s.LastVideoParamSetPrefix = merged
+	s.LastVideoParamSetCodecID = codecID
+	s.LastVideoParamSetWidth = 0
+	s.LastVideoParamSetHeight = 0
+	s.LastVideoParamSetProfile = astiav.ProfileUnknown
+	if s.InputStream != nil && s.InputStream.CodecParameters() != nil {
+		cp := s.InputStream.CodecParameters()
+		s.LastVideoParamSetWidth = cp.Width()
+		s.LastVideoParamSetHeight = cp.Height()
+		s.LastVideoParamSetProfile = cp.Profile()
+	}
+}
+
+func cachedVideoParamPrefixMatchesStream(s *StreamState) bool {
+	if s == nil {
+		return false
+	}
+	if len(s.LastVideoParamSetPrefix) == 0 {
+		return false
+	}
+	codecID := s.EffectiveCodecID()
+	if codecID != astiav.CodecIDH264 && codecID != astiav.CodecIDHevc {
+		return false
+	}
+	if s.LastVideoParamSetCodecID != 0 && s.LastVideoParamSetCodecID != codecID {
+		return false
+	}
+	w, h := 0, 0
+	profile := astiav.ProfileUnknown
+	if s.InputStream != nil && s.InputStream.CodecParameters() != nil {
+		w = s.InputStream.CodecParameters().Width()
+		h = s.InputStream.CodecParameters().Height()
+		profile = s.InputStream.CodecParameters().Profile()
+	}
+	if s.LastVideoParamSetProfile == astiav.ProfileUnknown && profile != astiav.ProfileUnknown {
+		return false
+	}
+	if s.LastVideoParamSetProfile != astiav.ProfileUnknown && profile != astiav.ProfileUnknown && s.LastVideoParamSetProfile != profile {
+		return false
+	}
+	if s.LastVideoParamSetWidth > 0 && w > 0 && s.LastVideoParamSetWidth != w {
+		return false
+	}
+	if s.LastVideoParamSetHeight > 0 && h > 0 && s.LastVideoParamSetHeight != h {
+		return false
+	}
+	return true
+}
+
+func buildBoundaryVideoParamSetPrefix(s *StreamState, data []byte) ([]byte, bool) {
+	if s == nil {
+		return nil, false
+	}
+	codecID := s.EffectiveCodecID()
+	if codecID != astiav.CodecIDH264 && codecID != astiav.CodecIDHevc {
+		return nil, false
+	}
+	existingPrefix := []byte(nil)
+	if cachedVideoParamPrefixMatchesStream(s) {
+		existingPrefix = s.LastVideoParamSetPrefix
+	}
+	prefix := mergeVideoParamSetPrefix(codecID, existingPrefix, data, s.NALULengthSize)
+	if len(prefix) == 0 {
+		return nil, false
+	}
+	if !packetHasCompleteParamSets(prefix, codecID, 0) {
+		return nil, false
+	}
+	return prefix, true
 }
 
 func videoParamHashFromPacket(codecID astiav.CodecID, profile astiav.Profile, data []byte, width, height int, lengthSize int) (uint64, bool) {

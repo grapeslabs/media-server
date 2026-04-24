@@ -28,9 +28,9 @@ const (
 	audioSeenGraceMax      = 45 * time.Second
 	audioSeenGraceDefault  = 20 * time.Second
 
-	video_ts_correction_burst_limit       = int64(30)
-	audio_ts_correction_burst_limit       = int64(60)
-	ts_correction_discontinuity_cooldown  = 10 * time.Second
+	video_ts_correction_burst_limit      = int64(30)
+	audio_ts_correction_burst_limit      = int64(60)
+	ts_correction_discontinuity_cooldown = 10 * time.Second
 )
 
 func classifyCorruptInputSeverity(segState *hlswriter.SegmentState, pkt *astiav.Packet, s *StreamState) hlswriter.CorruptInputSeverity {
@@ -246,20 +246,7 @@ afterAudioCodecProbe:
 		data := pkt.Data()
 		hasParamSets := packetHasParamSets(data, codecID, s.NALULengthSize)
 		if hasParamSets {
-			if prefix := buildVideoParamSetPrefixFromPacket(codecID, data, s.NALULengthSize); len(prefix) > 0 {
-				cached := make([]byte, len(prefix))
-				copy(cached, prefix)
-				s.LastVideoParamSetPrefix = cached
-				s.LastVideoParamSetCodecID = codecID
-				s.LastVideoParamSetWidth = 0
-				s.LastVideoParamSetHeight = 0
-				s.LastVideoParamSetProfile = astiav.ProfileUnknown
-				if s.InputStream != nil && s.InputStream.CodecParameters() != nil {
-					s.LastVideoParamSetWidth = s.InputStream.CodecParameters().Width()
-					s.LastVideoParamSetHeight = s.InputStream.CodecParameters().Height()
-					s.LastVideoParamSetProfile = s.InputStream.CodecParameters().Profile()
-				}
-			}
+			updateCachedVideoParamSetPrefix(s, codecID, buildVideoParamSetPrefixFromPacket(codecID, data, s.NALULengthSize))
 		}
 		if isKey || hasParamSets {
 			cp := s.InputStream.CodecParameters()

@@ -145,6 +145,10 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 	}
 	now := time.Now()
 
+	if shouldPreferTCPForBoundaryIntegrityRecovery(trigger, reason) {
+		rs.r.PreferredRTSPTransport = "tcp"
+	}
+
 	if trigger == "read-frame-failure" {
 		lowerReason := strings.ToLower(reason)
 		if strings.Contains(lowerReason, "timeout") || strings.Contains(lowerReason, "timed out") {
@@ -237,6 +241,18 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 		logging.Infof("%s (uid:%s)", successLog, rs.r.SC.StreamUID)
 		return true
 	}
+}
+
+func shouldPreferTCPForBoundaryIntegrityRecovery(trigger string, reason string) bool {
+	if strings.TrimSpace(trigger) != "request" {
+		return false
+	}
+	lowerReason := strings.ToLower(strings.TrimSpace(reason))
+	if lowerReason == "" {
+		return false
+	}
+	return strings.Contains(lowerReason, "invalid video start boundary") ||
+		strings.Contains(lowerReason, "boundary integrity")
 }
 
 func reconnectFirstReadFailureSpreadDelay(streamUID, trigger string, hardReconnect bool, attempt int) time.Duration {

@@ -164,12 +164,21 @@ func isVideoBoundaryStartPacket(pkt *astiav.Packet, s *StreamState) bool {
 		syncVideoParamSetStateForCodec(s, codecID)
 		if len(s.InitNALUs) > 0 {
 			s.MarkObservedVideoParamSetsFromNALUs(codecID, s.InitNALUs)
+			updateCachedVideoParamSetPrefix(s, codecID, buildVideoParamSetPrefixFromNALUs(codecID, s.InitNALUs))
+		}
+		if s.UseTranscode && len(s.TranscodeExtraData) > 0 {
+			observeVideoParamSetsFromExtraData(s, codecID, s.TranscodeExtraData)
+			updateCachedVideoParamSetPrefix(s, codecID, buildVideoParamSetPrefixFromExtraData(codecID, s.TranscodeExtraData))
+		}
+		if s.InputStream != nil && s.InputStream.CodecParameters() != nil {
+			updateCachedVideoParamSetPrefix(s, codecID, buildVideoParamSetPrefixFromExtraData(codecID, s.InputStream.CodecParameters().ExtraData()))
 		}
 		observeVideoParamSetsFromPacketData(s, codecID, pkt.Data())
-		if s.HasCompleteVideoParamSets(codecID) {
+		if packetHasCompleteParamSets(pkt.Data(), codecID, s.NALULengthSize) {
 			return true
 		}
-		return hasUsableCachedVideoParamPrefix(s)
+		_, ok := buildBoundaryVideoParamSetPrefix(s, pkt.Data())
+		return ok
 	default:
 		return true
 	}
@@ -442,50 +451,8 @@ func packetLooksAnnexB(data []byte) bool {
 }
 
 func buildVideoParamSetPrefixFromPacket(codecID astiav.CodecID, data []byte, lengthSize int) []byte {
-	if len(data) == 0 {
-		return nil
-	}
-	addAnnexB := func(dst []byte, nal []byte) []byte {
-		if len(nal) == 0 {
-			return dst
-		}
-		dst = append(dst, 0x00, 0x00, 0x00, 0x01)
-		dst = append(dst, nal...)
-		return dst
-	}
-	nalus := utils.SplitNALUsForCodec(data, lengthSize, codecID)
-	if len(nalus) == 0 {
-		return nil
-	}
-	out := make([]byte, 0, len(data))
-	switch codecID {
-	case astiav.CodecIDH264:
-		for _, n := range nalus {
-			if len(n) == 0 {
-				continue
-			}
-			typ := n[0] & 0x1F
-			if typ == 7 || typ == 8 {
-				out = addAnnexB(out, n)
-			}
-		}
-	case astiav.CodecIDHevc:
-		for _, n := range nalus {
-			if len(n) == 0 {
-				continue
-			}
-			typ := (n[0] >> 1) & 0x3F
-			if typ == 32 || typ == 33 || typ == 34 {
-				out = addAnnexB(out, n)
-			}
-		}
-	default:
-		return nil
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	vps, sps, pps := splitVideoParamSets(codecID, data, lengthSize)
+	return buildVideoParamSetPrefix(codecID, vps, sps, pps)
 }
 
 func prependVideoParamSetsIfNeeded(pkt *astiav.Packet, s *StreamState, segState *hlswriter.SegmentState) (*astiav.Packet, bool) {
@@ -509,12 +476,11 @@ func prependVideoParamSetsIfNeeded(pkt *astiav.Packet, s *StreamState, segState 
 	if !packetLooksAnnexB(data) {
 		return nil, false
 	}
-	if packetHasParamSets(data, codecID, s.NALULengthSize) {
+	if packetHasCompleteParamSets(data, codecID, s.NALULengthSize) {
 		return nil, false
 	}
-
-	prefix := s.LastVideoParamSetPrefix
-	if len(prefix) == 0 {
+	prefix, ok := buildBoundaryVideoParamSetPrefix(s, data)
+	if !ok || len(prefix) == 0 {
 		return nil, false
 	}
 
@@ -548,33 +514,10 @@ func hasUsableCachedVideoParamPrefix(s *StreamState) bool {
 	if codecID != astiav.CodecIDH264 && codecID != astiav.CodecIDHevc {
 		return false
 	}
-	syncVideoParamSetStateForCodec(s, codecID)
-	if !s.HasCompleteVideoParamSets(codecID) {
+	if !cachedVideoParamPrefixMatchesStream(s) {
 		return false
 	}
-	if s.LastVideoParamSetCodecID != 0 && s.LastVideoParamSetCodecID != codecID {
-		return false
-	}
-	w, h := 0, 0
-	profile := astiav.ProfileUnknown
-	if s.InputStream != nil && s.InputStream.CodecParameters() != nil {
-		w = s.InputStream.CodecParameters().Width()
-		h = s.InputStream.CodecParameters().Height()
-		profile = s.InputStream.CodecParameters().Profile()
-	}
-	if s.LastVideoParamSetProfile == astiav.ProfileUnknown && profile != astiav.ProfileUnknown {
-		return false
-	}
-	if s.LastVideoParamSetProfile != astiav.ProfileUnknown && profile != astiav.ProfileUnknown && s.LastVideoParamSetProfile != profile {
-		return false
-	}
-	if s.LastVideoParamSetWidth > 0 && w > 0 && s.LastVideoParamSetWidth != w {
-		return false
-	}
-	if s.LastVideoParamSetHeight > 0 && h > 0 && s.LastVideoParamSetHeight != h {
-		return false
-	}
-	return true
+	return packetHasCompleteParamSets(s.LastVideoParamSetPrefix, codecID, 0)
 }
 
 func normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts int64, isVideo bool, expectedDelta int64) (int64, int64) {
@@ -770,7 +713,11 @@ func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hlswriter.
 			recordFirstVideo = true
 			codecID := s.EffectiveCodecID()
 			firstVideoIsKey = isVideoKeyPacket(pktToWrite, s)
-			firstVideoHasParamSets = packetHasParamSets(pktToWrite.Data(), codecID, s.NALULengthSize)
+			paramSetLengthSize := s.NALULengthSize
+			if clonedFirstVideo {
+				paramSetLengthSize = 0
+			}
+			firstVideoHasParamSets = packetHasCompleteParamSets(pktToWrite.Data(), codecID, paramSetLengthSize)
 		}
 	}
 

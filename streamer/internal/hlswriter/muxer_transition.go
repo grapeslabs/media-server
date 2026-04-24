@@ -478,6 +478,29 @@ func segmentRequiresVideoParamSets(state *SegmentState) bool {
 	return false
 }
 
+func segmentHasVideoCodec(state *SegmentState, codecID astiav.CodecID) bool {
+	if state == nil {
+		return false
+	}
+	if len(state.StreamMap) == 0 {
+		return false
+	}
+	for _, out := range state.StreamMap {
+		if out == nil || out.CodecParameters() == nil {
+			continue
+		}
+		cp := out.CodecParameters()
+		mt, ok := state.OutStreamMedia[out.Index()]
+		if !ok {
+			mt = cp.MediaType()
+		}
+		if mt == astiav.MediaTypeVideo && cp.CodecID() == codecID {
+			return true
+		}
+	}
+	return false
+}
+
 func audioSyncSuppressionDuration(sc *config.StreamConfig) time.Duration {
 	timeout := audioSyncSuppressMin
 	if sc != nil && sc.SegmentDuration > 0 {
