@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"videostream/internal/logging"
+	"videostream/internal/streamio"
 )
 
 const recoveryProgressTimeoutDefault = 25 * time.Second
@@ -143,6 +144,26 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 		return false
 	}
 	now := time.Now()
+
+	if trigger == "read-frame-failure" {
+		lowerReason := strings.ToLower(reason)
+		if strings.Contains(lowerReason, "timeout") || strings.Contains(lowerReason, "timed out") {
+			if rs.reconnectCtl.shouldSuppressTimeoutReconnect(now) {
+				logging.Warnf(
+					"suppressing timeout reconnect due to cooldown (uid:%s): trigger=%s reason=%s",
+					rs.r.SC.StreamUID,
+					trigger,
+					reason,
+				)
+				return true
+			}
+			rs.reconnectCtl.markTimeoutReconnect(now)
+			if streamio.NormalizeRTSPTransport(rs.r.ActiveRTSPTransport) == "tcp" {
+				rs.r.PreferredRTSPTransport = "udp"
+			}
+		}
+	}
+
 	if rs.reconnectCtl.maybeResetForStability(now) {
 		rs.recoveryAttempts = 0
 	}

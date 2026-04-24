@@ -15,6 +15,7 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 	preferredTransport := r.PreferredRTSPTransport
 	if preferredTransport == "" {
 		preferredTransport = runtimeContainer.defaultRTSPTransportForInput(r.SC.InputURL)
+		r.PreferredRTSPTransport = preferredTransport
 	}
 	ifc, selectedTransport, err := runtimeContainer.openInputWithFallback(r.SC.InputURL, preferredTransport)
 	if err != nil {
@@ -28,7 +29,6 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 			logging.Warnf("RTSP transport switched after reconnect (uid:%s): %s -> %s", r.SC.StreamUID, prevTransport, selectedTransport)
 		}
 		r.ActiveRTSPTransport = selectedTransport
-		r.PreferredRTSPTransport = selectedTransport
 		logging.Infof(
 			"RTSP input reopened (uid:%s): active_transport=%s preferred_transport=%s read_timeout_us=%s",
 			r.SC.StreamUID,
@@ -38,7 +38,6 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 		)
 	} else {
 		r.ActiveRTSPTransport = ""
-		r.PreferredRTSPTransport = ""
 	}
 
 	newStreams := make(map[int]*StreamState)
@@ -48,13 +47,14 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 			continue
 		}
 		newStreams[is.Index()] = &StreamState{
-			InputStream:     is,
-			CachedMediaType: mt,
-			CachedCodecID:   is.CodecParameters().CodecID(),
-			CachedTimeBase:  is.TimeBase(),
-			SeenKeyFrame:    false,
-			LastPts:         0,
-			SentInitNALUs:   false,
+			InputStream:       is,
+			CachedMediaType:   mt,
+			CachedCodecID:     is.CodecParameters().CodecID(),
+			CachedTimeBase:    is.TimeBase(),
+			SeenKeyFrame:      false,
+			LastPts:           -1,
+			LastRTSPPlayEpoch: 0,
+			SentInitNALUs:     false,
 		}
 	}
 

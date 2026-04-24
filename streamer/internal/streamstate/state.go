@@ -31,11 +31,27 @@ type StreamState struct {
 	// Pending audio codec observed on input, committed only after debounce hold.
 	PendingAudioCodecID    astiav.CodecID
 	PendingAudioCodecSince time.Time
+	// Last committed audio codec switch pair/time to harden reverse flip-flops.
+	LastAudioCodecSwitchAt   time.Time
+	LastAudioCodecSwitchFrom astiav.CodecID
+	LastAudioCodecSwitchTo   astiav.CodecID
 
-	InitNALUs     [][]byte
-	SentInitNALUs bool
-	SeenKeyFrame  bool
-	LastPts       int64
+	InitNALUs         [][]byte
+	SentInitNALUs     bool
+	SeenKeyFrame      bool
+	IngestReadiness   IngestReadiness
+	LastPts           int64
+	LastRTSPRtpTs     int64
+	HasLastRTSPRtpTs  bool
+	LastRTSPPlayEpoch uint64
+	// Pending video access unit assembled from multiple packets sharing one input timestamp.
+	PendingVideoAUReady    bool
+	PendingVideoAUPTS      int64
+	PendingVideoAUDTS      int64
+	PendingVideoAUBaseTS   int64
+	PendingVideoAUDuration int64
+	PendingVideoAUFlags    astiav.PacketFlags
+	PendingVideoAUData     []byte
 	// Cached Annex-B SPS/PPS(/VPS) prefix captured from real packets.
 	// Used to make new HLS segments decodable when an IDR comes without in-band params.
 	LastVideoParamSetPrefix  []byte
@@ -43,6 +59,8 @@ type StreamState struct {
 	LastVideoParamSetProfile astiav.Profile
 	LastVideoParamSetWidth   int
 	LastVideoParamSetHeight  int
+	RequiredVideoParamSets   VideoParamSetMask
+	ObservedVideoParamSets   VideoParamSetMask
 
 	TimelineInit bool
 	TimeBaseNum  int64
@@ -106,5 +124,7 @@ func (s *StreamState) Close() {
 	}
 
 	s.TranscodeExtraData = nil
+	s.PendingVideoAUData = nil
+	s.PendingVideoAUReady = false
 	s.InputStream = nil
 }

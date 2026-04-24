@@ -13,7 +13,7 @@ func ApplyHLSDiscontinuityLocked(segState *hlswriter.SegmentState, sc *config.St
 		return
 	}
 
-	if segState.Ctx != nil {
+	if segState.Ctx != nil && segState.StreamMap != nil {
 		if sc != nil {
 			hlswriter.CloseCurrentSegment(segState, sc, 0)
 		} else {
@@ -59,6 +59,7 @@ func ApplyHLSDiscontinuityLocked(segState *hlswriter.SegmentState, sc *config.St
 	segState.SegmentStartSignatureChanged = false
 	segState.SegmentVideoTSCorrections = 0
 	segState.SegmentAudioTSCorrections = 0
+	hlswriter.ClearCorruptInputPacketState(segState)
 	hlswriter.ClearPacketFreshnessState(segState)
 	segState.WaitingForKeyframe = waitForKeyframe
 	if waitForKeyframe {

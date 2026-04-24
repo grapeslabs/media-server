@@ -14,17 +14,84 @@ import (
 )
 
 const (
-	tmpSuffix                    = ".tmp"
-	minSegmentDurationSec        = 1.0
-	segmentPtsEpsilon            = 1e-3
-	invalidAVReconnectAfterDrops = 1
-	invalidAVDropWindow          = 30 * time.Second
-	corruptInputReconnectAfter   = 8
-	corruptInputWindow           = 15 * time.Second
-	corruptInputLogInterval      = 5 * time.Second
-	audioSyncSuppressMin         = 30 * time.Second
-	audioSyncSuppressMax         = 2 * time.Minute
+	tmpSuffix                        = ".tmp"
+	minSegmentDurationSec            = 1.0
+	segmentPtsEpsilon                = 1e-3
+	invalidAVReconnectAfterDrops     = 1
+	invalidAVDropWindow              = 30 * time.Second
+	corruptInputReconnectAfterHigh   = 2
+	corruptInputWindowHigh           = 5 * time.Second
+	corruptInputReconnectAfterMedium = 4
+	corruptInputWindowMedium         = 10 * time.Second
+	corruptInputReconnectAfterLow    = 8
+	corruptInputWindowLow            = 15 * time.Second
+	corruptInputReconnectAfter       = corruptInputReconnectAfterLow
+	corruptInputWindow               = corruptInputWindowLow
+	corruptInputLogInterval          = 5 * time.Second
+	audioSyncSuppressMin             = 30 * time.Second
+	audioSyncSuppressMax             = 2 * time.Minute
 )
+
+type CorruptInputSeverity int
+
+const (
+	CorruptInputSeverityUnknown CorruptInputSeverity = iota
+	CorruptInputSeverityLow
+	CorruptInputSeverityMedium
+	CorruptInputSeverityHigh
+)
+
+type corruptInputPolicy struct {
+	severity       CorruptInputSeverity
+	name           string
+	reconnectAfter int
+	window         time.Duration
+}
+
+func (s CorruptInputSeverity) String() string {
+	switch s {
+	case CorruptInputSeverityHigh:
+		return "high"
+	case CorruptInputSeverityMedium:
+		return "medium"
+	case CorruptInputSeverityLow:
+		return "low"
+	default:
+		return "unknown"
+	}
+}
+
+func corruptInputPolicyForSeverity(severity CorruptInputSeverity) corruptInputPolicy {
+	switch severity {
+	case CorruptInputSeverityHigh:
+		return corruptInputPolicy{
+			severity:       CorruptInputSeverityHigh,
+			name:           CorruptInputSeverityHigh.String(),
+			reconnectAfter: corruptInputReconnectAfterHigh,
+			window:         corruptInputWindowHigh,
+		}
+	case CorruptInputSeverityMedium:
+		return corruptInputPolicy{
+			severity:       CorruptInputSeverityMedium,
+			name:           CorruptInputSeverityMedium.String(),
+			reconnectAfter: corruptInputReconnectAfterMedium,
+			window:         corruptInputWindowMedium,
+		}
+	case CorruptInputSeverityLow:
+		fallthrough
+	default:
+		return corruptInputPolicy{
+			severity:       CorruptInputSeverityLow,
+			name:           CorruptInputSeverityLow.String(),
+			reconnectAfter: corruptInputReconnectAfterLow,
+			window:         corruptInputWindowLow,
+		}
+	}
+}
+
+func (p corruptInputPolicy) thresholdLabel() string {
+	return fmt.Sprintf("%d/%s", p.reconnectAfter, p.window)
+}
 
 type SegmentLifecyclePhase int
 
@@ -46,11 +113,12 @@ type SegmentHealthState struct {
 	NeedInputReconnect     bool
 	NeedInputReconnectInfo string
 
-	CorruptInputStreak     int
-	LastCorruptInputAt     time.Time
-	LastCorruptInputLog    time.Time
-	LastCorruptInputMedia  astiav.MediaType
-	LastCorruptInputStream int
+	CorruptInputStreak       int
+	LastCorruptInputAt       time.Time
+	LastCorruptInputLog      time.Time
+	LastCorruptInputSeverity CorruptInputSeverity
+	LastCorruptInputMedia    astiav.MediaType
+	LastCorruptInputStream   int
 
 	MuxWriteErrStreak  int
 	LastMuxWriteErrLog time.Time
@@ -79,6 +147,8 @@ type SegmentState struct {
 	LastPtsUnits               map[int]int64
 	LastMuxerDts               map[int]int64
 	LastMuxerPts               map[int]int64
+	LastGlobalMuxerDts         map[int]int64
+	LastGlobalMuxerPts         map[int]int64
 	LivePlaylist               []string
 	CurrentHourRel             string
 	Resumed                    bool
@@ -119,6 +189,10 @@ type SegmentState struct {
 	NoTSVideoLastWall          map[int]time.Time
 	NoTSVideoLastBase          map[int]int64
 	NoTSVideoLastLog           map[int]time.Time
+	NoTSVideoStreak            map[int]int64
+	NoTSVideoFirstAt           map[int]time.Time
+	NoTSReconnectSuppressUntil map[int]time.Time
+	NoTSReconnectLastStreak    map[int]int64
 	PreferWallclockVideoTS     bool
 
 	// Audio codec-switch transition tracking.
@@ -126,6 +200,7 @@ type SegmentState struct {
 	LastAudioCodecSwitchStream          int
 	LastAudioCodecSwitchFrom            astiav.CodecID
 	LastAudioCodecSwitchTo              astiav.CodecID
+	AudioCodecFlapSuppressUntil         time.Time
 	PendingAudioSwitchTransition        bool
 	PendingAudioSwitchRollback          bool
 	SegmentTransitionAudioSwitch        bool
@@ -157,6 +232,7 @@ type SegmentState struct {
 	SegmentActiveVideoFormatChanged bool
 	SegmentVideoTSCorrections       int64
 	SegmentAudioTSCorrections       int64
+	LastTSCorrectionDiscontinuityAt time.Time
 	SegmentWriteFailed              bool
 	SegmentWriteFailReason          string
 
@@ -167,15 +243,17 @@ type SegmentState struct {
 }
 
 type TimelineState struct {
-	Init           bool
-	TimeBaseNum    int64
-	TimeBaseDen    int64
-	LastInPts      int64
-	LastOutPts     int64
-	LastOutDelta   int64
-	PtsOffset      int64
-	DiscActive     bool
-	DiscClearCount int
+	Init              bool
+	TimeBaseNum       int64
+	TimeBaseDen       int64
+	LastInPts         int64
+	LastOutPts        int64
+	LastOutDelta      int64
+	PtsOffset         int64
+	DiscActive        bool
+	DiscClearCount    int
+	DiscActivatedAt   time.Time
+	DiscStablePackets int
 }
 
 var (
@@ -210,44 +288,58 @@ func clearInvalidAVSegmentState(state *SegmentState) {
 }
 
 func MarkCorruptInputPacket(state *SegmentState, sc *config.StreamConfig, media astiav.MediaType, streamIdx int) {
+	MarkCorruptInputPacketWithSeverity(state, sc, media, streamIdx, CorruptInputSeverityLow)
+}
+
+func MarkCorruptInputPacketWithSeverity(state *SegmentState, sc *config.StreamConfig, media astiav.MediaType, streamIdx int, severity CorruptInputSeverity) {
 	if state == nil {
 		return
 	}
+	policy := corruptInputPolicyForSeverity(severity)
 	now := time.Now()
-	if state.LastCorruptInputAt.IsZero() || now.Sub(state.LastCorruptInputAt) > corruptInputWindow {
+	if state.LastCorruptInputSeverity != policy.severity {
+		state.CorruptInputStreak = 0
+		state.LastCorruptInputAt = time.Time{}
+	}
+	if state.LastCorruptInputAt.IsZero() || now.Sub(state.LastCorruptInputAt) > policy.window {
 		state.CorruptInputStreak = 0
 	}
 	state.CorruptInputStreak++
 	state.LastCorruptInputAt = now
+	state.LastCorruptInputSeverity = policy.severity
 	state.LastCorruptInputMedia = media
 	state.LastCorruptInputStream = streamIdx
 
 	shouldLog := state.LastCorruptInputLog.IsZero() ||
 		now.Sub(state.LastCorruptInputLog) >= corruptInputLogInterval ||
 		state.CorruptInputStreak <= 2 ||
-		state.CorruptInputStreak == corruptInputReconnectAfter
+		state.CorruptInputStreak == policy.reconnectAfter
 	if shouldLog {
 		uid := ""
 		if sc != nil {
 			uid = sc.StreamUID
 		}
 		logging.Warnf(
-			"HLS corrupt input packet detected (uid:%s idx:%d media:%v streak=%d/%d window=%s)",
+			"HLS corrupt input packet detected (uid:%s idx:%d media:%v severity=%s streak=%d/%d window=%s threshold=%s)",
 			uid,
 			streamIdx,
 			media,
+			policy.name,
 			state.CorruptInputStreak,
-			corruptInputReconnectAfter,
-			corruptInputWindow,
+			policy.reconnectAfter,
+			policy.window,
+			policy.thresholdLabel(),
 		)
 		state.LastCorruptInputLog = now
 	}
-	if state.CorruptInputStreak >= corruptInputReconnectAfter && !state.NeedInputReconnect {
+	if state.CorruptInputStreak >= policy.reconnectAfter && !state.NeedInputReconnect {
 		state.NeedInputReconnect = true
 		state.NeedInputReconnectInfo = fmt.Sprintf(
-			"repeated corrupt input packets: %d within %s (idx:%d media:%v)",
+			"repeated corrupt input packets: %d within %s (severity=%s threshold=%s idx:%d media:%v)",
 			state.CorruptInputStreak,
-			corruptInputWindow,
+			policy.window,
+			policy.name,
+			policy.thresholdLabel(),
 			streamIdx,
 			media,
 		)
@@ -261,6 +353,12 @@ func clearCorruptInputPacketState(state *SegmentState) {
 	state.CorruptInputStreak = 0
 	state.LastCorruptInputAt = time.Time{}
 	state.LastCorruptInputLog = time.Time{}
+	state.LastCorruptInputSeverity = CorruptInputSeverityUnknown
 	state.LastCorruptInputMedia = 0
 	state.LastCorruptInputStream = 0
+}
+
+// ClearCorruptInputPacketState drops in-memory corrupt-packet escalation counters.
+func ClearCorruptInputPacketState(state *SegmentState) {
+	clearCorruptInputPacketState(state)
 }

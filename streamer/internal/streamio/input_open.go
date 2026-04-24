@@ -77,8 +77,6 @@ func applyInputOpenOptions(dict *astiav.Dictionary, inputURL string, rtspTranspo
 	if dict == nil {
 		return
 	}
-	dict.Set("fflags", "+genpts+discardcorrupt", 0)
-	dict.Set("err_detect", "ignore_err", 0)
 
 	switch inputURLScheme(inputURL) {
 	case "rtsp", "rtsps":

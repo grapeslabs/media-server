@@ -102,11 +102,10 @@ readLoop:
 
 		if err := r.IFC.ReadFrame(pkt); err != nil {
 			pkt.Unref()
-			idle := time.Since(lastSuccessfulReadAt)
-			if streamio.ShouldSwitchRTSPToUDP(r.ActiveRTSPTransport, err, idle) && streamio.NormalizeRTSPTransport(r.PreferredRTSPTransport) != "udp" {
-				r.PreferredRTSPTransport = "udp"
-				logging.Warnf("switching RTSP reconnect preference to UDP after TCP read timeout (uid:%s)", r.SC.StreamUID)
+			if errors.Is(err, astiav.ErrEagain) {
+				continue readLoop
 			}
+			idle := time.Since(lastSuccessfulReadAt)
 			logging.Warnf(
 				"ReadFrame failed (uid:%s): %v idle=%.3fs active_transport=%s preferred_transport=%s - attempting reconnect",
 				r.SC.StreamUID,
@@ -216,29 +215,11 @@ readLoop:
 			continue
 		}
 
-		cb := func(processed *astiav.Packet) error {
-			for _, h := range r.Handlers {
-				clone := astiav.AllocPacket()
-				if clone == nil {
-					return errors.New("alloc clone failed")
-				}
-				if err := clone.Ref(processed); err != nil {
-					clone.Unref()
-					clone.Free()
-					return err
-				}
-				h.HandlePacket(clone, s, r)
-				clone.Unref()
-				clone.Free()
-			}
-			return nil
-		}
-
 		var err error
 		if s.BSFCtx != nil {
 			err = filterBitStream(pkt, s, r.SegState, r.SC, r)
 		} else {
-			err = cb(pkt)
+			err = dispatchFilteredPacket(pkt, s, r.SegState, r)
 		}
 
 		if err != nil {

@@ -8,6 +8,28 @@ import (
 	"videostream/internal/logging"
 )
 
+func cloneNoTSReconnectSuppressUntil(src map[int]time.Time) map[int]time.Time {
+	if len(src) == 0 {
+		return nil
+	}
+	cloned := make(map[int]time.Time, len(src))
+	for idx, ts := range src {
+		cloned[idx] = ts
+	}
+	return cloned
+}
+
+func cloneNoTSReconnectLastStreak(src map[int]int64) map[int]int64 {
+	if len(src) == 0 {
+		return nil
+	}
+	cloned := make(map[int]int64, len(src))
+	for idx, streak := range src {
+		cloned[idx] = streak
+	}
+	return cloned
+}
+
 func resetTransientSegmentState(state *hlswriter.SegmentState) {
 	if state == nil {
 		return
@@ -58,6 +80,8 @@ func resetTransientSegmentState(state *hlswriter.SegmentState) {
 	state.LastMuxWriteErrLog = time.Time{}
 	hlswriter.ReleasePendingBuffers(state)
 	hlswriter.ClearPacketFreshnessState(state)
+	state.NoTSVideoStreak = nil
+	state.NoTSVideoFirstAt = nil
 	state.AudioTransitionBaseAudioSignature = ""
 	state.AudioTransitionBaseVideoSignature = ""
 	state.AudioTransitionTargetAudioSignature = ""
@@ -116,14 +140,24 @@ func (r *StreamRunner) resetSegmentStateForHardReconnect() {
 	r.HLSWriteMu.Lock()
 	var durabilitySync hlswriter.DurabilitySink
 	archiveGapPending := false
+	var noTSReconnectSuppressUntil map[int]time.Time
+	var noTSReconnectLastStreak map[int]int64
 	if r.SegState != nil {
 		durabilitySync = r.SegState.DurabilitySync
 		archiveGapPending = r.SegState.ArchiveGapPending
+		noTSReconnectSuppressUntil = cloneNoTSReconnectSuppressUntil(r.SegState.NoTSReconnectSuppressUntil)
+		noTSReconnectLastStreak = cloneNoTSReconnectLastStreak(r.SegState.NoTSReconnectLastStreak)
 	}
 	r.SegState = &hlswriter.SegmentState{
-		ArchiveIndex:      r.ArchiveIndex,
-		DurabilitySync:    durabilitySync,
-		ArchiveGapPending: archiveGapPending,
+		ArchiveIndex:               r.ArchiveIndex,
+		DurabilitySync:             durabilitySync,
+		ArchiveGapPending:          archiveGapPending,
+		PendingDiscontinuity:       true,
+		DiscontinuityResetDone:     false,
+		BaseWallTime:               time.Time{},
+		BasePTS:                    0,
+		NoTSReconnectSuppressUntil: noTSReconnectSuppressUntil,
+		NoTSReconnectLastStreak:    noTSReconnectLastStreak,
 	}
 	r.HLSWriteMu.Unlock()
 	r.LastReconnectReqNs.Store(0)

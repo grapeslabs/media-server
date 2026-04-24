@@ -149,6 +149,12 @@ const (
 	dropStartSignature
 )
 
+const (
+	transitionVideoCorrectionDropMin = int64(1)
+	transitionAudioCorrectionDropMin = int64(3)
+	transitionTotalCorrectionDropMin = int64(4)
+)
+
 type dropReason struct {
 	code    dropReasonCode
 	message string
@@ -163,6 +169,13 @@ func newDropReason(code dropReasonCode, format string, args ...any) dropReason {
 		code:    code,
 		message: fmt.Sprintf(format, args...),
 	}
+}
+
+func unsafeTransitionCorrectionDensity(videoCorrections, audioCorrections int64) bool {
+	totalCorrections := videoCorrections + audioCorrections
+	return videoCorrections >= transitionVideoCorrectionDropMin ||
+		audioCorrections >= transitionAudioCorrectionDropMin ||
+		totalCorrections >= transitionTotalCorrectionDropMin
 }
 
 func validateTransitionStartSegment(state *SegmentState, sc *config.StreamConfig, dur float64) (bool, dropReason) {
@@ -198,9 +211,13 @@ func validateTransitionStartSegment(state *SegmentState, sc *config.StreamConfig
 		return true, newDropReason(dropTimingDisc, "invalid transition segment (dur=%.3fs valid_audio_pkts=%d invalid_audio_pkts=%d timing_disc=%t rollback=%t)",
 			dur, validPkts, invalidPkts, state.SegmentAudioTimingDiscontinuity, state.SegmentTransitionRollback)
 	}
-	if state.SegmentVideoTSCorrections > 0 {
-		return true, newDropReason(dropTSCorrections, "invalid transition segment (dur=%.3fs video_ts_corrections=%d audio_ts_corrections=%d rollback=%t)",
-			dur, state.SegmentVideoTSCorrections, state.SegmentAudioTSCorrections, state.SegmentTransitionRollback)
+	if unsafeTransitionCorrectionDensity(state.SegmentVideoTSCorrections, state.SegmentAudioTSCorrections) {
+		return true, newDropReason(dropTSCorrections, "invalid transition segment (dur=%.3fs video_ts_corrections=%d audio_ts_corrections=%d total_ts_corrections=%d thresholds=video>0|audio>=3|total>=4 rollback=%t)",
+			dur,
+			state.SegmentVideoTSCorrections,
+			state.SegmentAudioTSCorrections,
+			state.SegmentVideoTSCorrections+state.SegmentAudioTSCorrections,
+			state.SegmentTransitionRollback)
 	}
 	if drop, reason := segmentViolatesAudioTransitionSequence(state); drop {
 		return true, newDropReason(dropSequenceViolation, "%s", reason)
@@ -222,15 +239,18 @@ func validateAudioSwitchTailSegment(state *SegmentState, sc *config.StreamConfig
 		return true, newDropReason(dropStartSignature, "invalid audio-switch tail (dur=%.3fs start_sig_changed=%t video_ts_corrections=%d)",
 			dur, state.SegmentStartSignatureChanged, state.SegmentVideoTSCorrections)
 	}
+	if unsafeTransitionCorrectionDensity(state.SegmentVideoTSCorrections, state.SegmentAudioTSCorrections) {
+		return true, newDropReason(dropTSCorrections, "invalid audio-switch tail (dur=%.3fs video_ts_corrections=%d audio_ts_corrections=%d total_ts_corrections=%d thresholds=video>0|audio>=3|total>=4)",
+			dur,
+			state.SegmentVideoTSCorrections,
+			state.SegmentAudioTSCorrections,
+			state.SegmentVideoTSCorrections+state.SegmentAudioTSCorrections)
+	}
 
 	shortTail := shortAudioSwitchTail(state, sc, dur)
 	if shortTail && state.SegmentAudioTimingDiscontinuity {
 		return true, newDropReason(dropTimingDisc, "invalid short audio-switch tail (dur=%.3fs timing_disc=%t)",
 			dur, state.SegmentAudioTimingDiscontinuity)
-	}
-	if shortTail && state.SegmentVideoTSCorrections > 0 {
-		return true, newDropReason(dropTSCorrections, "invalid short audio-switch tail (dur=%.3fs video_ts_corrections=%d)",
-			dur, state.SegmentVideoTSCorrections)
 	}
 	if shortTail && state.SegmentVideoPkts > 0 && state.SegmentAudioPkts > 0 {
 		endSkew := state.SegmentLastVideo - state.SegmentLastAudio
@@ -355,6 +375,8 @@ func MarkTimelineDiscontinuity(state *SegmentState) {
 		}
 		tl.DiscActive = true
 		tl.DiscClearCount = 0
+		tl.DiscActivatedAt = time.Now()
+		tl.DiscStablePackets = 0
 		if tl.LastOutDelta <= 0 {
 			tl.LastOutDelta = 1
 		}

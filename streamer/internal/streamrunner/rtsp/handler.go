@@ -2,6 +2,7 @@ package rtsp
 
 import (
 	"bytes"
+	"math"
 	"videostream/internal/logging"
 	"videostream/internal/rtputil"
 	"videostream/internal/streamstate"
@@ -37,6 +38,111 @@ func safeTimeBase(tb astiav.Rational) (num int64, den int64) {
 	return num, den
 }
 
+func estimateVideoFPS(s *streamstate.StreamState) float64 {
+	if s == nil || s.InputStream == nil {
+		return 0
+	}
+	fr := s.InputStream.AvgFrameRate()
+	if fr.Den() != 0 {
+		fps := float64(fr.Num()) / float64(fr.Den())
+		if fps > 1 && fps <= 240 {
+			return fps
+		}
+	}
+	rfr := s.InputStream.RFrameRate()
+	if rfr.Den() != 0 {
+		fps := float64(rfr.Num()) / float64(rfr.Den())
+		if fps > 1 && fps <= 240 {
+			return fps
+		}
+	}
+	return 0
+}
+
+func expectedInputTimestampDelta(s *streamstate.StreamState, packetType astiav.MediaType, num, den int64) int64 {
+	if num <= 0 || den <= 0 {
+		return 1
+	}
+	if packetType == astiav.MediaTypeVideo {
+		fps := estimateVideoFPS(s)
+		if fps <= 0 {
+			fps = 25
+		}
+		unitsPerSecond := float64(den) / float64(num)
+		delta := int64(math.Round(unitsPerSecond / fps))
+		if delta < 1 {
+			return 1
+		}
+		return delta
+	}
+	if s != nil && s.InputStream != nil && s.InputStream.CodecParameters() != nil {
+		cp := s.InputStream.CodecParameters()
+		sr := cp.SampleRate()
+		frameSize := cp.FrameSize()
+		if sr > 0 && frameSize > 0 {
+			delta := int64(math.Round((float64(den) * float64(frameSize)) / (float64(num) * float64(sr))))
+			if delta > 0 {
+				return delta
+			}
+		}
+	}
+	return 1
+}
+
+func expectedRTPTimestampDelta(s *streamstate.StreamState, packetType astiav.MediaType, clock int64) int64 {
+	if clock <= 0 {
+		return 1
+	}
+	if packetType == astiav.MediaTypeVideo {
+		fps := estimateVideoFPS(s)
+		if fps <= 0 {
+			fps = 25
+		}
+		delta := int64(math.Round(float64(clock) / fps))
+		if delta < 1 {
+			return 1
+		}
+		return delta
+	}
+	if s != nil && s.InputStream != nil && s.InputStream.CodecParameters() != nil {
+		cp := s.InputStream.CodecParameters()
+		sr := cp.SampleRate()
+		frameSize := cp.FrameSize()
+		if sr > 0 && frameSize > 0 {
+			delta := int64(math.Round((float64(clock) * float64(frameSize)) / float64(sr)))
+			if delta > 0 {
+				return delta
+			}
+		}
+	}
+	return 1
+}
+
+func normalizeRTSPRtpTimestamp(s *streamstate.StreamState, raw int64, minDelta int64) int64 {
+	if s == nil {
+		return raw
+	}
+	if minDelta < 1 {
+		minDelta = 1
+	}
+	if raw < 0 {
+		raw = 0
+	}
+	if !s.HasLastRTSPRtpTs {
+		s.LastRTSPRtpTs = raw
+		s.HasLastRTSPRtpTs = true
+		return raw
+	}
+
+	// Keep RTP timestamp progression strictly monotonic to avoid downstream
+	// DTS equality/regression chains in long-running proxy sessions.
+	if raw <= s.LastRTSPRtpTs {
+		raw = s.LastRTSPRtpTs + minDelta
+	}
+	s.LastRTSPRtpTs = raw
+	return raw
+}
+
 // HandlePacket encodes and sends media packets to RTSP clients.
 func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r Runtime) {
 	if r == nil {
@@ -69,6 +175,13 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 		return
 	}
 
+	if pkt.Flags().Has(astiav.PacketFlagCorrupt) {
+		if packetType == astiav.MediaTypeVideo {
+			s.SetIngestNotReady("corrupt_video_packet")
+		}
+		return
+	}
+
 	if pkt.Data() == nil || len(pkt.Data()) == 0 {
 		return
 	}
@@ -78,58 +191,40 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 	if packetType == astiav.MediaTypeVideo {
 		codecID = s.EffectiveCodecID()
 		updateRTSPParamSets(s, codecID, pkt.Data())
-		if utils.IsKeyframeAnnexB(pkt.Data(), codecID) || pkt.Flags()&1 != 0 {
-			isKey = true
-		}
+		isKey = isVideoBoundaryPacket(pkt, codecID)
 	}
 
-	if packetType == astiav.MediaTypeVideo && !s.SeenKeyFrame {
-		if isKey {
-			s.SeenKeyFrame = true
-		} else {
-			return
-		}
+	if packetType == astiav.MediaTypeVideo && !s.IsIngestReady() {
+		return
 	}
 
-	pts := pkt.Pts()
+	tsBase := pkt.Pts()
+	if packetType == astiav.MediaTypeVideo {
+		if dts := pkt.Dts(); dts >= 0 {
+			tsBase = dts
+		}
+	} else if tsBase < 0 {
+		tsBase = pkt.Dts()
+	}
 	tb := s.CachedTimeBase
 	num, den := safeTimeBase(tb)
-
-	if pts <= s.LastPts || pts < 0 {
-		inc := int64(1)
-		if packetType == astiav.MediaTypeVideo {
-			fr := s.InputStream.AvgFrameRate()
-			fps := 0.0
-			if fr.Den() != 0 {
-				fps = float64(fr.Num()) / float64(fr.Den())
-			}
-			if fps > 999 || fps <= 0 {
-				fps = 30
-			}
-			inc = den / num / int64(fps)
-			if inc == 0 {
-				inc = 1
-			}
-		} else {
-			sr := int64(s.InputStream.CodecParameters().SampleRate())
-			if sr == 0 {
-				sr = 8000
-			}
-			frameSize := int64(s.InputStream.CodecParameters().FrameSize())
-			if frameSize > 0 {
-				inc = den * frameSize / num / sr
-			} else {
-				inc = den / num / 30
-			}
-			if inc == 0 {
-				inc = 1
-			}
-		}
-		pts = s.LastPts + inc
-		pkt.SetPts(pts)
-		pkt.SetDts(pts)
+	minInputDelta := expectedInputTimestampDelta(s, packetType, num, den)
+	if minInputDelta < 1 {
+		minInputDelta = 1
 	}
-	s.LastPts = pts
+
+	// Keep input timestamp base strictly monotonic even when demuxed packets
+	// temporarily come without PTS/DTS.
+	if tsBase < 0 {
+		if s.LastPts >= 0 {
+			tsBase = s.LastPts + minInputDelta
+		} else {
+			tsBase = 0
+		}
+	} else if s.LastPts >= 0 && tsBase <= s.LastPts {
+		tsBase = s.LastPts + minInputDelta
+	}
+	s.LastPts = tsBase
 
 	clock := int64(90000)
 	if packetType == astiav.MediaTypeAudio {
@@ -141,7 +236,10 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 			clock = 8000
 		}
 	}
-	rtpTs := uint32((pts * clock * num / den) & 0xffffffff)
+	rtpTsRaw := tsBase * clock * num / den
+	rtpMinDelta := expectedRTPTimestampDelta(s, packetType, clock)
+	rtpTsRaw = normalizeRTSPRtpTimestamp(s, rtpTsRaw, rtpMinDelta)
+	rtpTs := uint32(rtpTsRaw & 0xffffffff)
 	data := pkt.Data()
 
 	var pkts []*rtp.Packet
@@ -151,16 +249,19 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 		if len(nalus) == 0 {
 			return
 		}
-		if isKey && len(s.InitNALUs) > 0 && !s.SentInitNALUs && !nalusHaveParamSets(nalus, codecID) {
+		readyInitNALUs := hasCompleteRTSPInitNALUs(s, codecID)
+		hasInBandParamSets := nalusHaveParamSets(nalus, codecID)
+		// Do not start/continue proxy video output without a complete decoder
+		// initialization set for AVC/HEVC.
+		if (codecID == astiav.CodecIDH264 || codecID == astiav.CodecIDHevc) && !readyInitNALUs {
+			return
+		}
+		if isKey && readyInitNALUs && !s.SentInitNALUs && !hasInBandParamSets {
 			combined := make([][]byte, 0, len(s.InitNALUs)+len(nalus))
 			combined = append(combined, s.InitNALUs...)
 			combined = append(combined, nalus...)
 			pkts, err = rtputil.EncodeRTPPacketsFromNALUs(combined, rtpTs, encoder)
-			s.SentInitNALUs = true
 		} else {
-			if isKey && len(s.InitNALUs) > 0 && !s.SentInitNALUs {
-				s.SentInitNALUs = true
-			}
 			pkts, err = rtputil.EncodeRTPPacketsFromNALUs(nalus, rtpTs, encoder)
 		}
 	} else {
@@ -171,6 +272,11 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 	}
 	if len(pkts) == 0 {
 		return
+	}
+	if packetType == astiav.MediaTypeVideo && isKey && !s.SentInitNALUs {
+		// Mark init-NALs as sent only after successful encoding.
+		// This prevents permanently suppressing init-NAL delivery if the encode step fails.
+		s.SentInitNALUs = true
 	}
 
 	if useTranscode {
@@ -210,6 +316,13 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, r
 
 func (h *Handler) Flush(r Runtime) {}
 
+func isVideoBoundaryPacket(pkt *astiav.Packet, codecID astiav.CodecID) bool {
+	if pkt == nil {
+		return false
+	}
+	return utils.IsBoundaryStartPacket(pkt.Data(), codecID, pkt.Flags()&1 != 0)
+}
+
 func nalusHaveParamSets(nalus [][]byte, codecID astiav.CodecID) bool {
 	for _, n := range nalus {
 		if len(n) == 0 {
@@ -231,9 +344,43 @@ func nalusHaveParamSets(nalus [][]byte, codecID astiav.CodecID) bool {
 	return false
 }
 
-func updateRTSPParamSets(s *streamstate.StreamState, codecID astiav.CodecID, data []byte) {
-	if s == nil || len(data) == 0 {
+func hasCompleteRTSPInitNALUs(s *streamstate.StreamState, codecID astiav.CodecID) bool {
+	if s == nil || len(s.InitNALUs) == 0 {
+		return false
+	}
+	required := streamstate.RequiredVideoParamSets(codecID)
+	if required == 0 {
+		return true
+	}
+	return s.HasCompleteVideoParamSets(codecID)
+}
+
+func rearmRTSPInitNALUsIfComplete(s *streamstate.StreamState, codecID astiav.CodecID) {
+	if s == nil {
 		return
+	}
+	if len(s.InitNALUs) == 0 {
+		s.SentInitNALUs = true
+		return
+	}
+	if hasCompleteRTSPInitNALUs(s, codecID) {
+		s.SentInitNALUs = false
+	}
+}
+
+func updateRTSPParamSets(s *streamstate.StreamState, codecID astiav.CodecID, data []byte) {
+	if s == nil {
+		return
+	}
+	required := streamstate.RequiredVideoParamSets(codecID)
+	if s.RequiredVideoParamSets != required {
+		s.ResetVideoParamSetState(codecID)
+	}
+	if required == 0 {
+		return
+	}
+	if len(s.InitNALUs) > 0 {
+		s.MarkObservedVideoParamSetsFromNALUs(codecID, s.InitNALUs)
 	}
 
 	var extra []byte
@@ -248,29 +395,49 @@ func updateRTSPParamSets(s *streamstate.StreamState, codecID astiav.CodecID, dat
 			if s.NALULengthSize == 0 {
 				s.NALULengthSize = utils.H264LengthSize(extra)
 			}
+			sps, pps, err := utils.ParseH264Extra(extra)
+			if err == nil && len(sps) > 0 {
+				s.MarkObservedVideoParamSetsFromNALUs(codecID, buildParamSets(codecID, nil, sps, pps))
+			}
 			if len(s.InitNALUs) == 0 {
-				sps, pps, err := utils.ParseH264Extra(extra)
 				if err == nil && len(sps) > 0 {
 					s.InitNALUs = buildParamSets(codecID, nil, sps, pps)
-					s.SentInitNALUs = false
+					rearmRTSPInitNALUsIfComplete(s, codecID)
 				}
 			}
 		case astiav.CodecIDHevc:
 			if s.NALULengthSize == 0 {
 				s.NALULengthSize = utils.H265LengthSize(extra)
 			}
+			vps, sps, pps, err := utils.ParseH265Extra(extra)
+			if err == nil {
+				s.MarkObservedVideoParamSetsFromNALUs(codecID, buildParamSets(codecID, vps, sps, pps))
+			}
 			if len(s.InitNALUs) == 0 {
-				vps, sps, pps, err := utils.ParseH265Extra(extra)
 				if err == nil && len(sps) > 0 {
 					s.InitNALUs = buildParamSets(codecID, vps, sps, pps)
-					s.SentInitNALUs = false
+					rearmRTSPInitNALUsIfComplete(s, codecID)
 				}
 			}
 		}
 	}
 
+	if len(data) == 0 {
+		return
+	}
+	if (codecID == astiav.CodecIDH264 || codecID == astiav.CodecIDHevc) &&
+		!utils.HasAnnexBStartCode(data) &&
+		!(s.NALULengthSize >= 1 && s.NALULengthSize <= 4) {
+		// Packet payload format is unknown (neither Annex-B nor known length-prefixed).
+		// Skip in-band param-set extraction to avoid poisoning cached VPS/SPS/PPS.
+		return
+	}
+
+	nalus := utils.SplitNALUsForCodec(data, s.NALULengthSize, codecID)
+	s.MarkObservedVideoParamSetsFromNALUs(codecID, nalus)
+
 	var foundVPS, foundSPS, foundPPS []byte
-	for _, n := range utils.SplitNALUsForCodec(data, s.NALULengthSize, codecID) {
+	for _, n := range nalus {
 		if len(n) == 0 {
 			continue
 		}
@@ -312,7 +479,7 @@ func updateRTSPParamSets(s *streamstate.StreamState, codecID astiav.CodecID, dat
 	next := buildParamSets(codecID, curVPS, curSPS, curPPS)
 	if !equalNALUs(s.InitNALUs, next) {
 		s.InitNALUs = next
-		s.SentInitNALUs = false
+		rearmRTSPInitNALUsIfComplete(s, codecID)
 	}
 }
 

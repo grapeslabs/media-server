@@ -2,6 +2,7 @@ package packet
 
 import (
 	"fmt"
+	"sort"
 	"time"
 
 	"videostream/internal/config"
@@ -77,6 +78,18 @@ func pendingVideoCount(segState *hlswriter.SegmentState) int {
 		total += len(list)
 	}
 	return total
+}
+
+func startupVideoIngestReady(streams map[int]*StreamState) bool {
+	for _, ss := range streams {
+		if ss == nil || ss.CachedMediaType != astiav.MediaTypeVideo {
+			continue
+		}
+		if !ss.IsIngestReady() {
+			return false
+		}
+	}
+	return true
 }
 
 func pendingAudioCount(segState *hlswriter.SegmentState) int {
@@ -310,8 +323,84 @@ func recoverTransitionConsistencyStall(segState *hlswriter.SegmentState, sc *con
 	segState.AudioTransitionTargetVideoSignature = ""
 }
 
+func preparePendingVideoForFallbackStart(segState *hlswriter.SegmentState, streams map[int]*StreamState) (float64, bool) {
+	if segState == nil {
+		return 0, true
+	}
+
+	videoIdx := make([]int, 0, len(streams))
+	for idx, ss := range streams {
+		if ss != nil && ss.CachedMediaType == astiav.MediaTypeVideo {
+			videoIdx = append(videoIdx, idx)
+		}
+	}
+	if len(videoIdx) == 0 {
+		return 0, true
+	}
+	sort.Ints(videoIdx)
+
+	maxStartSec := 0.0
+	hasPendingVideo := false
+	for _, idx := range videoIdx {
+		ss := streams[idx]
+		list := segState.PendingVideo[idx]
+		if len(list) == 0 {
+			continue
+		}
+		hasPendingVideo = true
+
+		list = dropLeadingPendingVideoUntilBoundary(segState, idx, ss, list)
+		if len(list) == 0 {
+			return 0, false
+		}
+		segState.PendingVideo[idx] = list
+
+		first := list[0]
+		if first == nil || !videoConfigReadyForStart(segState, ss, first) {
+			return 0, false
+		}
+
+		tb := ss.CachedTimeBase
+		if segState.PendingVideoTB != nil {
+			if v, ok := segState.PendingVideoTB[idx]; ok {
+				tb = v
+			}
+		}
+		num := int64(tb.Num())
+		den := int64(tb.Den())
+		if num == 0 && den == 0 {
+			num = 1
+			den = 90000
+		}
+		if den == 0 {
+			den = 1
+		}
+
+		base := videoBaseTimestamp(first.Pts(), first.Dts())
+		if base < 0 {
+			return 0, false
+		}
+		expectedDelta := expectedDeltaForPacket(first, ss, num, den)
+		startSec := float64(base) * float64(num) / float64(den)
+		if projectedSec, ok := projectedPacketSecForSegmentStart(segState, idx, base, expectedDelta, num, den, false); ok {
+			startSec = projectedSec
+		}
+		if startSec > maxStartSec {
+			maxStartSec = startSec
+		}
+	}
+	if !hasPendingVideo {
+		return 0, false
+	}
+
+	return maxStartSec, true
+}
+
 func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig) bool {
 	if r == nil || segState == nil || segState.Ctx != nil || !segState.WaitingForAudioSync {
+		return false
+	}
+	if !segState.PendingAudioSwitchTransition && !startupVideoIngestReady(streams) {
 		return false
 	}
 	if segState.PendingKeyPTS < 0 {
@@ -355,8 +444,21 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 				applyTranscodeOverride(segState, ss)
 			}
 
+			videoStartSec, videoReady := preparePendingVideoForFallbackStart(segState, streams)
+			if !videoReady {
+				segState.WaitingForKeyframe = true
+				maybeReconnectOnKeyframeTimeout(r, segState, sc)
+				segState.WaitingAudioSince = time.Now()
+				return false
+			}
+			segState.WaitingForKeyframe = false
+			segState.WaitingKeyframeSince = time.Time{}
+
 			startSec := segState.PendingKeyPTS
-			segState.VideoTimeShiftSec = 0
+			if videoStartSec > startSec {
+				startSec = videoStartSec
+			}
+			segState.VideoTimeShiftSec = startSec - segState.PendingKeyPTS
 
 			inStreams := buildSegmentInputStreams(segState, streams, sc)
 			if len(inStreams) == 0 {
@@ -425,6 +527,15 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 		segState.WaitingForKeyframe = true
 		maybeReconnectOnKeyframeTimeout(r, segState, sc)
 		return false
+	}
+	strictVideoStartSec, strictVideoReady := preparePendingVideoForFallbackStart(segState, streams)
+	if !strictVideoReady {
+		segState.WaitingForKeyframe = true
+		maybeReconnectOnKeyframeTimeout(r, segState, sc)
+		return false
+	}
+	if strictVideoStartSec > videoStartSec {
+		videoStartSec = strictVideoStartSec
 	}
 	segState.WaitingForKeyframe = false
 	segState.WaitingKeyframeSince = time.Time{}

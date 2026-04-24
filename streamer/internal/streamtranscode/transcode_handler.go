@@ -88,14 +88,18 @@ func (w *streamWorker) isInputVideoKeyframe(pkt *astiav.Packet) bool {
 	if w == nil || w.s == nil || pkt == nil || w.s.CachedMediaType != astiav.MediaTypeVideo {
 		return false
 	}
-	if pkt.Flags()&astiav.PacketFlags(1) != 0 {
-		return true
-	}
 	data := pkt.Data()
 	if len(data) == 0 {
-		return false
+		return pkt.Flags()&astiav.PacketFlags(1) != 0
 	}
-	return utils.IsKeyframeAnnexB(data, w.s.EffectiveCodecID())
+	codecID := w.s.EffectiveCodecID()
+	if codecID == astiav.CodecIDH264 || codecID == astiav.CodecIDHevc {
+		return utils.IsIndependentKeyframeAnnexB(data, codecID)
+	}
+	if utils.IsKeyframeAnnexB(data, codecID) {
+		return true
+	}
+	return pkt.Flags()&astiav.PacketFlags(1) != 0
 }
 
 func (w *streamWorker) enterVideoRecovery(reason string) {
@@ -1099,6 +1103,16 @@ func (w *streamWorker) encodeAndDispatchFrame(f *astiav.Frame, next []Handler) e
 			}
 			ts.SeenKeyFrame = false
 			ts.LastPts = -1
+			ts.LastRTSPRtpTs = 0
+			ts.HasLastRTSPRtpTs = false
+			ts.LastRTSPPlayEpoch = 0
+			ts.PendingVideoAUReady = false
+			ts.PendingVideoAUPTS = 0
+			ts.PendingVideoAUDTS = 0
+			ts.PendingVideoAUBaseTS = 0
+			ts.PendingVideoAUDuration = 0
+			ts.PendingVideoAUFlags = 0
+			ts.PendingVideoAUData = nil
 			ts.TimelineInit = false
 			ts.TimeBaseNum = 0
 			ts.TimeBaseDen = 0

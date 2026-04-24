@@ -283,7 +283,9 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 
 	dict := astiav.NewDictionary()
 	if dict != nil {
-		dict.Set("mpegts_flags", "resend_headers", 0)
+		// Mark each segment as an independent discontinuous TS sequence.
+		// This prevents continuity-counter carryover assumptions across files.
+		dict.Set("mpegts_flags", "resend_headers+initial_discontinuity", 0)
 	}
 
 	if err := writeSegmentHeader(ctx, dict); err != nil {
@@ -483,6 +485,24 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		return
 	}
 
+	if segmentRequiresVideoParamSets(state) && state.SegmentVideoPkts > 0 {
+		if !state.SegmentFirstVideoWritten || !state.SegmentFirstVideoIsKey || !state.SegmentFirstVideoHasParamSets {
+			reason := fmt.Sprintf(
+				"invalid video start boundary (written=%t key=%t param_sets=%t video_pkts=%d audio_pkts=%d)",
+				state.SegmentFirstVideoWritten,
+				state.SegmentFirstVideoIsKey,
+				state.SegmentFirstVideoHasParamSets,
+				state.SegmentVideoPkts,
+				state.SegmentAudioPkts,
+			)
+			markInvalidAVSegment(state, reason)
+			logging.Warnf("CloseCurrentSegment: dropping non-boundary video segment uid=%s path=%s reason=%s",
+				sc.StreamUID, state.TmpPath, reason)
+			discardCurrentSegment(state, true, false, true)
+			return
+		}
+	}
+
 	if dataSize == 0 {
 		logging.Debugf("CloseCurrentSegment: skipping tiny/empty segment %s dur=%.3f bytes=%d (will NOT write)", state.TmpPath, dur, dataSize)
 		discardCurrentSegment(state, true, false, false)
@@ -490,9 +510,14 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 	}
 
 	if dur < minSegmentDurationSec {
-		logging.Debugf("CloseCurrentSegment: skipping short segment %s dur=%.3f bytes=%d (will NOT write)", state.TmpPath, dur, dataSize)
-		discardCurrentSegment(state, true, false, false)
-		return
+		hasMediaPackets := state.SegmentVideoPkts > 0 || state.SegmentAudioPkts > 0
+		if !hasMediaPackets {
+			logging.Debugf("CloseCurrentSegment: skipping short segment without media packets %s dur=%.3f bytes=%d (will NOT write)", state.TmpPath, dur, dataSize)
+			discardCurrentSegment(state, true, false, false)
+			return
+		}
+		logging.Warnf("CloseCurrentSegment: keeping short non-empty segment uid=%s path=%s dur=%.3f bytes=%d video_pkts=%d audio_pkts=%d",
+			sc.StreamUID, state.TmpPath, dur, dataSize, state.SegmentVideoPkts, state.SegmentAudioPkts)
 	}
 
 	if sc.SegmentDuration > 0 {

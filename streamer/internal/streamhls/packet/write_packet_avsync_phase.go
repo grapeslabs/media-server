@@ -11,6 +11,11 @@ import (
 	"github.com/asticode/go-astiav"
 )
 
+const (
+	timeline_recovery_hold_packets = 75
+	timeline_recovery_hold_min     = 5 * time.Second
+)
+
 func applyWritePacketAVSyncPolicy(
 	pkt *astiav.Packet,
 	s *StreamState,
@@ -79,12 +84,25 @@ func applyWritePacketAVSyncPolicy(
 	}
 
 	if tl != nil && tl.DiscActive {
+		if tl.DiscActivatedAt.IsZero() {
+			tl.DiscActivatedAt = now
+		}
 		if offsetReady {
 			if offset <= offsetLimit && offset >= -offsetLimit {
 				tl.DiscClearCount++
-				if tl.DiscClearCount >= discClearThreshold {
+				tl.DiscStablePackets++
+				holdPackets := timeline_recovery_hold_packets
+				if discClearThreshold > holdPackets {
+					holdPackets = discClearThreshold
+				}
+				elapsed := now.Sub(tl.DiscActivatedAt)
+				if elapsed < 0 {
+					elapsed = 0
+				}
+				if tl.DiscStablePackets >= holdPackets && elapsed >= timeline_recovery_hold_min {
 					tl.DiscActive = false
 					tl.DiscClearCount = 0
+					tl.DiscStablePackets = 0
 					uid := ""
 					if sc != nil {
 						uid = sc.StreamUID
@@ -93,6 +111,7 @@ func applyWritePacketAVSyncPolicy(
 				}
 			} else {
 				tl.DiscClearCount = 0
+				tl.DiscStablePackets = 0
 			}
 		}
 		if tl.Init {
@@ -103,6 +122,8 @@ func applyWritePacketAVSyncPolicy(
 		if tl != nil {
 			tl.DiscActive = true
 			tl.DiscClearCount = 0
+			tl.DiscActivatedAt = now
+			tl.DiscStablePackets = 0
 		}
 		if tl != nil && tl.Init {
 			base = tl.LastInPts + step

@@ -9,6 +9,7 @@ import (
 	"videostream/internal/config"
 	"videostream/internal/hlswriter"
 	"videostream/internal/logging"
+	"videostream/internal/streamstate"
 	"videostream/internal/utils"
 
 	"github.com/asticode/go-astiav"
@@ -71,6 +72,42 @@ func videoCodecParamsUsable(cp *astiav.CodecParameters, codecID astiav.CodecID) 
 	}
 }
 
+func syncVideoParamSetStateForCodec(s *StreamState, codecID astiav.CodecID) {
+	if s == nil {
+		return
+	}
+	required := streamstate.RequiredVideoParamSets(codecID)
+	if s.RequiredVideoParamSets != required {
+		s.ResetVideoParamSetState(codecID)
+	}
+}
+
+func observeVideoParamSetsFromPacketData(s *StreamState, codecID astiav.CodecID, data []byte) {
+	if s == nil || len(data) == 0 {
+		return
+	}
+	nalus := utils.SplitNALUsForCodec(data, s.NALULengthSize, codecID)
+	s.MarkObservedVideoParamSetsFromNALUs(codecID, nalus)
+}
+
+func observeVideoParamSetsFromExtraData(s *StreamState, codecID astiav.CodecID, extra []byte) {
+	if s == nil || len(extra) == 0 {
+		return
+	}
+	switch codecID {
+	case astiav.CodecIDH264:
+		sps, pps, err := utils.ParseH264Extra(extra)
+		if err == nil && len(sps) > 0 {
+			s.MarkObservedVideoParamSetsFromNALUs(codecID, [][]byte{sps, pps})
+		}
+	case astiav.CodecIDHevc:
+		vps, sps, pps, err := utils.ParseH265Extra(extra)
+		if err == nil {
+			s.MarkObservedVideoParamSetsFromNALUs(codecID, [][]byte{vps, sps, pps})
+		}
+	}
+}
+
 func videoConfigReadyForStart(segState *hlswriter.SegmentState, s *StreamState, pkt *astiav.Packet) bool {
 	if s == nil || s.InputStream == nil {
 		return false
@@ -78,18 +115,31 @@ func videoConfigReadyForStart(segState *hlswriter.SegmentState, s *StreamState, 
 	codecID := s.EffectiveCodecID()
 	cp := s.InputStream.CodecParameters()
 	transcodeExtraReady := false
+	syncVideoParamSetStateForCodec(s, codecID)
+	if len(s.InitNALUs) > 0 {
+		s.MarkObservedVideoParamSetsFromNALUs(codecID, s.InitNALUs)
+	}
+	if pkt != nil {
+		observeVideoParamSetsFromPacketData(s, codecID, pkt.Data())
+	}
 	if s.UseTranscode && len(s.TranscodeExtraData) > 0 {
-		transcodeExtraReady = true
+		observeVideoParamSetsFromExtraData(s, codecID, s.TranscodeExtraData)
+		transcodeExtraReady = s.HasCompleteVideoParamSets(codecID)
 	}
 	if segState != nil && segState.ExtraDataOverride != nil {
 		if extra, ok := segState.ExtraDataOverride[s.InputStream.Index()]; ok && len(extra) > 0 {
-			transcodeExtraReady = true
+			observeVideoParamSetsFromExtraData(s, codecID, extra)
+			transcodeExtraReady = transcodeExtraReady || s.HasCompleteVideoParamSets(codecID)
 		}
 	}
+	if cp != nil {
+		observeVideoParamSetsFromExtraData(s, codecID, cp.ExtraData())
+	}
+	hasCompleteParamSets := s.HasCompleteVideoParamSets(codecID)
+	packetHasAnyParamSets := pkt != nil && packetHasParamSets(pkt.Data(), codecID, s.NALULengthSize)
 	switch codecID {
 	case astiav.CodecIDH264, astiav.CodecIDHevc:
-		hasParamSets := pkt != nil && packetHasParamSets(pkt.Data(), codecID, s.NALULengthSize)
-		if hasParamSets {
+		if packetHasAnyParamSets && hasCompleteParamSets {
 			return true
 		}
 		if segState != nil && (segState.PendingAudioSwitchTransition ||
@@ -103,14 +153,17 @@ func videoConfigReadyForStart(segState *hlswriter.SegmentState, s *StreamState, 
 		// Strict startup: first segment after process start waits for in-band
 		// SPS/PPS (or VPS/SPS/PPS for HEVC), not just a "key" flag.
 		if segState != nil && segState.Ctx == nil && segState.LastWriteTime.IsZero() {
-			return transcodeExtraReady
+			return transcodeExtraReady && hasCompleteParamSets
 		}
 		// During discontinuity/reconnect, prefer in-band param sets, but allow
 		// transcoder-provided codec config if available.
 		if segState != nil && segState.PendingDiscontinuity {
-			return transcodeExtraReady || hasUsableCachedVideoParamPrefix(s)
+			return hasCompleteParamSets && (transcodeExtraReady || hasUsableCachedVideoParamPrefix(s))
 		}
-		return videoCodecParamsUsable(cp, codecID)
+		if hasCompleteParamSets {
+			return true
+		}
+		return hasCompleteParamSets && videoCodecParamsUsable(cp, codecID)
 	case astiav.CodecIDMpeg2Video:
 		return videoCodecParamsUsable(cp, codecID)
 	default:
@@ -127,10 +180,7 @@ func videoConfigReadyForStartWithFallback(segState *hlswriter.SegmentState, s *S
 		return true
 	}
 
-	if segState == nil || s == nil || !s.UseTranscode || s.CachedMediaType != astiav.MediaTypeVideo {
-		if segState != nil && segState.VideoConfigWaitSince.IsZero() {
-			segState.VideoConfigWaitSince = time.Now()
-		}
+	if segState == nil {
 		return false
 	}
 
@@ -140,34 +190,38 @@ func videoConfigReadyForStartWithFallback(segState *hlswriter.SegmentState, s *S
 		return false
 	}
 
-	waited := now.Sub(segState.VideoConfigWaitSince)
-	fallbackAfter := 6 * time.Second
-	if sc != nil && sc.SegmentDuration > 0 {
-		candidate := time.Duration(sc.SegmentDuration) * time.Second
-		if candidate > fallbackAfter {
-			fallbackAfter = candidate
-		}
-		if fallbackAfter > 20*time.Second {
-			fallbackAfter = 20 * time.Second
-		}
-	}
-
-	if waited < fallbackAfter {
+	if s == nil || !s.UseTranscode || s.CachedMediaType != astiav.MediaTypeVideo {
 		return false
 	}
 
-	uid := ""
-	if sc != nil {
-		uid = sc.StreamUID
+	waited := now.Sub(segState.VideoConfigWaitSince)
+	logAfter := 6 * time.Second
+	if sc != nil && sc.SegmentDuration > 0 {
+		candidate := time.Duration(sc.SegmentDuration) * time.Second
+		if candidate > logAfter {
+			logAfter = candidate
+		}
+		if logAfter > 20*time.Second {
+			logAfter = 20 * time.Second
+		}
 	}
-	streamIdx := -1
-	if s.InputStream != nil {
-		streamIdx = s.InputStream.Index()
+	if waited < logAfter {
+		return false
 	}
-	logging.Warnf("HLS startup: bypassing video-config gate for transcode stream (uid:%s idx:%d waited=%.1fs codec=%v)",
-		uid, streamIdx, waited.Seconds(), s.EffectiveCodecID())
-	segState.VideoConfigWaitSince = time.Time{}
-	return true
+	if segState.LastStartupWarn.IsZero() || now.Sub(segState.LastStartupWarn) >= 5*time.Second {
+		uid := ""
+		if sc != nil {
+			uid = sc.StreamUID
+		}
+		streamIdx := -1
+		if s.InputStream != nil {
+			streamIdx = s.InputStream.Index()
+		}
+		logging.Warnf("HLS startup: still waiting for strict video-config readiness (uid:%s idx:%d waited=%.1fs codec=%v)",
+			uid, streamIdx, waited.Seconds(), s.EffectiveCodecID())
+		segState.LastStartupWarn = now
+	}
+	return false
 }
 
 func audioSamplesPerFrame(codecID astiav.CodecID) int {

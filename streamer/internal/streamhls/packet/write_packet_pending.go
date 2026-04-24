@@ -55,6 +55,9 @@ func bufferPendingVideo(segState *hlswriter.SegmentState, s *StreamState, pkt *a
 	if segState == nil || s == nil || pkt == nil || s.InputStream == nil {
 		return
 	}
+	if isCorruptPacket(pkt) {
+		return
+	}
 	idx := s.InputStream.Index()
 	clone := astiav.AllocPacket()
 	if clone == nil {
@@ -145,16 +148,7 @@ func isVideoKeyPacket(pkt *astiav.Packet, s *StreamState) bool {
 		return false
 	}
 	codecID := s.EffectiveCodecID()
-	data := pkt.Data()
-	if len(data) > 0 {
-		if utils.IsKeyframeAnnexB(data, codecID) {
-			return true
-		}
-		if codecID == astiav.CodecIDH264 || codecID == astiav.CodecIDHevc {
-			return false
-		}
-	}
-	return pkt.Flags()&1 != 0
+	return utils.IsBoundaryStartPacket(pkt.Data(), codecID, pkt.Flags()&1 != 0)
 }
 
 func isVideoBoundaryStartPacket(pkt *astiav.Packet, s *StreamState) bool {
@@ -167,7 +161,12 @@ func isVideoBoundaryStartPacket(pkt *astiav.Packet, s *StreamState) bool {
 	codecID := s.EffectiveCodecID()
 	switch codecID {
 	case astiav.CodecIDH264, astiav.CodecIDHevc:
-		if packetHasParamSets(pkt.Data(), codecID, s.NALULengthSize) {
+		syncVideoParamSetStateForCodec(s, codecID)
+		if len(s.InitNALUs) > 0 {
+			s.MarkObservedVideoParamSetsFromNALUs(codecID, s.InitNALUs)
+		}
+		observeVideoParamSetsFromPacketData(s, codecID, pkt.Data())
+		if s.HasCompleteVideoParamSets(codecID) {
 			return true
 		}
 		return hasUsableCachedVideoParamPrefix(s)
@@ -220,6 +219,60 @@ func dropLeadingPendingVideoUntilBoundary(segState *hlswriter.SegmentState, stre
 		return nil
 	}
 	return list[firstKeep:]
+}
+
+func isCorruptPacket(pkt *astiav.Packet) bool {
+	return pkt != nil && pkt.Flags().Has(astiav.PacketFlagCorrupt)
+}
+
+func dropCorruptPendingVideo(segState *hlswriter.SegmentState, streamIdx int, list []*astiav.Packet) []*astiav.Packet {
+	if segState == nil || len(list) == 0 {
+		return list
+	}
+
+	var ts []time.Time
+	if segState.PendingVideoAt != nil {
+		ts = segState.PendingVideoAt[streamIdx]
+	}
+	var sigs []string
+	if segState.PendingVideoSignature != nil {
+		sigs = segState.PendingVideoSignature[streamIdx]
+	}
+
+	kept := make([]*astiav.Packet, 0, len(list))
+	keptTS := make([]time.Time, 0, len(list))
+	keptSigs := make([]string, 0, len(list))
+	for i, pkt := range list {
+		if isCorruptPacket(pkt) {
+			pkt.Unref()
+			pkt.Free()
+			continue
+		}
+		kept = append(kept, pkt)
+		if len(ts) > i {
+			keptTS = append(keptTS, ts[i])
+		}
+		if len(sigs) > i {
+			keptSigs = append(keptSigs, sigs[i])
+		}
+	}
+
+	if segState.PendingVideoAt != nil {
+		if len(keptTS) == 0 {
+			segState.PendingVideoAt[streamIdx] = nil
+		} else {
+			segState.PendingVideoAt[streamIdx] = keptTS
+		}
+	}
+	if segState.PendingVideoSignature != nil {
+		if len(keptSigs) == 0 {
+			segState.PendingVideoSignature[streamIdx] = nil
+		} else {
+			segState.PendingVideoSignature[streamIdx] = keptSigs
+		}
+	}
+
+	return kept
 }
 
 func isTransitionPendingVideoStartPacket(segState *hlswriter.SegmentState, s *StreamState, pkt *astiav.Packet) bool {
@@ -401,26 +454,7 @@ func prependVideoParamSetsIfNeeded(pkt *astiav.Packet, s *StreamState, segState 
 	if codecID != astiav.CodecIDH264 && codecID != astiav.CodecIDHevc {
 		return nil, false
 	}
-	if s.LastVideoParamSetCodecID != 0 && s.LastVideoParamSetCodecID != codecID {
-		return nil, false
-	}
-	w, h := 0, 0
-	profile := astiav.ProfileUnknown
-	if s.InputStream != nil && s.InputStream.CodecParameters() != nil {
-		w = s.InputStream.CodecParameters().Width()
-		h = s.InputStream.CodecParameters().Height()
-		profile = s.InputStream.CodecParameters().Profile()
-	}
-	if s.LastVideoParamSetProfile == astiav.ProfileUnknown && profile != astiav.ProfileUnknown {
-		return nil, false
-	}
-	if s.LastVideoParamSetProfile != astiav.ProfileUnknown && profile != astiav.ProfileUnknown && s.LastVideoParamSetProfile != profile {
-		return nil, false
-	}
-	if s.LastVideoParamSetWidth > 0 && w > 0 && s.LastVideoParamSetWidth != w {
-		return nil, false
-	}
-	if s.LastVideoParamSetHeight > 0 && h > 0 && s.LastVideoParamSetHeight != h {
+	if !hasUsableCachedVideoParamPrefix(s) {
 		return nil, false
 	}
 	data := pkt.Data()
@@ -469,6 +503,10 @@ func hasUsableCachedVideoParamPrefix(s *StreamState) bool {
 	if codecID != astiav.CodecIDH264 && codecID != astiav.CodecIDHevc {
 		return false
 	}
+	syncVideoParamSetStateForCodec(s, codecID)
+	if !s.HasCompleteVideoParamSets(codecID) {
+		return false
+	}
 	if s.LastVideoParamSetCodecID != 0 && s.LastVideoParamSetCodecID != codecID {
 		return false
 	}
@@ -494,23 +532,113 @@ func hasUsableCachedVideoParamPrefix(s *StreamState) bool {
 	return true
 }
 
-func normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts int64, isVideo bool) (int64, int64) {
-	if curDts < 0 || curDts <= lastDts {
+func normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts int64, isVideo bool, expectedDelta int64) (int64, int64) {
+	_ = expectedDelta
+	if curDts <= lastDts {
+		// Keep mux timeline strictly monotonic but avoid aggressive frame-step forcing
+		// that can over-correct valid VFR/irregular packet cadence.
 		curDts = lastDts + 1
-	}
-	if curPts < 0 {
-		curPts = curDts
 	}
 	if curPts < curDts {
 		curPts = curDts
 	}
-	if !isVideo && curPts <= lastPts {
-		curPts = lastPts + 1
-		if curDts > curPts {
-			curDts = curPts
+	if isVideo {
+		if minPts := lastPts + 1; curPts < minPts {
+			curPts = minPts
 		}
+		if curPts < curDts {
+			curPts = curDts
+		}
+		return curPts, curDts
+	}
+	if minPts := lastPts + 1; curPts < minPts {
+		curPts = minPts
+	}
+	if curDts > curPts {
+		curDts = curPts
 	}
 	return curPts, curDts
+}
+
+func resolveMuxerTimestampFloor(segState *hlswriter.SegmentState, outIdx, streamIdx int) (int64, int64, bool) {
+	if segState == nil {
+		return 0, 0, false
+	}
+
+	lastPts := int64(0)
+	lastDts := int64(0)
+	hadLast := false
+
+	if segState.LastMuxerDts != nil {
+		if v, ok := segState.LastMuxerDts[outIdx]; ok {
+			lastDts = v
+			hadLast = true
+		}
+	}
+	if segState.LastMuxerPts != nil {
+		if v, ok := segState.LastMuxerPts[outIdx]; ok {
+			lastPts = v
+			hadLast = true
+		}
+	}
+
+	if segState.LastGlobalMuxerDts != nil {
+		if v, ok := segState.LastGlobalMuxerDts[streamIdx]; ok {
+			if !hadLast || v > lastDts {
+				lastDts = v
+			}
+			hadLast = true
+		}
+	}
+	if segState.LastGlobalMuxerPts != nil {
+		if v, ok := segState.LastGlobalMuxerPts[streamIdx]; ok {
+			if !hadLast || v > lastPts {
+				lastPts = v
+			}
+			hadLast = true
+		}
+	}
+
+	if !hadLast {
+		return 0, 0, false
+	}
+	if lastPts < lastDts {
+		lastPts = lastDts
+	}
+	return lastPts, lastDts, true
+}
+
+func convertExpectedDeltaToTimeBase(delta int64, srcTB, dstTB astiav.Rational) int64 {
+	if delta <= 0 {
+		return 0
+	}
+	srcNum := int64(srcTB.Num())
+	srcDen := int64(srcTB.Den())
+	dstNum := int64(dstTB.Num())
+	dstDen := int64(dstTB.Den())
+	if srcNum <= 0 || srcDen <= 0 || dstNum <= 0 || dstDen <= 0 {
+		return delta
+	}
+
+	seconds := float64(delta) * float64(srcNum) / float64(srcDen)
+	if seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return delta
+	}
+	converted := int64(math.Round(seconds * float64(dstDen) / float64(dstNum)))
+	if converted < 1 {
+		return 1
+	}
+	return converted
+}
+
+func maybeEscalateTimestampCorrectionBurst(segState *hlswriter.SegmentState, sc *config.StreamConfig) {
+	_ = sc
+	if segState == nil || (segState.SegmentVideoTSCorrections < video_ts_correction_burst_limit &&
+		segState.SegmentAudioTSCorrections < audio_ts_correction_burst_limit) {
+		return
+	}
+	// Intentionally no discontinuity/reconnect escalation here:
+	// correction bursts are expected on missing-TS and mixed-cadence sources.
 }
 
 func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hlswriter.SegmentState, sc *config.StreamConfig, isVideo bool) {
@@ -541,7 +669,10 @@ func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hlswriter.
 	if srcTB.Num() == 0 && srcTB.Den() == 0 {
 		srcTB = astiav.NewRational(1, 90000)
 	}
-	pktToWrite.RescaleTs(srcTB, outStream.TimeBase())
+	srcExpectedDelta := expectedDeltaForPacket(pkt, s, int64(srcTB.Num()), int64(srcTB.Den()))
+	muxTB := outStream.TimeBase()
+	muxExpectedDelta := convertExpectedDeltaToTimeBase(srcExpectedDelta, srcTB, muxTB)
+	pktToWrite.RescaleTs(srcTB, muxTB)
 	pktToWrite.SetPos(-1)
 
 	ctx := segState.Ctx
@@ -555,26 +686,35 @@ func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hlswriter.
 	if segState.LastMuxerPts == nil {
 		segState.LastMuxerPts = make(map[int]int64)
 	}
-	lastDts := segState.LastMuxerDts[outIdx]
-	lastPts := segState.LastMuxerPts[outIdx]
+	if segState.LastGlobalMuxerDts == nil {
+		segState.LastGlobalMuxerDts = make(map[int]int64)
+	}
+	if segState.LastGlobalMuxerPts == nil {
+		segState.LastGlobalMuxerPts = make(map[int]int64)
+	}
+	streamIdx := s.InputStream.Index()
+	lastPts, lastDts, hadLast := resolveMuxerTimestampFloor(segState, outIdx, streamIdx)
 	curDts := pktToWrite.Dts()
 	curPts := pktToWrite.Pts()
 	origMuxDts := curDts
 	origMuxPts := curPts
-	curPts, curDts = normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts, isVideo)
+	curPts, curDts = normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts, isVideo, muxExpectedDelta)
 	pktToWrite.SetDts(curDts)
 	pktToWrite.SetPts(curPts)
-	if lastDts != 0 || lastPts != 0 {
+	if hadLast {
 		if curDts != origMuxDts || curPts != origMuxPts {
 			if isVideo {
 				segState.SegmentVideoTSCorrections++
 			} else {
 				segState.SegmentAudioTSCorrections++
 			}
+			maybeEscalateTimestampCorrectionBurst(segState, sc)
 		}
 	}
 	segState.LastMuxerDts[outIdx] = curDts
 	segState.LastMuxerPts[outIdx] = curPts
+	segState.LastGlobalMuxerDts[streamIdx] = curDts
+	segState.LastGlobalMuxerPts[streamIdx] = curPts
 	logPts := curPts
 	logDts := curDts
 	recordFirstVideo := false
@@ -773,9 +913,28 @@ func flushPendingVideo(segState *hlswriter.SegmentState, streams map[int]*Stream
 			}
 			continue
 		}
-		if segState.SegmentTransitionAudioSwitch || segState.SegmentEndedByAudioSwitch {
+		list = dropCorruptPendingVideo(segState, idx, list)
+		if len(list) == 0 {
+			continue
+		}
+		segState.PendingVideo[idx] = list
+		needBoundary := segState.SegmentVideoPkts == 0 || segState.SegmentTransitionAudioSwitch || segState.SegmentEndedByAudioSwitch
+		if needBoundary {
 			list = dropLeadingPendingVideoUntilBoundary(segState, idx, ss, list)
 			if len(list) == 0 {
+				continue
+			}
+			segState.PendingVideo[idx] = list
+		}
+		if segState.SegmentVideoPkts == 0 {
+			first := list[0]
+			if first == nil || !videoConfigReadyForStart(segState, ss, first) {
+				for _, pkt := range list {
+					if pkt != nil {
+						pkt.Unref()
+						pkt.Free()
+					}
+				}
 				continue
 			}
 		}

@@ -9,6 +9,8 @@ const (
 
 	reconnectBackoffBase = 500 * time.Millisecond
 	reconnectBackoffMax  = time.Hour
+
+	reconnectTimeoutReconnectCooldown = 2 * time.Minute
 )
 
 // reconnectController keeps reconnect burst state for a single StreamRunner.
@@ -17,6 +19,7 @@ type reconnectController struct {
 	rapidStreak   int
 	lastFailure   time.Time
 	lastReconnect time.Time
+	lastTimeoutReconnect time.Time
 }
 
 func newReconnectController() reconnectController {
@@ -27,6 +30,7 @@ func (c *reconnectController) reset() {
 	c.attempt = 0
 	c.rapidStreak = 0
 	c.lastFailure = time.Time{}
+	c.lastTimeoutReconnect = time.Time{}
 }
 
 func (c *reconnectController) markHealthy() {
@@ -67,6 +71,17 @@ func (c *reconnectController) markReconnectSuccess(now time.Time) {
 
 func (c *reconnectController) shouldHardReconnect() bool {
 	return c.rapidStreak >= reconnectHardRapidStreak
+}
+
+func (c *reconnectController) shouldSuppressTimeoutReconnect(now time.Time) bool {
+	if c.lastTimeoutReconnect.IsZero() {
+		return false
+	}
+	return now.Sub(c.lastTimeoutReconnect) < reconnectTimeoutReconnectCooldown
+}
+
+func (c *reconnectController) markTimeoutReconnect(now time.Time) {
+	c.lastTimeoutReconnect = now
 }
 
 func (c *reconnectController) attemptCount() int {

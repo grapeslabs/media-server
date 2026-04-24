@@ -12,6 +12,8 @@ const (
 	stablePendingTransitionAudioRunThreshold = 3
 	stablePendingTransitionAudioMinDuration  = 500 * time.Millisecond
 	audioCodecSwitchRollbackWindow           = 3 * time.Second
+	audioCodecSwitchRollbackDetectWindow     = 30 * time.Second
+	audioCodecFlapSuppressWindow             = 45 * time.Second
 )
 
 // MarkAudioCodecSwitchTransition tracks audio codec switches for transition-aware
@@ -36,7 +38,7 @@ func markAudioCodecSwitchTransition(segState *hlswriter.SegmentState, streamIdx 
 		segState.LastAudioCodecSwitchFrom == toCodec &&
 		segState.LastAudioCodecSwitchTo == fromCodec &&
 		!segState.LastAudioCodecSwitchAt.IsZero() &&
-		now.Sub(segState.LastAudioCodecSwitchAt) <= audioCodecSwitchRollbackWindow
+		now.Sub(segState.LastAudioCodecSwitchAt) <= audioCodecSwitchRollbackDetectWindow
 
 	segState.AudioTransitionTargetAudioSignature = ""
 	segState.AudioTransitionTargetVideoSignature = ""
@@ -49,6 +51,9 @@ func markAudioCodecSwitchTransition(segState *hlswriter.SegmentState, streamIdx 
 
 	segState.PendingAudioSwitchTransition = true
 	segState.PendingAudioSwitchRollback = rollback
+	if rollback {
+		segState.AudioCodecFlapSuppressUntil = now.Add(audioCodecFlapSuppressWindow)
+	}
 	segState.LastAudioCodecSwitchAt = now
 	segState.LastAudioCodecSwitchStream = streamIdx
 	segState.LastAudioCodecSwitchFrom = fromCodec

@@ -53,6 +53,9 @@ func handleWritePacketStartupPhase(
 	}
 
 	if isVideo && segState.WaitingForAudioSync {
+		if isCorruptPacket(pkt) {
+			return true, hasAudio, forceStartup, startupWaited
+		}
 		bufferPendingVideo(segState, s, pkt)
 		if tryStartSegmentWithAudioSync(r, segState, streams, sc) {
 			return true, hasAudio, forceStartup, startupWaited

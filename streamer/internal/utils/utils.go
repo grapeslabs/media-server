@@ -186,7 +186,7 @@ func isAnnexBForCodec(b []byte, codecID astiav.CodecID) bool {
 		return typ > 0 && typ < 24
 	case astiav.CodecIDHevc:
 		typ := (h >> 1) & 0x3F
-		return typ > 0 && typ < 64
+		return typ < 64
 	default:
 		return HasAnnexBStartCode(b)
 	}
@@ -205,7 +205,7 @@ func isValidNALUHeader(n []byte, codecID astiav.CodecID) bool {
 		return typ > 0 && typ < 24
 	case astiav.CodecIDHevc:
 		typ := (n[0] >> 1) & 0x3F
-		return typ > 0 && typ < 64
+		return typ < 64
 	default:
 		return true
 	}
@@ -223,6 +223,18 @@ func nalusValidForCodec(nalus [][]byte, codecID astiav.CodecID) bool {
 	return true
 }
 
+func splitLengthPrefixedNALUsWithCandidateSizes(b []byte, sizes []int, codecID astiav.CodecID) [][]byte {
+	for _, size := range sizes {
+		if size < 1 || size > 4 {
+			continue
+		}
+		if nalus := SplitLengthPrefixedNALUsWithSize(b, size); nalusValidForCodec(nalus, codecID) {
+			return nalus
+		}
+	}
+	return nil
+}
+
 // splits NALUs using codec-aware detection between Annex-B and length-prefixed.
 func SplitNALUsForCodec(b []byte, lengthSize int, codecID astiav.CodecID) [][]byte {
 	if isAnnexBForCodec(b, codecID) {
@@ -235,8 +247,24 @@ func SplitNALUsForCodec(b []byte, lengthSize int, codecID astiav.CodecID) [][]by
 			return nalus
 		}
 	}
-	if nalus := SplitLengthPrefixedNALUs(b); nalusValidForCodec(nalus, codecID) {
-		return nalus
+
+	// For AVC/HEVC with unknown length size, probing 1-byte lengths is unsafe:
+	// raw single NAL units often start with small values and can be falsely split.
+	switch codecID {
+	case astiav.CodecIDH264, astiav.CodecIDHevc:
+		if nalus := splitLengthPrefixedNALUsWithCandidateSizes(b, []int{4, 2}, codecID); len(nalus) > 0 {
+			return nalus
+		}
+	default:
+		if nalus := SplitLengthPrefixedNALUs(b); nalusValidForCodec(nalus, codecID) {
+			return nalus
+		}
+	}
+
+	// RTP depacketizers can provide a single raw NALU without Annex-B/length prefix.
+	// Treat it as one unit instead of dropping a valid packet.
+	if isValidNALUHeader(b, codecID) {
+		return [][]byte{b}
 	}
 	return nil
 }
@@ -265,7 +293,7 @@ func H265LengthSize(extra []byte) int {
 	return size
 }
 
-// returns true if the Annex-B data contains a keyframe (IDR).
+// returns true if the bitstream contains a random-access frame.
 func IsKeyframeAnnexB(data []byte, codecID astiav.CodecID) bool {
 	if len(data) == 0 {
 		return false
@@ -282,12 +310,59 @@ func IsKeyframeAnnexB(data []byte, codecID astiav.CodecID) bool {
 			}
 		case astiav.CodecIDHevc:
 			typ := (n[0] >> 1) & 0x3F
-			if typ == 19 || typ == 20 {
+			// HEVC IRAP (random access) pictures:
+			// BLA_W_LP(16), BLA_W_RADL(17), BLA_N_LP(18),
+			// IDR_W_RADL(19), IDR_N_LP(20), CRA_NUT(21),
+			// RSV_IRAP_VCL22(22), RSV_IRAP_VCL23(23).
+			if typ >= 16 && typ <= 23 {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// IsIndependentKeyframeAnnexB returns true when the bitstream carries a
+// decoder-safe random-access picture for starting a new decode chain.
+// For HEVC this excludes CRA/RSV IRAP to avoid opening a new chain on frames
+// that can still reference pictures from the previous GOP.
+func IsIndependentKeyframeAnnexB(data []byte, codecID astiav.CodecID) bool {
+	if len(data) == 0 {
+		return false
+	}
+	nalus := SplitNALUsForCodec(data, 0, codecID)
+	for _, n := range nalus {
+		if len(n) == 0 {
+			continue
+		}
+		switch codecID {
+		case astiav.CodecIDH264:
+			if n[0]&0x1F == 5 {
+				return true
+			}
+		case astiav.CodecIDHevc:
+			typ := (n[0] >> 1) & 0x3F
+			// BLA_W_LP(16), BLA_W_RADL(17), BLA_N_LP(18),
+			// IDR_W_RADL(19), IDR_N_LP(20).
+			if typ >= 16 && typ <= 20 {
+				return true
+			}
+		default:
+			return IsKeyframeAnnexB(data, codecID)
+		}
+	}
+	return false
+}
+
+// IsBoundaryStartPacket reports whether a packet can start a new decode chain
+// at ingest/hls boundaries.
+func IsBoundaryStartPacket(data []byte, codecID astiav.CodecID, containerKey bool) bool {
+	switch codecID {
+	case astiav.CodecIDH264, astiav.CodecIDHevc:
+		return IsIndependentKeyframeAnnexB(data, codecID)
+	default:
+		return IsKeyframeAnnexB(data, codecID) || containerKey
+	}
 }
 
 // calculates the RTP timestamp from PTS and timebase.

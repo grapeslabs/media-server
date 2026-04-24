@@ -155,9 +155,6 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 	if runner.IFC != nil {
 		runtimeContainer.registerFormatContextRunner(runner.IFC, runner)
 	}
-	if runner.ActiveRTSPTransport != "" {
-		runner.PreferredRTSPTransport = runner.ActiveRTSPTransport
-	}
 	runner.HLSWriterProgressNs.Store(time.Now().UnixNano())
 
 	go runner.hlsWriter()

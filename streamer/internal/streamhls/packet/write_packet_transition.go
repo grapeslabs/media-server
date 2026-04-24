@@ -298,6 +298,13 @@ func activeVideoFormatChangeTrackingEnabled(segState *hlswriter.SegmentState, s 
 	return true
 }
 
+func videoSignaturesDifferentForTransition(outSignature, inSignature string) bool {
+	if outSignature == "" || inSignature == "" {
+		return false
+	}
+	return !hlswriter.VideoSignaturesEquivalent(outSignature, inSignature)
+}
+
 func videoActiveSegmentInputSignature(s *StreamState) string {
 	if s == nil || s.InputStream == nil || s.InputStream.CodecParameters() == nil {
 		return ""
@@ -627,6 +634,32 @@ func audioConfigReady(segState *hlswriter.SegmentState, streams map[int]*StreamS
 		}
 	}
 	return true
+}
+
+func suppressRollbackCodecFlap(segState *hlswriter.SegmentState, s *StreamState, expectedCodec, observedCodec astiav.CodecID) bool {
+	if segState == nil || s == nil || s.InputStream == nil {
+		return false
+	}
+	if !segState.PendingAudioSwitchTransition &&
+		!segState.SegmentTransitionAudioSwitch &&
+		!segState.SegmentEndedByAudioSwitch {
+		return false
+	}
+	if segState.LastAudioCodecSwitchStream != s.InputStream.Index() {
+		return false
+	}
+	// During an active audio-switch transition, suppress immediate reverse
+	// codec flaps (AAC<->MP2 oscillation) so we do not re-arm discontinuity
+	// every few packets before the transition settles.
+	return segState.LastAudioCodecSwitchTo == expectedCodec &&
+		segState.LastAudioCodecSwitchFrom == observedCodec
+}
+
+func isAudioCodecFlapSuppressed(segState *hlswriter.SegmentState, now time.Time) bool {
+	if segState == nil || segState.AudioCodecFlapSuppressUntil.IsZero() {
+		return false
+	}
+	return now.Before(segState.AudioCodecFlapSuppressUntil)
 }
 
 func observedAudioCodecFromPacket(expected astiav.CodecID, data []byte) astiav.CodecID {
