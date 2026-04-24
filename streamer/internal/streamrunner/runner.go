@@ -53,11 +53,15 @@ func (r *StreamRunner) Run() error {
 	defer func() {
 		pkt.Unref()
 		pkt.Free()
+		if r.RTSPStop != nil {
+			close(r.RTSPStop)
+		}
 		close(r.HLSStop)
 	}()
 
 	r.setState(StateRunning)
 	supervisor := newReconnectSupervisor(r, &inputPacer, sanitizedInputURL)
+	lastSuccessfulReadAt := time.Now()
 
 readLoop:
 	for {
@@ -80,6 +84,7 @@ readLoop:
 			) {
 				goto flush
 			}
+			lastSuccessfulReadAt = time.Now()
 			continue readLoop
 		}
 
@@ -94,16 +99,24 @@ readLoop:
 			) {
 				goto flush
 			}
+			lastSuccessfulReadAt = time.Now()
 			continue readLoop
 		}
 
 		if err := r.IFC.ReadFrame(pkt); err != nil {
 			pkt.Unref()
-			if streamio.ShouldSwitchRTSPToUDP(r.ActiveRTSPTransport, err) && streamio.NormalizeRTSPTransport(r.PreferredRTSPTransport) != "udp" {
-				r.PreferredRTSPTransport = "udp"
-				logging.Warnf("switching RTSP reconnect preference to UDP after TCP read timeout (uid:%s)", r.SC.StreamUID)
+			if errors.Is(err, astiav.ErrEagain) {
+				continue readLoop
 			}
-			logging.Warnf("ReadFrame failed (uid:%s): %v - attempting reconnect", r.SC.StreamUID, err)
+			idle := time.Since(lastSuccessfulReadAt)
+			logging.Warnf(
+				"ReadFrame failed (uid:%s): %v idle=%.3fs active_transport=%s preferred_transport=%s - attempting reconnect",
+				r.SC.StreamUID,
+				err,
+				idle.Seconds(),
+				reconnectTransportLabel(r.ActiveRTSPTransport),
+				reconnectTransportLabel(r.PreferredRTSPTransport),
+			)
 			if !supervisor.performReconnect(
 				"read-frame-failure",
 				err.Error(),
@@ -114,15 +127,19 @@ readLoop:
 			) {
 				goto flush
 			}
+			lastSuccessfulReadAt = time.Now()
 			continue readLoop
 		}
+		lastSuccessfulReadAt = time.Now()
 
-		r.StreamsMu.RLock()
-		s, ok := r.Streams[pkt.StreamIndex()]
-		r.StreamsMu.RUnlock()
-		if !ok || s == nil {
+		s, dropPacket, reconnectReason := r.lookupOrRecoverStreamState(pkt.StreamIndex(), time.Now())
+		if reconnectReason != "" {
 			pkt.Unref()
-			r.RequestInputReconnect(fmt.Sprintf("unknown stream index: %d", pkt.StreamIndex()))
+			r.RequestInputReconnect(reconnectReason)
+			continue
+		}
+		if dropPacket || s == nil {
+			pkt.Unref()
 			continue
 		}
 		if delay := inputPacer.delayForPacket(pkt, s, time.Now()); delay > 0 {
@@ -145,9 +162,27 @@ readLoop:
 		}
 		r.StreamsMu.Unlock()
 		if s == nil {
-			pkt.Unref()
-			r.RequestInputReconnect(fmt.Sprintf("unknown stream index: %d", pkt.StreamIndex()))
-			continue
+			s, dropPacket, reconnectReason = r.lookupOrRecoverStreamState(pkt.StreamIndex(), time.Now())
+			if reconnectReason != "" {
+				pkt.Unref()
+				r.RequestInputReconnect(reconnectReason)
+				continue
+			}
+			if dropPacket || s == nil {
+				pkt.Unref()
+				continue
+			}
+
+			r.StreamsMu.Lock()
+			s = r.Streams[pkt.StreamIndex()]
+			if s != nil {
+				changed, pending, oldMedia, oldCodec, newMedia, newCodec = streamhls.RefreshStreamStateFromInput(s)
+			}
+			r.StreamsMu.Unlock()
+			if s == nil {
+				pkt.Unref()
+				continue
+			}
 		}
 
 		if changed {
@@ -203,29 +238,11 @@ readLoop:
 			continue
 		}
 
-		cb := func(processed *astiav.Packet) error {
-			for _, h := range r.Handlers {
-				clone := astiav.AllocPacket()
-				if clone == nil {
-					return errors.New("alloc clone failed")
-				}
-				if err := clone.Ref(processed); err != nil {
-					clone.Unref()
-					clone.Free()
-					return err
-				}
-				h.HandlePacket(clone, s, r)
-				clone.Unref()
-				clone.Free()
-			}
-			return nil
-		}
-
 		var err error
 		if s.BSFCtx != nil {
 			err = filterBitStream(pkt, s, r.SegState, r.SC, r)
 		} else {
-			err = cb(pkt)
+			err = dispatchFilteredPacket(pkt, s, r.SegState, r)
 		}
 
 		if err != nil {
@@ -240,7 +257,7 @@ readLoop:
 				func() {
 					r.withHLSWriteLock(func() {
 						if r.SegState != nil {
-							closeOrAbortSegment(r.SegState, r.SC)
+							finalizeOrAbortSegment(r.SegState, r.SC, false)
 						}
 					})
 					for _, h := range r.Handlers {
@@ -250,6 +267,7 @@ readLoop:
 			) {
 				goto flush
 			}
+			lastSuccessfulReadAt = time.Now()
 			continue readLoop
 		}
 
@@ -261,4 +279,12 @@ flush:
 	r.CleanupStreamRunnerResources()
 	logging.Infof("stream stopped cleanly (uid: %s)", r.SC.StreamUID)
 	return nil
+}
+
+func reconnectTransportLabel(raw string) string {
+	normalized := streamio.NormalizeRTSPTransport(raw)
+	if normalized != "" {
+		return normalized
+	}
+	return "none"
 }

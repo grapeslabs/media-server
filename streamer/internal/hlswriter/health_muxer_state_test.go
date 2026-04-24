@@ -144,6 +144,12 @@ func TestMarkCorruptInputPacketTriggersReconnect(t *testing.T) {
 	if !strings.Contains(state.NeedInputReconnectInfo, "repeated corrupt input packets") {
 		t.Fatalf("unexpected reconnect reason: %q", state.NeedInputReconnectInfo)
 	}
+	if !strings.Contains(state.NeedInputReconnectInfo, "severity=low") {
+		t.Fatalf("reconnect reason must include low severity, got: %q", state.NeedInputReconnectInfo)
+	}
+	if !strings.Contains(state.NeedInputReconnectInfo, "8/15s") {
+		t.Fatalf("reconnect reason must include low threshold 8/15s, got: %q", state.NeedInputReconnectInfo)
+	}
 }
 
 func TestForceCloseSegmentResetsRuntimeAndRemovesTmp(t *testing.T) {
@@ -169,20 +175,26 @@ func TestForceCloseSegmentResetsRuntimeAndRemovesTmp(t *testing.T) {
 	}()
 
 	state := &SegmentState{
-		Ctx:              ctx,
-		File:             f,
-		TmpPath:          tmpPath,
-		BytesWritten:     128,
-		SegmentStartTime: time.Now().Add(-time.Second),
-		LastWriteTime:    time.Now().Add(-500 * time.Millisecond),
-		StreamMap:        map[int]*astiav.Stream{0: nil},
-		OutStreamMedia:   map[int]astiav.MediaType{0: astiav.MediaTypeVideo},
-		LastPtsUnits:     map[int]int64{0: 42},
-		LastMuxerDts:     map[int]int64{0: 40},
-		LastMuxerPts:     map[int]int64{0: 41},
-		LastParamHash:    map[int]uint64{0: 123},
-		SegmentVideoPkts: 3,
-		SegmentAudioPkts: 2,
+		Ctx:                             ctx,
+		File:                            f,
+		TmpPath:                         tmpPath,
+		BytesWritten:                    128,
+		SegmentStartTime:                time.Now().Add(-time.Second),
+		LastWriteTime:                   time.Now().Add(-500 * time.Millisecond),
+		StreamMap:                       map[int]*astiav.Stream{0: nil},
+		OutStreamMedia:                  map[int]astiav.MediaType{0: astiav.MediaTypeVideo},
+		LastPtsUnits:                    map[int]int64{0: 42},
+		LastMuxerDts:                    map[int]int64{0: 40},
+		LastMuxerPts:                    map[int]int64{0: 41},
+		LastGlobalMuxerDts:              map[int]int64{0: 140},
+		LastGlobalMuxerPts:              map[int]int64{0: 141},
+		LastParamHash:                   map[int]uint64{0: 123},
+		SegmentVideoPkts:                3,
+		SegmentAudioPkts:                2,
+		TransitionDropStreak:            2,
+		TransitionDropSince:             time.Now().Add(-4 * time.Second),
+		LastTransitionDropAt:            time.Now().Add(-time.Second),
+		LastTSCorrectionDiscontinuityAt: time.Now(),
 	}
 
 	ForceCloseSegment(state, &config.StreamConfig{StreamUID: "uid_force_close"}, "watchdog-test")
@@ -206,6 +218,9 @@ func TestForceCloseSegmentResetsRuntimeAndRemovesTmp(t *testing.T) {
 	if state.LastPtsUnits != nil || state.LastMuxerDts != nil || state.LastMuxerPts != nil || state.LastParamHash != nil {
 		t.Fatalf("muxer state maps must be cleared")
 	}
+	if state.LastGlobalMuxerDts != nil || state.LastGlobalMuxerPts != nil {
+		t.Fatalf("global muxer state maps must be cleared")
+	}
 	if state.BytesWritten != 0 {
 		t.Fatalf("BytesWritten = %d, want 0", state.BytesWritten)
 	}
@@ -217,6 +232,12 @@ func TestForceCloseSegmentResetsRuntimeAndRemovesTmp(t *testing.T) {
 	}
 	if !strings.Contains(state.NeedInputReconnectInfo, "watchdog-test") {
 		t.Fatalf("NeedInputReconnectInfo = %q, want watchdog reason", state.NeedInputReconnectInfo)
+	}
+	if state.TransitionDropStreak != 0 || !state.TransitionDropSince.IsZero() || !state.LastTransitionDropAt.IsZero() {
+		t.Fatalf("transition-drop tracking must be reset")
+	}
+	if !state.LastTSCorrectionDiscontinuityAt.IsZero() {
+		t.Fatalf("correction-burst tracking must be reset")
 	}
 }
 

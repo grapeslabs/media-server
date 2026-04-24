@@ -12,6 +12,8 @@ const (
 	stablePendingTransitionAudioRunThreshold = 3
 	stablePendingTransitionAudioMinDuration  = 500 * time.Millisecond
 	audioCodecSwitchRollbackWindow           = 3 * time.Second
+	audioCodecSwitchRollbackDetectWindow     = 30 * time.Second
+	audioCodecFlapSuppressWindow             = 45 * time.Second
 )
 
 // MarkAudioCodecSwitchTransition tracks audio codec switches for transition-aware
@@ -36,7 +38,7 @@ func markAudioCodecSwitchTransition(segState *hlswriter.SegmentState, streamIdx 
 		segState.LastAudioCodecSwitchFrom == toCodec &&
 		segState.LastAudioCodecSwitchTo == fromCodec &&
 		!segState.LastAudioCodecSwitchAt.IsZero() &&
-		now.Sub(segState.LastAudioCodecSwitchAt) <= audioCodecSwitchRollbackWindow
+		now.Sub(segState.LastAudioCodecSwitchAt) <= audioCodecSwitchRollbackDetectWindow
 
 	segState.AudioTransitionTargetAudioSignature = ""
 	segState.AudioTransitionTargetVideoSignature = ""
@@ -49,6 +51,9 @@ func markAudioCodecSwitchTransition(segState *hlswriter.SegmentState, streamIdx 
 
 	segState.PendingAudioSwitchTransition = true
 	segState.PendingAudioSwitchRollback = rollback
+	if rollback {
+		segState.AudioCodecFlapSuppressUntil = now.Add(audioCodecFlapSuppressWindow)
+	}
 	segState.LastAudioCodecSwitchAt = now
 	segState.LastAudioCodecSwitchStream = streamIdx
 	segState.LastAudioCodecSwitchFrom = fromCodec
@@ -103,6 +108,64 @@ func firstStablePendingTransitionAudioIndex(segState *hlswriter.SegmentState, s 
 	}
 
 	return 0, false
+}
+
+func lastPendingTransitionAudioRunIndex(segState *hlswriter.SegmentState, s *StreamState, list []*astiav.Packet, requireMinDuration bool) (int, bool) {
+	if segState == nil || s == nil || len(list) == 0 {
+		return 0, false
+	}
+
+	tb := s.CachedTimeBase
+	if s.InputStream != nil && segState.PendingAudioTB != nil {
+		if v, ok := segState.PendingAudioTB[s.InputStream.Index()]; ok {
+			tb = v
+		}
+	}
+	num := int64(tb.Num())
+	den := int64(tb.Den())
+	if num == 0 && den == 0 {
+		num = 1
+		den = 90000
+	}
+	if den == 0 {
+		den = 1
+	}
+
+	run := 0
+	start := 0
+	runDuration := time.Duration(0)
+	lastStart := -1
+	for i, pkt := range list {
+		if pkt == nil || !isTransitionAudioPacketValid(segState, s, pkt) {
+			run = 0
+			runDuration = 0
+			continue
+		}
+		if run == 0 {
+			start = i
+			runDuration = 0
+		}
+		run++
+		units := pkt.Duration()
+		if units <= 0 {
+			units = expectedDeltaForPacket(pkt, s, num, den)
+		}
+		if units > 0 {
+			runDuration += time.Duration(float64(units) * float64(num) / float64(den) * float64(time.Second))
+		}
+		if run >= stablePendingTransitionAudioRunThreshold && (!requireMinDuration || runDuration >= stablePendingTransitionAudioMinDuration) {
+			lastStart = start
+		}
+	}
+
+	if lastStart < 0 {
+		return 0, false
+	}
+	return lastStart, true
+}
+
+func lastStablePendingTransitionAudioIndex(segState *hlswriter.SegmentState, s *StreamState, list []*astiav.Packet) (int, bool) {
+	return lastPendingTransitionAudioRunIndex(segState, s, list, true)
 }
 
 func preparePendingTransitionAudioForStart(segState *hlswriter.SegmentState, streams map[int]*StreamState) bool {

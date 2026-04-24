@@ -50,28 +50,33 @@ func TestClearStartSegmentFailure(t *testing.T) {
 	}
 }
 
-func TestTryStartSegmentWithAudioSyncAllowsZeroPendingKeyPTS(t *testing.T) {
+func TestTryStartSegmentWithAudioSyncStartupGateRequiresBoundaryPendingVideo(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
 		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
 	})
 	defer fc.Free()
 
+	videoIdx := -1
 	audioIdx := -1
 	for idx, ss := range streams {
-		if ss != nil && ss.CachedMediaType == astiav.MediaTypeAudio {
+		if ss == nil {
+			continue
+		}
+		switch ss.CachedMediaType {
+		case astiav.MediaTypeVideo:
+			videoIdx = idx
+		case astiav.MediaTypeAudio:
 			audioIdx = idx
-			break
 		}
 	}
-	if audioIdx < 0 {
-		t.Fatalf("audio stream not found")
+	if videoIdx < 0 || audioIdx < 0 {
+		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
 	}
 
-	audioPkt := astiav.AllocPacket()
-	if audioPkt == nil {
-		t.Fatalf("AllocPacket() returned nil")
-	}
+	streams[videoIdx].AdvanceIngestReadinessOnVideoPacket(true)
+
+	audioPkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
 	audioPkt.SetPts(0)
 	audioPkt.SetDts(0)
 	audioPkt.SetDuration(1920)
@@ -87,6 +92,7 @@ func TestTryStartSegmentWithAudioSyncAllowsZeroPendingKeyPTS(t *testing.T) {
 			audioIdx: streams[audioIdx].CachedTimeBase,
 		},
 	}
+	defer releasePendingPackets(segState)
 	defer hlswriter.AbortCurrentSegment(segState)
 
 	sc := &config.StreamConfig{
@@ -102,14 +108,131 @@ func TestTryStartSegmentWithAudioSyncAllowsZeroPendingKeyPTS(t *testing.T) {
 	}
 
 	started := tryStartSegmentWithAudioSync(runner, segState, streams, sc)
+	if started {
+		t.Fatalf("expected startup gate to block segment open until boundary-safe pending video is prepared")
+	}
+	if segState.Ctx != nil {
+		t.Fatalf("segment context must remain closed while boundary-safe pending video is missing")
+	}
+
+	cleanBoundary := newPacketWithPayload(t, []byte{
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+	})
+	cleanBoundary.SetPts(90000)
+	cleanBoundary.SetDts(90000)
+	cleanBoundary.SetDuration(3600)
+	segState.PendingVideo = map[int][]*astiav.Packet{
+		videoIdx: {cleanBoundary},
+	}
+	segState.PendingVideoTB = map[int]astiav.Rational{
+		videoIdx: streams[videoIdx].CachedTimeBase,
+	}
+	segState.PendingVideoAt = map[int][]time.Time{
+		videoIdx: {time.Now()},
+	}
+
+	started = tryStartSegmentWithAudioSync(runner, segState, streams, sc)
 	if !started {
-		t.Fatalf("expected startup to succeed when PendingKeyPTS is zero")
+		t.Fatalf("expected startup to succeed when boundary-safe pending video is prepared")
 	}
 	if segState.Ctx == nil {
 		t.Fatalf("expected muxer context to be initialized")
 	}
 	if segState.WaitingForAudioSync {
 		t.Fatalf("expected audio sync wait flag to be cleared")
+	}
+}
+
+func TestTryStartSegmentWithAudioSyncStartupGateIngestReadiness(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	videoIdx := -1
+	audioIdx := -1
+	for idx, ss := range streams {
+		if ss == nil {
+			continue
+		}
+		switch ss.CachedMediaType {
+		case astiav.MediaTypeVideo:
+			videoIdx = idx
+		case astiav.MediaTypeAudio:
+			audioIdx = idx
+		}
+	}
+	if videoIdx < 0 || audioIdx < 0 {
+		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
+	}
+
+	audioPkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+	audioPkt.SetPts(90000)
+	audioPkt.SetDts(90000)
+	audioPkt.SetDuration(1920)
+
+	cleanBoundary := newPacketWithPayload(t, []byte{
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+	})
+	cleanBoundary.SetPts(90000)
+	cleanBoundary.SetDts(90000)
+	cleanBoundary.SetDuration(3600)
+
+	segState := &hlswriter.SegmentState{
+		WaitingForAudioSync: true,
+		PendingKeyPTS:       1.0,
+		WaitingAudioSince:   time.Now().Add(-2 * time.Second),
+		PendingAudio: map[int][]*astiav.Packet{
+			audioIdx: {audioPkt},
+		},
+		PendingAudioTB: map[int]astiav.Rational{
+			audioIdx: streams[audioIdx].CachedTimeBase,
+		},
+		PendingVideo: map[int][]*astiav.Packet{
+			videoIdx: {cleanBoundary},
+		},
+		PendingVideoTB: map[int]astiav.Rational{
+			videoIdx: streams[videoIdx].CachedTimeBase,
+		},
+		PendingVideoAt: map[int][]time.Time{
+			videoIdx: {time.Now()},
+		},
+	}
+	defer releasePendingPackets(segState)
+	defer hlswriter.AbortCurrentSegment(segState)
+
+	sc := &config.StreamConfig{
+		StreamUID:       "uid_startup_ingest_gate",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 12,
+	}
+	runner := &testRuntime{
+		running:  true,
+		sc:       sc,
+		segState: segState,
+		streams:  streams,
+	}
+
+	started := tryStartSegmentWithAudioSync(runner, segState, streams, sc)
+	if started {
+		t.Fatalf("expected StartupGate to block open while video ingest readiness is false")
+	}
+	if segState.Ctx != nil {
+		t.Fatalf("segment context must remain closed while ingest readiness is false")
+	}
+
+	streams[videoIdx].AdvanceIngestReadinessOnVideoPacket(true)
+	started = tryStartSegmentWithAudioSync(runner, segState, streams, sc)
+	if !started {
+		t.Fatalf("expected segment start after ingest readiness and boundary-safe video become ready")
+	}
+	if segState.Ctx == nil {
+		t.Fatalf("expected muxer context to be initialized after ingest readiness gate opens")
 	}
 }
 

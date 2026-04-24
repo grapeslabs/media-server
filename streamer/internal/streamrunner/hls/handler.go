@@ -57,11 +57,14 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, h
 	if waiting && isVideo {
 		isKey := false
 		if len(pkt.Data()) > 0 {
-			if utils.IsKeyframeAnnexB(pkt.Data(), s.EffectiveCodecID()) {
-				isKey = true
-			} else if pkt.Flags().Has(astiav.PacketFlagKey) {
+			codecID := s.EffectiveCodecID()
+			if codecID == astiav.CodecIDH264 || codecID == astiav.CodecIDHevc {
+				isKey = utils.IsIndependentKeyframeAnnexB(pkt.Data(), codecID)
+			} else if utils.IsKeyframeAnnexB(pkt.Data(), codecID) {
 				isKey = true
 			}
+		} else if pkt.Flags().Has(astiav.PacketFlagKey) {
+			isKey = true
 		}
 
 		if !isKey {

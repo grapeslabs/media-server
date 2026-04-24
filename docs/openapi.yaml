@@ -1051,6 +1051,7 @@ components:
           type: string
         url:
           type: string
+          description: Embedded username/password credentials must be percent-encoded when they contain reserved URL characters.
         output_dir:
           type: string
         segment_duration:
@@ -1118,6 +1119,7 @@ components:
       properties:
         url:
           type: string
+          description: Embedded username/password credentials must be percent-encoded when they contain reserved URL characters.
         stream_uid:
           type: string
         output_dir:
@@ -1160,6 +1162,7 @@ components:
           type: string
         url:
           type: string
+          description: Embedded username/password credentials must be percent-encoded when they contain reserved URL characters.
         output_dir:
           type: string
         segment_duration:

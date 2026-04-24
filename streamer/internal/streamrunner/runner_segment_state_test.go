@@ -1,14 +1,20 @@
 package streamrunner
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
+	"videostream/internal/archiveindex"
 	"videostream/internal/hlswriter"
 
 	"github.com/asticode/go-astiav"
 )
+
+type testDurabilitySink struct{}
+
+func (s *testDurabilitySink) Enqueue(path string) {}
+
+func (s *testDurabilitySink) StopAndFlush() {}
 
 func seedReconnectSegmentState(t *testing.T) (*StreamRunner, int64) {
 	t.Helper()
@@ -22,6 +28,9 @@ func seedReconnectSegmentState(t *testing.T) (*StreamRunner, int64) {
 	segState.SegmentVideoPkts = 1
 	segState.SegmentFirstVideo = segState.StartPTS
 	segState.SegmentLastVideo = segState.LastPTS
+	segState.SegmentFirstVideoWritten = true
+	segState.SegmentFirstVideoIsKey = true
+	segState.SegmentFirstVideoHasParamSets = true
 	segState.SegmentStartTime = time.Now().Add(-2 * time.Second)
 	segState.PendingDiscontinuity = false
 	segState.BaseWallTime = time.Now().Add(-time.Minute)
@@ -31,6 +40,8 @@ func seedReconnectSegmentState(t *testing.T) (*StreamRunner, int64) {
 	segState.LastPtsUnits = map[int]int64{1: 100}
 	segState.LastMuxerDts = map[int]int64{1: 90}
 	segState.LastMuxerPts = map[int]int64{1: 95}
+	segState.LastGlobalMuxerDts = map[int]int64{1: 190}
+	segState.LastGlobalMuxerPts = map[int]int64{1: 195}
 	segState.LastParamHash = map[int]uint64{1: 123}
 	segState.DiscontinuityResetDone = true
 	segState.LastVideoSec = 10
@@ -68,6 +79,8 @@ func seedReconnectSegmentState(t *testing.T) (*StreamRunner, int64) {
 	segState.NoTSVideoLastWall = map[int]time.Time{1: time.Now()}
 	segState.NoTSVideoLastBase = map[int]int64{1: 10}
 	segState.NoTSVideoLastLog = map[int]time.Time{1: time.Now()}
+	segState.NoTSVideoStreak = map[int]int64{1: 8}
+	segState.NoTSVideoFirstAt = map[int]time.Time{1: time.Now().Add(-2 * time.Second)}
 	segState.InvalidAVDropStreak = 4
 	segState.LastInvalidAVDrop = time.Now()
 	segState.NeedInputReconnect = true
@@ -81,8 +94,12 @@ func seedReconnectSegmentState(t *testing.T) (*StreamRunner, int64) {
 	segState.AudioTransitionBaseVideoSignature = "v:base"
 	segState.AudioTransitionTargetAudioSignature = "a:target"
 	segState.AudioTransitionTargetVideoSignature = "v:target"
+	segState.TransitionDropStreak = 2
+	segState.TransitionDropSince = time.Now().Add(-4 * time.Second)
+	segState.LastTransitionDropAt = time.Now().Add(-time.Second)
 	segState.MuxWriteErrStreak = 6
 	segState.LastMuxWriteErrLog = time.Now()
+	segState.LastTSCorrectionDiscontinuityAt = time.Now()
 	segState.MediaSequence = 13
 	segState.CompletedSegments = 7
 
@@ -109,6 +126,9 @@ func TestResetSegmentStateForReconnect(t *testing.T) {
 	}
 	if runner.SegState.LastPtsUnits != nil || runner.SegState.LastMuxerDts != nil || runner.SegState.LastMuxerPts != nil {
 		t.Fatalf("reconnect reset must clear muxer timestamp caches")
+	}
+	if runner.SegState.LastGlobalMuxerDts != nil || runner.SegState.LastGlobalMuxerPts != nil {
+		t.Fatalf("reconnect reset must clear global muxer timestamp caches")
 	}
 	if runner.SegState.LastParamHash != nil {
 		t.Fatalf("reconnect reset must clear codec signature cache")
@@ -149,6 +169,9 @@ func TestResetSegmentStateForReconnect(t *testing.T) {
 	if runner.SegState.AudioPacketSeenAt != nil || runner.SegState.NoTSVideoLastWall != nil || runner.SegState.NoTSVideoLastBase != nil || runner.SegState.NoTSVideoLastLog != nil {
 		t.Fatalf("reconnect reset must clear freshness tracking")
 	}
+	if runner.SegState.NoTSVideoStreak != nil || runner.SegState.NoTSVideoFirstAt != nil {
+		t.Fatalf("reconnect reset must clear no-TS escalation tracking")
+	}
 	if runner.SegState.PendingAudioSwitchTransition || runner.SegState.PendingAudioSwitchRollback || runner.SegState.SegmentTransitionAudioSwitch || runner.SegState.SegmentTransitionRollback {
 		t.Fatalf("reconnect reset must clear transition flags")
 	}
@@ -176,11 +199,17 @@ func TestResetSegmentStateForReconnect(t *testing.T) {
 	if runner.SegState.AudioTransitionTargetAudioSignature != "" || runner.SegState.AudioTransitionTargetVideoSignature != "" {
 		t.Fatalf("reconnect reset must clear target transition signatures")
 	}
+	if runner.SegState.TransitionDropStreak != 0 || !runner.SegState.TransitionDropSince.IsZero() || !runner.SegState.LastTransitionDropAt.IsZero() {
+		t.Fatalf("reconnect reset must clear transition-drop budget state")
+	}
 	if !runner.SegState.VideoConfigWaitSince.IsZero() || !runner.SegState.StartupWaitSince.IsZero() || !runner.SegState.LastStartupWarn.IsZero() {
 		t.Fatalf("reconnect reset must clear lifecycle wait timestamps")
 	}
 	if runner.SegState.MuxWriteErrStreak != 0 || !runner.SegState.LastMuxWriteErrLog.IsZero() {
 		t.Fatalf("reconnect reset must clear mux error streak state")
+	}
+	if !runner.SegState.LastTSCorrectionDiscontinuityAt.IsZero() {
+		t.Fatalf("reconnect reset must clear correction-burst recovery state")
 	}
 	if runner.SegState.SegmentVideoPkts != 0 || runner.SegState.SegmentAudioPkts != 0 {
 		t.Fatalf("reconnect reset must clear segment packet counters")
@@ -188,14 +217,14 @@ func TestResetSegmentStateForReconnect(t *testing.T) {
 	if runner.SegState.SegmentFirstVideo != 0 || runner.SegState.SegmentLastVideo != 0 || runner.SegState.SegmentFirstAudio != 0 || runner.SegState.SegmentLastAudio != 0 {
 		t.Fatalf("reconnect reset must clear segment boundary timestamps")
 	}
-	if runner.SegState.CompletedSegments != completedBefore+1 {
-		t.Fatalf("CompletedSegments = %d, want %d", runner.SegState.CompletedSegments, completedBefore+1)
+	if runner.SegState.CompletedSegments != completedBefore {
+		t.Fatalf("CompletedSegments = %d, want %d", runner.SegState.CompletedSegments, completedBefore)
 	}
 	if runner.SegState.MediaSequence != 13 {
 		t.Fatalf("MediaSequence = %d, want 13", runner.SegState.MediaSequence)
 	}
-	if runner.SegState.LastCompletedAt.IsZero() {
-		t.Fatalf("reconnect reset must preserve publication bookkeeping")
+	if !runner.SegState.LastCompletedAt.IsZero() {
+		t.Fatalf("reconnect reset must not publish an in-flight segment")
 	}
 	if len(runner.SegState.LivePlaylist) == 0 {
 		t.Fatalf("reconnect reset must preserve live playlist state")
@@ -240,6 +269,15 @@ func TestResetSegmentStateForReconnect(t *testing.T) {
 func TestResetSegmentStateForHardReconnect(t *testing.T) {
 	runner, _ := seedReconnectSegmentState(t)
 	original := runner.SegState
+	sink := &testDurabilitySink{}
+	index := &archiveindex.Store{}
+	runner.ArchiveIndex = index
+	runner.SegState.DurabilitySync = sink
+	runner.SegState.ArchiveGapPending = true
+	runner.SegState.PendingDiscontinuity = false
+	runner.SegState.BaseWallTime = time.Now()
+	runner.SegState.BasePTS = 123.456
+	runner.SegState.DiscontinuityResetDone = true
 	runner.LastReconnectReqNs.Store(time.Now().UnixNano())
 
 	runner.resetSegmentStateForHardReconnect()
@@ -250,10 +288,48 @@ func TestResetSegmentStateForHardReconnect(t *testing.T) {
 	if runner.SegState == original {
 		t.Fatalf("hard reconnect reset must replace the existing SegmentState")
 	}
-	if !reflect.DeepEqual(*runner.SegState, hlswriter.SegmentState{}) {
-		t.Fatalf("hard reconnect reset must replace SegmentState with a zero-value struct")
+	if runner.SegState.ArchiveIndex != index {
+		t.Fatalf("ArchiveIndex must be preserved across hard reconnect reset")
+	}
+	if runner.SegState.DurabilitySync != sink {
+		t.Fatalf("DurabilitySync must be preserved across hard reconnect reset")
+	}
+	if !runner.SegState.ArchiveGapPending {
+		t.Fatalf("ArchiveGapPending must be preserved across hard reconnect reset")
+	}
+	if !runner.SegState.PendingDiscontinuity {
+		t.Fatalf("hard reconnect reset must arm pending discontinuity")
+	}
+	if runner.SegState.DiscontinuityResetDone {
+		t.Fatalf("hard reconnect reset must clear discontinuity reset completion flag")
+	}
+	if !runner.SegState.BaseWallTime.IsZero() || runner.SegState.BasePTS != 0 {
+		t.Fatalf("hard reconnect reset must clear wallclock base anchors")
 	}
 	if runner.LastReconnectReqNs.Load() != 0 {
 		t.Fatalf("hard reconnect reset must clear reconnect throttle state")
+	}
+}
+
+func TestResetSegmentStateForHardReconnectPreservesNoTSReconnectSuppressUntil(t *testing.T) {
+	suppressUntil := time.Unix(7500, 0)
+	runner := &StreamRunner{
+		SegState: &hlswriter.SegmentState{
+			NoTSReconnectSuppressUntil: map[int]time.Time{
+				0: suppressUntil,
+			},
+			NoTSReconnectLastStreak: map[int]int64{
+				0: 211,
+			},
+		},
+	}
+
+	runner.resetSegmentStateForHardReconnect()
+
+	if got := runner.SegState.NoTSReconnectSuppressUntil[0]; !got.Equal(suppressUntil) {
+		t.Fatalf("NoTSReconnectSuppressUntil[0] = %s, want %s", got.Format(time.RFC3339Nano), suppressUntil.Format(time.RFC3339Nano))
+	}
+	if got := runner.SegState.NoTSReconnectLastStreak[0]; got != 211 {
+		t.Fatalf("NoTSReconnectLastStreak[0] = %d, want 211", got)
 	}
 }

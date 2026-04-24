@@ -54,7 +54,7 @@ func TestMarkAudioCodecSwitchTransitionNoRollbackOutsideWindow(t *testing.T) {
 	t0 := time.Unix(2000, 0)
 
 	markAudioCodecSwitchTransition(segState, 3, astiav.CodecIDAac, astiav.CodecIDMp2, t0)
-	markAudioCodecSwitchTransition(segState, 3, astiav.CodecIDMp2, astiav.CodecIDAac, t0.Add(5*time.Second))
+	markAudioCodecSwitchTransition(segState, 3, astiav.CodecIDMp2, astiav.CodecIDAac, t0.Add(audioCodecSwitchRollbackDetectWindow+time.Second))
 	if segState.PendingAudioSwitchRollback {
 		t.Fatalf("rollback outside window must not be flagged")
 	}

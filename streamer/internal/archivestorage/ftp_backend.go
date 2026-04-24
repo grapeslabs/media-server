@@ -38,8 +38,10 @@ type ftpClient interface {
 	Rename(from string, to string) error
 	Delete(path string) error
 	MakeDir(path string) error
+	RemoveDir(path string) error
 	FileSize(path string) (int64, error)
 	GetTime(path string) (time.Time, error)
+	NoOp() error
 	Quit() error
 }
 
@@ -78,12 +80,20 @@ func (a *ftpClientAdapter) MakeDir(path string) error {
 	return a.client.MakeDir(path)
 }
 
+func (a *ftpClientAdapter) RemoveDir(path string) error {
+	return a.client.RemoveDir(path)
+}
+
 func (a *ftpClientAdapter) FileSize(path string) (int64, error) {
 	return a.client.FileSize(path)
 }
 
 func (a *ftpClientAdapter) GetTime(path string) (time.Time, error) {
 	return a.client.GetTime(path)
+}
+
+func (a *ftpClientAdapter) NoOp() error {
+	return a.client.NoOp()
 }
 
 func (a *ftpClientAdapter) Quit() error {
@@ -390,32 +400,38 @@ func (b *FTPBackend) Delete(sc *config.StreamConfig, ref ObjectRef) error {
 		return err
 	}
 
-	client, releaseFn, err := b.openSession()
-	if err != nil {
-		return b.wrapFTPError("delete", key, err)
-	}
-	reuseSession := true
-	defer func() {
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		client, releaseFn, err := b.openSession()
+		if err != nil {
+			return b.wrapFTPError("delete", key, err)
+		}
+
+		reuseSession := true
+		delErr := b.deleteWithClient(client, key)
+		if delErr == nil {
+			if pruneErr := b.pruneEmptyParentDirs(client, key); pruneErr != nil && IsRetryable(pruneErr) {
+				reuseSession = false
+			}
+		}
+		if delErr != nil && IsRetryable(delErr) {
+			reuseSession = false
+		}
 		releaseFn(reuseSession)
-	}()
 
-	if _, err := b.statWithClient(client, key); err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if delErr == nil {
+			return nil
+		}
+		if errors.Is(delErr, ErrNotFound) {
 			return ErrNotFound
 		}
-		reuseSession = !IsRetryable(err)
-		return err
-	}
-
-	if err := client.Delete(key); err != nil {
-		if isFTPNotFound(err) {
-			return ErrNotFound
+		if attempt == 0 && IsRetryable(delErr) {
+			lastErr = delErr
+			continue
 		}
-		wrapped := b.wrapFTPError("delete", key, err)
-		reuseSession = !IsRetryable(wrapped)
-		return wrapped
+		return delErr
 	}
-	return nil
+	return lastErr
 }
 
 func (b *FTPBackend) openSession() (ftpClient, func(bool), error) {
@@ -423,18 +439,30 @@ func (b *FTPBackend) openSession() (ftpClient, func(bool), error) {
 		return nil, nil, fmt.Errorf("ftp backend is not initialized")
 	}
 	if b.sessionPool != nil {
-		select {
-		case session := <-b.sessionPool:
-			if session.client != nil {
+		for {
+			select {
+			case session := <-b.sessionPool:
+				if session.client == nil {
+					if session.closeFn != nil {
+						session.closeFn()
+					}
+					continue
+				}
 				if session.closeFn == nil {
 					session.closeFn = func() {}
 				}
+				if !b.isSessionHealthy(session.client) {
+					session.closeFn()
+					continue
+				}
 				return session.client, b.wrapSessionRelease(session.client, session.closeFn), nil
+			default:
+				goto createFresh
 			}
-		default:
 		}
 	}
 
+createFresh:
 	client, closeFn, err := b.sessionFactory()
 	if err != nil {
 		return nil, nil, err
@@ -443,6 +471,16 @@ func (b *FTPBackend) openSession() (ftpClient, func(bool), error) {
 		closeFn = func() {}
 	}
 	return client, b.wrapSessionRelease(client, closeFn), nil
+}
+
+func (b *FTPBackend) isSessionHealthy(client ftpClient) bool {
+	if client == nil {
+		return false
+	}
+	if err := client.NoOp(); err != nil {
+		return false
+	}
+	return true
 }
 
 func (b *FTPBackend) wrapSessionRelease(client ftpClient, closeFn func()) func(bool) {
@@ -519,6 +557,38 @@ func (b *FTPBackend) recoverPutAfterFailure(client ftpClient, key string, expect
 		stat.ContentType = contentType
 	}
 	return stat, true
+}
+
+func (b *FTPBackend) deleteWithClient(client ftpClient, key string) error {
+	if _, err := b.statWithClient(client, key); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	if err := client.Delete(key); err != nil {
+		if isFTPNotFound(err) {
+			return ErrNotFound
+		}
+		return b.wrapFTPError("delete", key, err)
+	}
+	return nil
+}
+
+func (b *FTPBackend) pruneEmptyParentDirs(client ftpClient, key string) error {
+	if client == nil {
+		return nil
+	}
+	for _, dir := range remoteParentDirsBelowBoundary(key, b.basePath) {
+		if err := client.RemoveDir(dir); err != nil {
+			if isFTPNotFound(err) || isFTPDirectoryNotEmpty(err) {
+				return nil
+			}
+			return b.wrapFTPError("rmdir", dir, err)
+		}
+	}
+	return nil
 }
 
 func (b *FTPBackend) statWithClient(client ftpClient, key string) (ObjectStat, error) {
@@ -602,6 +672,19 @@ func isFTPDirectoryExists(err error) bool {
 		strings.Contains(msg, "create directory operation failed")
 }
 
+func isFTPDirectoryNotEmpty(err error) bool {
+	if err == nil {
+		return false
+	}
+	var textErr *textproto.Error
+	if errors.As(err, &textErr) {
+		msg := strings.ToLower(strings.TrimSpace(textErr.Msg))
+		return strings.Contains(msg, "not empty")
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(msg, "not empty")
+}
+
 func isFTPTimeUnsupported(err error) bool {
 	if err == nil {
 		return false
@@ -624,8 +707,8 @@ func isRetryableFTPError(err error) bool {
 		return true
 	}
 	var netErr net.Error
-	if errors.As(err, &netErr) {
-		return netErr.Timeout() || netErr.Temporary()
+	if errors.As(err, &netErr) && (netErr.Timeout() || netErr.Temporary()) {
+		return true
 	}
 
 	var textErr *textproto.Error

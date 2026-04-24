@@ -37,6 +37,7 @@ type sftpClient interface {
 	OpenFile(name string, flags int) (sftpRemoteFile, error)
 	Stat(name string) (os.FileInfo, error)
 	Remove(name string) error
+	RemoveDirectory(path string) error
 	Rename(oldName string, newName string) error
 	MkdirAll(path string) error
 	Close() error
@@ -67,6 +68,10 @@ func (a *sftpClientAdapter) Stat(name string) (os.FileInfo, error) {
 
 func (a *sftpClientAdapter) Remove(name string) error {
 	return a.client.Remove(name)
+}
+
+func (a *sftpClientAdapter) RemoveDirectory(path string) error {
+	return a.client.RemoveDirectory(path)
 }
 
 func (a *sftpClientAdapter) Rename(oldName string, newName string) error {
@@ -471,6 +476,9 @@ func (b *SFTPBackend) Delete(sc *config.StreamConfig, ref ObjectRef) error {
 		reuseSession = !IsRetryable(wrapped)
 		return wrapped
 	}
+	if pruneErr := b.pruneEmptyParentDirs(client, key); pruneErr != nil && IsRetryable(pruneErr) {
+		reuseSession = false
+	}
 	return nil
 }
 
@@ -550,6 +558,21 @@ func (b *SFTPBackend) recoverPutAfterFailure(client sftpClient, key string, expe
 	return stat, true
 }
 
+func (b *SFTPBackend) pruneEmptyParentDirs(client sftpClient, key string) error {
+	if client == nil {
+		return nil
+	}
+	for _, dir := range remoteParentDirsBelowBoundary(key, b.basePath) {
+		if err := client.RemoveDirectory(dir); err != nil {
+			if isSFTPNotFound(err) || isSFTPDirectoryNotEmpty(err) {
+				return nil
+			}
+			return b.wrapSFTPError("rmdir", dir, err)
+		}
+	}
+	return nil
+}
+
 func (b *SFTPBackend) statWithClient(client sftpClient, key string) (ObjectStat, error) {
 	info, err := client.Stat(key)
 	if err != nil {
@@ -587,6 +610,14 @@ func isSFTPNotFound(err error) bool {
 	}
 	msg := strings.ToLower(strings.TrimSpace(err.Error()))
 	return strings.Contains(msg, "no such file")
+}
+
+func isSFTPDirectoryNotEmpty(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(msg, "not empty")
 }
 
 func isRetryableSFTPError(err error) bool {

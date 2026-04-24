@@ -22,6 +22,7 @@ func newRepresentativeConfigManager(t *testing.T) *ConfigManager {
 		cfg: &config.Config{
 			RTSPAddress:             ":9554",
 			RTSPWriteQueueSize:      4096,
+			RTSPReadTimeoutMS:       17000,
 			OffloadWorkers:          7,
 			OffloadSweepIntervalMin: 11,
 			OffloadLeaseTimeoutMin:  13,
@@ -263,6 +264,9 @@ func TestSaveToDiskRoundTripsThroughConfigLoad(t *testing.T) {
 	}
 	if loaded.RTSPWriteQueueSize != cm.cfg.RTSPWriteQueueSize {
 		t.Fatalf("RTSPWriteQueueSize = %d, want %d", loaded.RTSPWriteQueueSize, cm.cfg.RTSPWriteQueueSize)
+	}
+	if loaded.RTSPReadTimeoutMS != cm.cfg.RTSPReadTimeoutMS {
+		t.Fatalf("RTSPReadTimeoutMS = %d, want %d", loaded.RTSPReadTimeoutMS, cm.cfg.RTSPReadTimeoutMS)
 	}
 	if loaded.OffloadWorkers != cm.cfg.OffloadWorkers {
 		t.Fatalf("OffloadWorkers = %d, want %d", loaded.OffloadWorkers, cm.cfg.OffloadWorkers)

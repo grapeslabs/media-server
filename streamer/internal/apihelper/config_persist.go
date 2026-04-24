@@ -61,6 +61,7 @@ type persistedStorageBackend struct {
 type persistedConfig struct {
 	RTSPAddress                string                    `toml:"rtsp_address"`
 	RTSPWriteQueueSize         int                       `toml:"rtsp_write_queue_size"`
+	RTSPReadTimeoutMS          int                       `toml:"rtsp_read_timeout_ms"`
 	StorageBackends            []persistedStorageBackend `toml:"storage_backends"`
 	OffloadWorkers             int                       `toml:"offload_workers"`
 	OffloadSweepIntervalMin    int                       `toml:"offload_sweep_interval_min"`
@@ -168,6 +169,7 @@ func buildPersistedConfig(cfg *config.Config) persistedConfig {
 	return persistedConfig{
 		RTSPAddress:                cfg.RTSPAddress,
 		RTSPWriteQueueSize:         cfg.RTSPWriteQueueSize,
+		RTSPReadTimeoutMS:          cfg.RTSPReadTimeoutMS,
 		StorageBackends:            buildPersistedStorageBackends(cfg.StorageBackends),
 		OffloadWorkers:             cfg.OffloadWorkers,
 		OffloadSweepIntervalMin:    cfg.OffloadSweepIntervalMin,

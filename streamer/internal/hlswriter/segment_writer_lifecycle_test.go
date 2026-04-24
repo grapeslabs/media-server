@@ -227,6 +227,14 @@ func TestStartNewSegmentInitializesLifecycleState(t *testing.T) {
 	if state.LifecyclePhase != SegmentPhaseWriting {
 		t.Fatalf("LifecyclePhase = %v, want %v", state.LifecyclePhase, SegmentPhaseWriting)
 	}
+	base := strings.TrimSuffix(filepath.Base(state.TmpPath), tmpSuffix)
+	parsedWallTime, err := time.ParseInLocation("segment_2006-01-02_15-04-05.ts", base, time.Local)
+	if err != nil {
+		t.Fatalf("failed to parse segment wall-clock name %q: %v", base, err)
+	}
+	if want := buildHourRel(parsedWallTime); state.CurrentHourRel != want {
+		t.Fatalf("CurrentHourRel = %q, want %q derived from filename %q", state.CurrentHourRel, want, base)
+	}
 }
 
 func TestStartNewSegmentRestoresLivePlaylistBootstrap(t *testing.T) {
@@ -411,6 +419,69 @@ func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
 	})
 }
 
+func TestCloseCurrentSegmentDoesNotForceDiscontinuityOnAudioPresenceFlap(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	state, videoInputIdx, audioInputIdx := startLifecycleTestSegment(t, sc, true, 120.0)
+
+	initialSig := segmentCodecSignatureFromState(state)
+	if initialSig == "" {
+		t.Fatal("initial codec signature must be available for regression setup")
+	}
+	state.LastPublishedCodecSignature = initialSig
+	state.HasLastPublishedCodecSignature = true
+
+	// Emulate temporary audio track absence in one segment while video format
+	// remains stable. This must not force discontinuity markers.
+	audioOut := state.StreamMap[audioInputIdx]
+	delete(state.StreamMap, audioInputIdx)
+	if audioOut != nil {
+		delete(state.OutStreamMedia, audioOut.Index())
+	}
+	if state.StreamMap[videoInputIdx] == nil {
+		t.Fatal("video stream must remain mapped for the audio-flap regression")
+	}
+
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	CloseCurrentSegment(state, sc, 124.0)
+
+	if state.PendingDiscontinuity {
+		t.Fatal("audio presence flap must not arm pending discontinuity")
+	}
+
+	inStreamsSecond, _, _ := newLifecycleInputStreams(t, true)
+	if err := StartNewSegment(124.0, inStreamsSecond, sc, state); err != nil {
+		t.Fatalf("StartNewSegment() for second publish failed: %v", err)
+	}
+	secondTmp := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, true)
+	CloseCurrentSegment(state, sc, 128.0)
+
+	finalSecond := strings.TrimSuffix(secondTmp, tmpSuffix)
+	if _, err := os.Stat(finalSecond); err != nil {
+		t.Fatalf("second segment must be finalized, err=%v", err)
+	}
+
+	playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID)
+	if !ok {
+		t.Fatalf("live playlist snapshot missing for stream %q", sc.StreamUID)
+	}
+	if strings.Contains(playlist, "#EXT-X-DISCONTINUITY") {
+		t.Fatalf("audio presence flap with stable video must not force discontinuity, got:\n%s", playlist)
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 2 {
+		t.Fatalf("archive entries = %d, want 2", len(entries))
+	}
+	for i, entry := range entries {
+		if entry.Discontinuity {
+			t.Fatalf("archive entry[%d] must keep discontinuity=false for audio presence flap sequence", i)
+		}
+	}
+}
+
 func TestCloseCurrentSegmentDropsMuxWriteFailedSegment(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), false)
 	state, _, _ := startLifecycleTestSegment(t, sc, false, 80.0)
@@ -485,6 +556,39 @@ func TestCloseCurrentSegmentDropsTrailerFailedSegment(t *testing.T) {
 	}
 }
 
+func TestCloseCurrentSegmentDropsNonBoundaryFirstVideoSegment(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 92.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	state.SegmentFirstVideoIsKey = false
+
+	CloseCurrentSegment(state, sc, 96.0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("non-boundary segment must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("non-boundary segment must not publish final file, err=%v", err)
+	}
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0 for non-boundary segment", state.CompletedSegments)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("non-boundary segment drop must arm discontinuity")
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0 for non-boundary segment", len(entries))
+	}
+
+	if playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID); ok && strings.Contains(playlist, "#EXTINF:") {
+		t.Fatalf("non-boundary segment must not publish playlist entry, got:\n%s", playlist)
+	}
+}
+
 func TestStartNewSegmentCleansTmpOnWriteHeaderError(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), true)
 	inStreams, _, _ := newLifecycleInputStreams(t, false)
@@ -524,6 +628,37 @@ func TestStartNewSegmentCleansTmpOnWriteHeaderError(t *testing.T) {
 	}
 	if len(leakedTmp) != 0 {
 		t.Fatalf("header failure must not leak temp files, leaked=%v", leakedTmp)
+	}
+}
+
+func TestStartNewSegmentSetsIndependentMPEGTSFlags(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	inStreams, _, _ := newLifecycleInputStreams(t, false)
+	state := &SegmentState{}
+
+	var capturedFlags string
+	origWriteHeader := writeSegmentHeader
+	writeSegmentHeader = func(_ *astiav.FormatContext, dict *astiav.Dictionary) error {
+		if dict == nil {
+			t.Fatalf("write header dictionary must be initialized")
+		}
+		entry := dict.Get("mpegts_flags", nil, 0)
+		if entry == nil {
+			t.Fatalf("mpegts_flags must be set")
+		}
+		capturedFlags = entry.Value()
+		return fmt.Errorf("stop after dictionary capture")
+	}
+	t.Cleanup(func() {
+		writeSegmentHeader = origWriteHeader
+	})
+
+	err := StartNewSegment(101.5, inStreams, sc, state)
+	if err == nil {
+		t.Fatal("StartNewSegment() expected error from header stub")
+	}
+	if capturedFlags != "resend_headers+initial_discontinuity" {
+		t.Fatalf("mpegts_flags = %q, want %q", capturedFlags, "resend_headers+initial_discontinuity")
 	}
 }
 
@@ -644,6 +779,188 @@ func TestCloseCurrentSegmentDropsTransitionSegmentWithoutReconnect(t *testing.T)
 		if strings.HasPrefix(line, "#EXTINF:") {
 			t.Fatalf("dropped transition segment must not publish playlist entries, got %v", state.LivePlaylist)
 		}
+	}
+}
+
+func TestCloseCurrentSegmentKeepsShortNonEmptySegment(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 46.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 0.5, false)
+
+	CloseCurrentSegment(state, sc, 46.5)
+
+	finalPath := strings.TrimSuffix(tmpPath, tmpSuffix)
+	if _, err := os.Stat(finalPath); err != nil {
+		t.Fatalf("short non-empty segment must be finalized, err=%v", err)
+	}
+	if state.CompletedSegments != 1 {
+		t.Fatalf("CompletedSegments = %d, want 1", state.CompletedSegments)
+	}
+	if state.PendingDiscontinuity {
+		t.Fatalf("short non-empty segment must not arm discontinuity")
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 1 {
+		t.Fatalf("archive entries = %d, want 1", len(entries))
+	}
+
+	playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID)
+	if !ok {
+		t.Fatalf("live playlist snapshot missing for stream %q", sc.StreamUID)
+	}
+	if !strings.Contains(playlist, "#EXTINF:0.500,") {
+		t.Fatalf("playlist must include short segment duration, got:\n%s", playlist)
+	}
+}
+
+func TestCloseCurrentSegmentDropsShortDirtyRecoveryTail(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, _ := startLifecycleTestSegment(t, sc, true, 146.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 0.5, true)
+	state.LastCorruptInputAt = time.Now()
+	state.LastCorruptInputSeverity = CorruptInputSeverityMedium
+
+	CloseCurrentSegment(state, sc, 146.5)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("short dirty recovery tail must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("short dirty recovery tail must not publish final file, err=%v", err)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("short dirty recovery tail must arm discontinuity")
+	}
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0 after short dirty recovery drop", state.CompletedSegments)
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0 after short dirty recovery drop", len(entries))
+	}
+}
+
+func TestCloseCurrentSegmentDropsVideoOnlySegmentWhenAudioExpectationRequired(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, audioInputIdx := startLifecycleTestSegment(t, sc, true, 48.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	state.SegmentAudioExpectation = map[int]SegmentAudioExpectation{
+		audioInputIdx: SegmentAudioExpectationRequired,
+	}
+
+	CloseCurrentSegment(state, sc, 52.0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("dropped required-audio segment must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("dropped required-audio segment must not publish final file, err=%v", err)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("dropping required-audio video-only segment must arm discontinuity")
+	}
+	if state.NeedInputReconnect || state.NeedInputReconnectInfo != "" {
+		t.Fatalf("required-audio drop must stay soft, got reconnect=%t info=%q", state.NeedInputReconnect, state.NeedInputReconnectInfo)
+	}
+}
+
+func TestCloseCurrentSegmentDropsVideoOnlySegmentWhenPostMismatchRecoveryGuardActive(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 58.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	state.PostMismatchRecoveryGuard = true
+
+	CloseCurrentSegment(state, sc, 62.0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("dropped strict-recovery video-only segment must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("dropped strict-recovery video-only segment must not publish final file, err=%v", err)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("dropping strict-recovery video-only segment must arm discontinuity")
+	}
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0 after strict-recovery drop", state.CompletedSegments)
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0 after strict-recovery drop", len(entries))
+	}
+}
+
+func TestCloseCurrentSegmentKeepsVideoOnlySegmentWhenAudioExpectationOptional(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, audioInputIdx := startLifecycleTestSegment(t, sc, true, 60.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	state.SegmentAudioExpectation = map[int]SegmentAudioExpectation{
+		audioInputIdx: SegmentAudioExpectationOptional,
+	}
+
+	CloseCurrentSegment(state, sc, 64.0)
+
+	finalPath := strings.TrimSuffix(tmpPath, tmpSuffix)
+	if _, err := os.Stat(finalPath); err != nil {
+		t.Fatalf("optional-audio video-only segment must be finalized, err=%v", err)
+	}
+	if state.CompletedSegments != 1 {
+		t.Fatalf("CompletedSegments = %d, want 1", state.CompletedSegments)
+	}
+	if state.PendingDiscontinuity {
+		t.Fatalf("optional-audio video-only segment must not arm discontinuity")
+	}
+	if state.NeedInputReconnect || state.NeedInputReconnectInfo != "" {
+		t.Fatalf("optional-audio video-only segment must not request reconnect, got reconnect=%t info=%q", state.NeedInputReconnect, state.NeedInputReconnectInfo)
+	}
+}
+
+func TestCloseCurrentSegmentDropsDirtyRecoveryWallclockMismatch(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, _ := startLifecycleTestSegment(t, sc, true, 170.633333)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 11.855, true)
+	state.PendingDiscontinuity = true
+	state.SegmentStartTime = time.Now().Add(-22 * time.Second)
+	state.FirstPTS = 170.633333
+	state.LastPTS = 182.488333
+	state.StartPTS = state.FirstPTS
+
+	CloseCurrentSegment(state, sc, 0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("dirty recovery wall-clock mismatch must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("dirty recovery wall-clock mismatch must not publish final file, err=%v", err)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("dirty recovery wall-clock drop must keep discontinuity armed")
+	}
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0 after dirty recovery wall-clock drop", state.CompletedSegments)
+	}
+	if state.PreferWallclockVideoTS {
+		t.Fatalf("dirty recovery wall-clock drop must not enable wall-clock salvage mode")
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0 after dirty recovery wall-clock drop", len(entries))
 	}
 }
 

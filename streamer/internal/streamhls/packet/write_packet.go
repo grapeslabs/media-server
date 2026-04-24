@@ -27,7 +27,24 @@ const (
 	audioSeenGraceMin      = 8 * time.Second
 	audioSeenGraceMax      = 45 * time.Second
 	audioSeenGraceDefault  = 20 * time.Second
+
+	video_ts_correction_burst_limit      = int64(30)
+	audio_ts_correction_burst_limit      = int64(60)
+	ts_correction_discontinuity_cooldown = 10 * time.Second
 )
+
+func classifyCorruptInputSeverity(segState *hlswriter.SegmentState, pkt *astiav.Packet, s *StreamState) hlswriter.CorruptInputSeverity {
+	if s == nil || s.CachedMediaType != astiav.MediaTypeVideo {
+		return hlswriter.CorruptInputSeverityLow
+	}
+	if segState == nil || segState.Ctx == nil || segState.WaitingForAudioSync {
+		return hlswriter.CorruptInputSeverityHigh
+	}
+	if isVideoBoundaryStartPacket(pkt, s) {
+		return hlswriter.CorruptInputSeverityHigh
+	}
+	return hlswriter.CorruptInputSeverityMedium
+}
 
 // writes a media packet to the appropriate HLS segment, handling rotation.
 func WritePacket(pkt *astiav.Packet, s *StreamState, r Runtime) error {
@@ -67,12 +84,48 @@ func WritePacketLocked(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 	isKey := false
 	hasVideo := hasVideoInStreams(streams)
 	hasAudio := hasMuxableAudioInStreams(segState, streams)
-	isCorrupt := pkt.Flags()&astiav.PacketFlags(2) != 0
+	isCorrupt := pkt.Flags().Has(astiav.PacketFlagCorrupt)
 	needDiscontinuity := false
 	audioCodecChange := false
 	audioCodecFrom := astiav.CodecID(0)
 	audioCodecTo := astiav.CodecID(0)
 	now := time.Now()
+	if isCorrupt {
+		hlswriter.MarkCorruptInputPacketWithSeverity(
+			segState,
+			sc,
+			s.CachedMediaType,
+			s.InputStream.Index(),
+			classifyCorruptInputSeverity(segState, pkt, s),
+		)
+		if isVideo {
+			// Force re-entry through ingest boundary gating after corrupt video input.
+			// This keeps HLS startup logic from resuming on the middle of a broken GOP.
+			s.SetIngestNotReady("corrupt_video_packet")
+		}
+		if isVideo && segState != nil && (!segState.PendingDiscontinuity || !segState.WaitingForKeyframe) {
+			prevCorruptStreak := segState.CorruptInputStreak
+			prevCorruptAt := segState.LastCorruptInputAt
+			prevCorruptLog := segState.LastCorruptInputLog
+			prevCorruptSeverity := segState.LastCorruptInputSeverity
+			prevCorruptMedia := segState.LastCorruptInputMedia
+			prevCorruptStream := segState.LastCorruptInputStream
+			prevNeedReconnect := segState.NeedInputReconnect
+			prevNeedReconnectInfo := segState.NeedInputReconnectInfo
+
+			ApplyHLSDiscontinuityLocked(segState, sc, hasVideo, "corrupt video packet")
+
+			segState.CorruptInputStreak = prevCorruptStreak
+			segState.LastCorruptInputAt = prevCorruptAt
+			segState.LastCorruptInputLog = prevCorruptLog
+			segState.LastCorruptInputSeverity = prevCorruptSeverity
+			segState.LastCorruptInputMedia = prevCorruptMedia
+			segState.LastCorruptInputStream = prevCorruptStream
+			segState.NeedInputReconnect = prevNeedReconnect
+			segState.NeedInputReconnectInfo = prevNeedReconnectInfo
+		}
+		return nil
+	}
 	forceStartup := false
 	startupWaited := time.Duration(0)
 	if handled, updatedHasAudio, updatedForceStartup, updatedStartupWaited := handleWritePacketStartupPhase(pkt, s, r, segState, sc, streams, isVideo, hasVideo, hasAudio, isCorrupt, now); handled {
@@ -102,6 +155,15 @@ func WritePacketLocked(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 		if expectedCodec == astiav.CodecIDAac || expectedCodec == astiav.CodecIDMp2 || expectedCodec == astiav.CodecIDMp3 {
 			observedCodec := observedAudioCodecFromPacket(expectedCodec, pkt.Data())
 			if observedCodec != 0 && observedCodec != expectedCodec {
+				if isAudioCodecFlapSuppressed(segState, now) {
+					clearPendingObservedAudioCodec(s)
+					goto afterAudioCodecProbe
+				}
+				if suppressRollbackCodecFlap(segState, s, expectedCodec, observedCodec) {
+					// suppress rollback codec flap
+					clearPendingObservedAudioCodec(s)
+					goto afterAudioCodecProbe
+				}
 				if !confirmObservedAudioCodecSwitch(segState, s, observedCodec, now) {
 					// Keep writing until the observed codec is stable enough to confirm a switch.
 					// This avoids rapid AAC/MP2 flapping from transient or partial frames.
@@ -125,35 +187,32 @@ func WritePacketLocked(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 		}
 	}
 afterAudioCodecProbe:
-	if segState.Ctx == nil && hasVideo && isVideo && isKey && hasAudio {
-		if !videoConfigReadyForStartWithFallback(segState, s, sc, pkt) && !forceStartup {
+	if segState.Ctx == nil && hasVideo && isVideo && hasAudio && isVideoBoundaryStartPacket(pkt, s) && s.IsIngestReady() {
+		if !videoConfigReadyForStartWithFallback(segState, s, sc, pkt) {
 			maybeLogStartupBlocked(segState, sc, now, "waiting for video codec config", startupWaited, isKey, hasAudio)
 			return nil
 		}
-		base := pkt.Pts()
-		if pkt.Dts() >= 0 {
-			base = pkt.Dts()
-		} else if base < 0 {
-			base = pkt.Dts()
-		}
-		if base >= 0 {
-			expectedDelta := expectedDeltaForPacket(pkt, s, num, den)
-			keyPtsSec := float64(base) * float64(num) / float64(den)
-			if projectedSec, ok := projectedPacketSecForSegmentStart(segState, s.InputStream.Index(), base, expectedDelta, num, den, false); ok {
-				keyPtsSec = projectedSec
-			}
-			if !segState.WaitingForAudioSync {
-				segState.PendingKeyPTS = keyPtsSec
-				segState.WaitingForAudioSync = true
-				segState.WaitingAudioSince = time.Now()
-				segState.VideoTimeShiftSec = 0
-				segState.WaitingForKeyframe = false
-				segState.WaitingKeyframeSince = time.Time{}
-			}
-			bufferPendingVideo(segState, s, pkt)
-			tryStartSegmentWithAudioSync(r, segState, streams, sc)
+		base := videoBaseTimestamp(pkt.Pts(), pkt.Dts())
+		if base < 0 {
+			maybeLogStartupBlocked(segState, sc, now, "video timestamp not ready for startup sync", startupWaited, isKey, hasAudio)
 			return nil
 		}
+		expectedDelta := expectedDeltaForPacket(pkt, s, num, den)
+		keyPtsSec := float64(base) * float64(num) / float64(den)
+		if projectedSec, ok := projectedPacketSecForSegmentStart(segState, s.InputStream.Index(), base, expectedDelta, num, den, false); ok {
+			keyPtsSec = projectedSec
+		}
+		if !segState.WaitingForAudioSync {
+			segState.PendingKeyPTS = keyPtsSec
+			segState.WaitingForAudioSync = true
+			segState.WaitingAudioSince = time.Now()
+			segState.VideoTimeShiftSec = 0
+			segState.WaitingForKeyframe = false
+			segState.WaitingKeyframeSince = time.Time{}
+		}
+		bufferPendingVideo(segState, s, pkt)
+		tryStartSegmentWithAudioSync(r, segState, streams, sc)
+		return nil
 	}
 
 	units := int64(0)
@@ -187,20 +246,7 @@ afterAudioCodecProbe:
 		data := pkt.Data()
 		hasParamSets := packetHasParamSets(data, codecID, s.NALULengthSize)
 		if hasParamSets {
-			if prefix := buildVideoParamSetPrefixFromPacket(codecID, data, s.NALULengthSize); len(prefix) > 0 {
-				cached := make([]byte, len(prefix))
-				copy(cached, prefix)
-				s.LastVideoParamSetPrefix = cached
-				s.LastVideoParamSetCodecID = codecID
-				s.LastVideoParamSetWidth = 0
-				s.LastVideoParamSetHeight = 0
-				s.LastVideoParamSetProfile = astiav.ProfileUnknown
-				if s.InputStream != nil && s.InputStream.CodecParameters() != nil {
-					s.LastVideoParamSetWidth = s.InputStream.CodecParameters().Width()
-					s.LastVideoParamSetHeight = s.InputStream.CodecParameters().Height()
-					s.LastVideoParamSetProfile = s.InputStream.CodecParameters().Profile()
-				}
-			}
+			updateCachedVideoParamSetPrefix(s, codecID, buildVideoParamSetPrefixFromPacket(codecID, data, s.NALULengthSize))
 		}
 		if isKey || hasParamSets {
 			cp := s.InputStream.CodecParameters()
@@ -251,7 +297,7 @@ afterAudioCodecProbe:
 			if isVideo && activeVideoFormatChangeTrackingEnabled(segState, s) {
 				outSig := videoCodecSignatureFromCodecParameters(outCP)
 				inSig := videoActiveSegmentInputSignature(s)
-				if outSig != "" && inSig != "" && outSig != inSig {
+				if videoSignaturesDifferentForTransition(outSig, inSig) {
 					uid := ""
 					if sc != nil {
 						uid = sc.StreamUID
@@ -407,10 +453,6 @@ afterAudioCodecProbe:
 			return nil
 		}
 	}
-	if isCorrupt {
-		hlswriter.MarkCorruptInputPacket(segState, sc, s.CachedMediaType, s.InputStream.Index())
-		return nil
-	}
 	if isVideo && segState.Ctx != nil && hasVideo &&
 		segState.SegmentTransitionAudioSwitch &&
 		segState.SegmentVideoPkts == 0 &&
@@ -428,37 +470,33 @@ afterAudioCodecProbe:
 			if !isVideo {
 				bufferPendingAudio(segState, s, pkt)
 			}
-			if !forceStartup {
-				maybeReconnectOnKeyframeTimeout(r, segState, sc)
-			}
+			maybeReconnectOnKeyframeTimeout(r, segState, sc)
 			return nil
 		}
 		segState.WaitingForKeyframe = false
 		segState.WaitingKeyframeSince = time.Time{}
 	}
 	if segState.Ctx == nil && hasVideo {
-		if !isVideo || !isKey {
+		if !isVideo || !isVideoBoundaryStartPacket(pkt, s) {
 			if !isVideo {
 				bufferPendingAudio(segState, s, pkt)
 			}
-			allowNoKeyStartup := forceStartup && isVideo && !segState.PendingDiscontinuity
-			if !allowNoKeyStartup {
-				if !forceStartup {
-					maybeLogStartupBlocked(segState, sc, now, "waiting for keyframe", startupWaited, isKey, hasAudio)
-				}
-				maybeReconnectOnKeyframeTimeout(r, segState, sc)
-				return nil
-			}
-			uid := ""
-			if sc != nil {
-				uid = sc.StreamUID
-			}
-			logging.Warnf("HLS startup fallback (uid:%s): starting without keyframe after %.1fs",
-				uid, startupWaited.Seconds())
+			maybeLogStartupBlocked(segState, sc, now, "waiting for keyframe", startupWaited, isKey, hasAudio)
+			maybeReconnectOnKeyframeTimeout(r, segState, sc)
+			return nil
 		}
 		segState.WaitingKeyframeSince = time.Time{}
-		if !videoConfigReadyForStartWithFallback(segState, s, sc, pkt) && !forceStartup {
+		if !s.IsIngestReady() {
+			maybeLogStartupBlocked(segState, sc, now, "waiting for ingest readiness before segment start", startupWaited, isKey, hasAudio)
+			maybeReconnectOnKeyframeTimeout(r, segState, sc)
+			return nil
+		}
+		if !videoConfigReadyForStartWithFallback(segState, s, sc, pkt) {
 			maybeLogStartupBlocked(segState, sc, now, "video config not ready before segment start", startupWaited, isKey, hasAudio)
+			return nil
+		}
+		if videoBaseTimestamp(pkt.Pts(), pkt.Dts()) < 0 {
+			maybeLogStartupBlocked(segState, sc, now, "video timestamp not ready before segment start", startupWaited, isKey, hasAudio)
 			return nil
 		}
 		if !audioConfigReady(segState, streams) {

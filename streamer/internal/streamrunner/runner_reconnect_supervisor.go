@@ -2,12 +2,20 @@ package streamrunner
 
 import (
 	"fmt"
+	"hash/fnv"
+	"strings"
 	"time"
 
 	"videostream/internal/logging"
+	"videostream/internal/streamio"
 )
 
 const recoveryProgressTimeoutDefault = 25 * time.Second
+
+const (
+	reconnectFirstReadFailureSpreadMin = 100 * time.Millisecond
+	reconnectFirstReadFailureSpreadMax = 900 * time.Millisecond
+)
 
 func sleepOrDone(done <-chan struct{}, d time.Duration) bool {
 	if d <= 0 {
@@ -103,7 +111,11 @@ func (rs *reconnectSupervisor) observeRecoveryProgress(now time.Time) {
 			rs.recoveryDeadline = time.Time{}
 			rs.recoveryAttempts = 0
 			rs.reconnectCtl.markHealthy()
-			logging.Infof("recovery stabilized (uid:%s): completed segment observed", rs.r.SC.StreamUID)
+			if change := rs.r.consumeInputProfileTransition(); change != nil {
+				logging.Infof("%s (uid:%s): %s", change.RecoveryLogLabel(), rs.r.SC.StreamUID, change.Summary())
+			} else {
+				logging.Infof("recovery stabilized (uid:%s): completed segment observed", rs.r.SC.StreamUID)
+			}
 		}
 	}
 	if rs.awaitingRecovery && !rs.recoveryDeadline.IsZero() && now.After(rs.recoveryDeadline) {
@@ -136,6 +148,30 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 		return false
 	}
 	now := time.Now()
+
+	if shouldPreferTCPForBoundaryIntegrityRecovery(trigger, reason) {
+		rs.r.PreferredRTSPTransport = "tcp"
+	}
+
+	if trigger == "read-frame-failure" {
+		lowerReason := strings.ToLower(reason)
+		if strings.Contains(lowerReason, "timeout") || strings.Contains(lowerReason, "timed out") {
+			if rs.reconnectCtl.shouldSuppressTimeoutReconnect(now) {
+				logging.Warnf(
+					"suppressing timeout reconnect due to cooldown (uid:%s): trigger=%s reason=%s",
+					rs.r.SC.StreamUID,
+					trigger,
+					reason,
+				)
+				return true
+			}
+			rs.reconnectCtl.markTimeoutReconnect(now)
+			if streamio.NormalizeRTSPTransport(rs.r.ActiveRTSPTransport) == "tcp" {
+				rs.r.PreferredRTSPTransport = "udp"
+			}
+		}
+	}
+
 	if rs.reconnectCtl.maybeResetForStability(now) {
 		rs.recoveryAttempts = 0
 	}
@@ -183,6 +219,7 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 		}
 
 		waitBase := rs.reconnectCtl.currentDelay()
+		waitBase += reconnectFirstReadFailureSpreadDelay(rs.r.SC.StreamUID, trigger, hardReconnect, rs.reconnectCtl.attemptCount())
 		waitFor := reconnectDelayWithJitter(waitBase, time.Now())
 		if waitFor > 0 && !sleepOrDone(rs.r.Done, waitFor) {
 			return false
@@ -208,4 +245,34 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 		logging.Infof("%s (uid:%s)", successLog, rs.r.SC.StreamUID)
 		return true
 	}
+}
+
+func shouldPreferTCPForBoundaryIntegrityRecovery(trigger string, reason string) bool {
+	if strings.TrimSpace(trigger) != "request" {
+		return false
+	}
+	lowerReason := strings.ToLower(strings.TrimSpace(reason))
+	if lowerReason == "" {
+		return false
+	}
+	return strings.Contains(lowerReason, "invalid video start boundary") ||
+		strings.Contains(lowerReason, "boundary integrity")
+}
+
+func reconnectFirstReadFailureSpreadDelay(streamUID, trigger string, hardReconnect bool, attempt int) time.Duration {
+	if hardReconnect || attempt != 1 || trigger != "read-frame-failure" {
+		return 0
+	}
+	uid := strings.TrimSpace(streamUID)
+	if uid == "" {
+		return reconnectFirstReadFailureSpreadMin
+	}
+	span := reconnectFirstReadFailureSpreadMax - reconnectFirstReadFailureSpreadMin
+	if span <= 0 {
+		return reconnectFirstReadFailureSpreadMin
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(uid))
+	offset := time.Duration(h.Sum32() % uint32(span+1))
+	return reconnectFirstReadFailureSpreadMin + offset
 }

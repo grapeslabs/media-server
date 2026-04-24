@@ -9,11 +9,91 @@ import (
 )
 
 const (
-	maxSegmentSizeBytes   = 100 * 1024 * 1024
-	maxDurationMultiplier = 3.0
-	writeTimeoutSeconds   = 10
-	stalledTimeoutSeconds = 60
+	maxSegmentSizeBytes         = 100 * 1024 * 1024
+	maxDurationMultiplier       = 3.0
+	writeTimeoutSeconds         = 10
+	stalledTimeoutSeconds       = 60
+	minPublishedProgressTimeout = 18 * time.Second
+	maxPublishedProgressTimeout = 2 * time.Minute
+	audioSwitchRecoveryMinHold  = 45 * time.Second
 )
+
+func publishedProgressTimeout(sc *config.StreamConfig) time.Duration {
+	timeout := minPublishedProgressTimeout
+	if sc != nil && sc.SegmentDuration > 0 {
+		candidate := time.Duration(sc.SegmentDuration*2) * time.Second
+		if candidate > timeout {
+			timeout = candidate
+		}
+	}
+	if timeout > maxPublishedProgressTimeout {
+		timeout = maxPublishedProgressTimeout
+	}
+	return timeout
+}
+
+// PublishedProgressTimeout returns the bounded budget for HLS publication recovery.
+func PublishedProgressTimeout(sc *config.StreamConfig) time.Duration {
+	return publishedProgressTimeout(sc)
+}
+
+func audioSwitchRecoveryActive(state *SegmentState, now time.Time) bool {
+	if state == nil {
+		return false
+	}
+	if state.PendingAudioSwitchRollback || state.SegmentTransitionRollback {
+		return true
+	}
+	if !state.AudioCodecFlapSuppressUntil.IsZero() && now.Before(state.AudioCodecFlapSuppressUntil) {
+		return true
+	}
+	return !state.LastAudioCodecSwitchAt.IsZero() && now.Sub(state.LastAudioCodecSwitchAt) <= audioSwitchRecoveryMinHold
+}
+
+func publishedProgressTimeoutForState(state *SegmentState, sc *config.StreamConfig, now time.Time) time.Duration {
+	timeout := publishedProgressTimeout(sc)
+	if audioSwitchRecoveryActive(state, now) && timeout < audioSwitchRecoveryMinHold {
+		timeout = audioSwitchRecoveryMinHold
+	}
+	if timeout > maxPublishedProgressTimeout {
+		timeout = maxPublishedProgressTimeout
+	}
+	return timeout
+}
+
+// PublicationProgressStalled reports active writer states that keep writing temp
+// data without advancing published HLS segments within the allowed budget.
+func PublicationProgressStalled(state *SegmentState, sc *config.StreamConfig, now time.Time) (bool, string) {
+	if state == nil || state.Ctx == nil {
+		return false, ""
+	}
+	if state.BytesWritten == 0 || state.LastWriteTime.IsZero() {
+		return false, ""
+	}
+	if now.Sub(state.LastWriteTime) > writeTimeoutSeconds*time.Second {
+		return false, ""
+	}
+
+	since := state.LastCompletedAt
+	if since.IsZero() {
+		since = state.SegmentStartTime
+	}
+	if since.IsZero() {
+		return false, ""
+	}
+
+	timeout := publishedProgressTimeoutForState(state, sc, now)
+	if now.Sub(since) <= timeout {
+		return false, ""
+	}
+
+	return true, fmt.Sprintf(
+		"published progress stalled: no completed segment for %.1fs (limit %.1fs, writer_idle %.1fs)",
+		now.Sub(since).Seconds(),
+		timeout.Seconds(),
+		now.Sub(state.LastWriteTime).Seconds(),
+	)
+}
 
 func CheckSegmentHealth(state *SegmentState, sc *config.StreamConfig) (healthy bool, reason string) {
 	if state == nil || state.Ctx == nil {
@@ -85,9 +165,7 @@ func ForceCloseSegment(state *SegmentState, sc *config.StreamConfig, reason stri
 	state.OutStreamMedia = nil
 	state.FirstPTS = 0
 	state.LastPTS = 0
-	state.LastPtsUnits = nil
-	state.LastMuxerDts = nil
-	state.LastMuxerPts = nil
+	clearMuxerTimestampFloors(state)
 	state.LastParamHash = nil
 	state.LastVideoSec = 0
 	state.LastAudioSec = 0
@@ -117,6 +195,8 @@ func ForceCloseSegment(state *SegmentState, sc *config.StreamConfig, reason stri
 	state.LastMuxWriteErrLog = time.Time{}
 
 	clearInvalidAVSegmentState(state)
+	resetTransitionDropState(state)
+	state.LastTSCorrectionDiscontinuityAt = time.Time{}
 	MarkTimelineDiscontinuity(state)
 	state.PendingDiscontinuity = true
 	state.NeedInputReconnect = true

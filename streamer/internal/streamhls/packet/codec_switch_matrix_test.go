@@ -3,6 +3,7 @@ package packet
 import (
 	"testing"
 	"videostream/internal/hlswriter"
+	"videostream/internal/streamstate"
 
 	"github.com/asticode/go-astiav"
 )
@@ -39,6 +40,10 @@ func seedRuntimeState(streamState *StreamState) {
 	streamState.PtsOffset = 9
 	streamState.InitNALUs = [][]byte{{1, 2, 3}}
 	streamState.NALULengthSize = 4
+	streamState.ResetVideoParamSetState(streamState.CachedCodecID)
+	if streamState.RequiredVideoParamSets != 0 {
+		streamState.ObservedVideoParamSets = streamState.RequiredVideoParamSets
+	}
 }
 
 func TestRefreshStreamStateFromInputChangeMatrix(t *testing.T) {
@@ -164,9 +169,25 @@ func TestRefreshStreamStateFromInputChangeMatrix(t *testing.T) {
 				if streamState.InitNALUs != nil {
 					t.Fatalf("InitNALUs must be reset")
 				}
+				wantRequiredMask := streamstate.RequiredVideoParamSets(testCase.nextCodec)
+				if streamState.RequiredVideoParamSets != wantRequiredMask {
+					t.Fatalf("RequiredVideoParamSets = %v, want %v", streamState.RequiredVideoParamSets, wantRequiredMask)
+				}
+				if streamState.ObservedVideoParamSets != 0 {
+					t.Fatalf("ObservedVideoParamSets must be reset")
+				}
+				if wantRequiredMask != 0 && streamState.HasCompleteVideoParamSets(testCase.nextCodec) {
+					t.Fatalf("video param-set completeness must be invalidated after reset")
+				}
 			} else {
 				if !streamState.SeenKeyFrame || !streamState.SentInitNALUs || streamState.LastPts != 777 {
 					t.Fatalf("runtime state unexpectedly changed")
+				}
+				if streamState.RequiredVideoParamSets != streamstate.RequiredVideoParamSets(testCase.nextCodec) {
+					t.Fatalf("RequiredVideoParamSets unexpectedly changed")
+				}
+				if streamState.RequiredVideoParamSets != 0 && !streamState.HasCompleteVideoParamSets(testCase.nextCodec) {
+					t.Fatalf("video param-set completeness unexpectedly changed")
 				}
 			}
 		})
@@ -342,6 +363,7 @@ func TestVideoConfigReadyForStartMatrix(t *testing.T) {
 		h264NoParamPkt.Unref()
 		h264NoParamPkt.Free()
 	}()
+	h264State.ResetVideoParamSetState(astiav.CodecIDH264)
 	if videoConfigReadyForStart(&hlswriter.SegmentState{}, h264State, h264NoParamPkt) {
 		t.Fatalf("h264 startup without parameter sets must not be start-ready")
 	}
@@ -353,6 +375,10 @@ func TestVideoConfigReadyForStartMatrix(t *testing.T) {
 	h264State.LastVideoParamSetProfile = h264State.InputStream.CodecParameters().Profile()
 	h264State.LastVideoParamSetWidth = h264State.InputStream.CodecParameters().Width()
 	h264State.LastVideoParamSetHeight = h264State.InputStream.CodecParameters().Height()
+	h264State.MarkObservedVideoParamSetsFromNALUs(astiav.CodecIDH264, [][]byte{
+		{0x67, 0x64, 0x00, 0x1f},
+		{0x68, 0xeb, 0xef, 0x20},
+	})
 	if !videoConfigReadyForStart(&hlswriter.SegmentState{}, h264State, h264NoParamPkt) {
 		t.Fatalf("h264 startup must accept usable cached parameter-set prefix")
 	}
@@ -371,9 +397,14 @@ func TestVideoConfigReadyForStartMatrix(t *testing.T) {
 	h264State.LastVideoParamSetProfile = astiav.ProfileUnknown
 	h264State.LastVideoParamSetWidth = 0
 	h264State.LastVideoParamSetHeight = 0
+	h264State.ResetVideoParamSetState(astiav.CodecIDH264)
 
 	h264State.UseTranscode = true
-	h264State.TranscodeExtraData = []byte{1, 2, 3}
+	h264State.TranscodeExtraData = []byte{
+		0x01, 0x64, 0x00, 0x1F, 0xFF, 0xE1,
+		0x00, 0x04, 0x67, 0x42, 0x00, 0x1E,
+		0x01, 0x00, 0x04, 0x68, 0xCE, 0x06, 0xE2,
+	}
 	if !videoConfigReadyForStart(&hlswriter.SegmentState{}, h264State, h264NoParamPkt) {
 		t.Fatalf("h264 startup must accept transcode codec config")
 	}
@@ -383,10 +414,15 @@ func TestVideoConfigReadyForStartMatrix(t *testing.T) {
 
 	h264State.UseTranscode = false
 	h264State.TranscodeExtraData = nil
+	h264State.ResetVideoParamSetState(astiav.CodecIDH264)
 	segStateDisc := &hlswriter.SegmentState{
 		PendingDiscontinuity: true,
 		ExtraDataOverride: map[int][]byte{
-			h264State.InputStream.Index(): {0x11, 0x90},
+			h264State.InputStream.Index(): {
+				0x01, 0x64, 0x00, 0x1F, 0xFF, 0xE1,
+				0x00, 0x04, 0x67, 0x42, 0x00, 0x1E,
+				0x01, 0x00, 0x04, 0x68, 0xCE, 0x06, 0xE2,
+			},
 		},
 	}
 	if !videoConfigReadyForStart(segStateDisc, h264State, h264NoParamPkt) {

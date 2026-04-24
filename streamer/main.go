@@ -16,6 +16,7 @@ import (
 	"videostream/internal/logging"
 	"videostream/internal/offload"
 	"videostream/internal/stream"
+	"videostream/internal/streamio"
 )
 
 func main() {
@@ -26,6 +27,7 @@ func main() {
 	if err := logging.SetLevelFromString(cfg.LogLevel); err != nil {
 		logging.Fatalf("invalid log level %q: %v", cfg.LogLevel, err)
 	}
+	streamio.SetDefaultRTSPReadTimeout(cfg.RTSPReadTimeout())
 	if err := logging.InitSentry(logging.SentryOptions{
 		DSN:                cfg.SentryDSN,
 		Environment:        cfg.SentryEnv,

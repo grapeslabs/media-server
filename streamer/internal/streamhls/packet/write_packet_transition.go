@@ -115,6 +115,58 @@ func audioPacketSeenRecently(segState *hlswriter.SegmentState, streamIdx int, no
 	return now.Sub(seenAt) <= audioSeenGrace(sc)
 }
 
+func hasObservedRealAudio(segState *hlswriter.SegmentState, streamIdx int) bool {
+	if segState == nil || streamIdx < 0 {
+		return false
+	}
+	if segState.PendingAudio != nil {
+		if queued := segState.PendingAudio[streamIdx]; len(queued) > 0 {
+			return true
+		}
+	}
+	if segState.AudioPacketSeenAt == nil {
+		return false
+	}
+	seenAt, ok := segState.AudioPacketSeenAt[streamIdx]
+	return ok && !seenAt.IsZero()
+}
+
+func shouldKeepAudioRequiredDuringRecovery(segState *hlswriter.SegmentState, ss *StreamState, now time.Time) bool {
+	if segState == nil || ss == nil || ss.InputStream == nil {
+		return false
+	}
+	streamIdx := ss.InputStream.Index()
+	if !hasObservedRealAudio(segState, streamIdx) {
+		return false
+	}
+
+	recoveryActive := segState.PendingAudioSwitchTransition ||
+		segState.PendingAudioSwitchRollback ||
+		segState.SegmentTransitionAudioSwitch ||
+		segState.SegmentTransitionRollback ||
+		segState.SegmentEndedByAudioSwitch ||
+		segState.PostMismatchRecoveryGuard ||
+		segState.WaitingForAudioSync ||
+		hasAudioTransitionSequence(segState) ||
+		isAudioSyncSuppressed(segState, now)
+	if !recoveryActive && !segState.LastAudioCodecSwitchAt.IsZero() &&
+		now.Sub(segState.LastAudioCodecSwitchAt) <= audioCodecFlapSuppressWindow {
+		recoveryActive = true
+	}
+	if !recoveryActive {
+		return false
+	}
+
+	if segState.AudioPacketSeenAt == nil {
+		return true
+	}
+	seenAt := segState.AudioPacketSeenAt[streamIdx]
+	if seenAt.IsZero() {
+		return true
+	}
+	return now.Sub(seenAt) <= audioSeenGraceMax+audioSyncSuppressMax
+}
+
 func hasMuxableAudioInStreams(segState *hlswriter.SegmentState, streams map[int]*StreamState) bool {
 	if isAudioSyncSuppressed(segState, time.Now()) {
 		return false
@@ -131,6 +183,35 @@ func hasMuxableAudioInStreams(segState *hlswriter.SegmentState, streams map[int]
 	return false
 }
 
+func setSegmentAudioExpectation(segState *hlswriter.SegmentState, streamIdx int, expectation hlswriter.SegmentAudioExpectation) {
+	if segState == nil || streamIdx < 0 {
+		return
+	}
+	if segState.SegmentAudioExpectation == nil {
+		segState.SegmentAudioExpectation = make(map[int]hlswriter.SegmentAudioExpectation)
+	}
+	if expectation == hlswriter.SegmentAudioExpectationUnknown {
+		delete(segState.SegmentAudioExpectation, streamIdx)
+		return
+	}
+	segState.SegmentAudioExpectation[streamIdx] = expectation
+}
+
+func runtimeAudioExpectationForStream(segState *hlswriter.SegmentState, ss *StreamState, now time.Time, sc *config.StreamConfig) hlswriter.SegmentAudioExpectation {
+	if ss == nil || ss.InputStream == nil || ss.CachedMediaType != astiav.MediaTypeAudio {
+		return hlswriter.SegmentAudioExpectationUnknown
+	}
+	target := resolveTargetCodecForAudio(segState, ss)
+	if !isHLSSyncableAudioCodec(target) {
+		return hlswriter.SegmentAudioExpectationUnknown
+	}
+	if audioPacketSeenRecently(segState, ss.InputStream.Index(), now, sc) ||
+		shouldKeepAudioRequiredDuringRecovery(segState, ss, now) {
+		return hlswriter.SegmentAudioExpectationRequired
+	}
+	return hlswriter.SegmentAudioExpectationOptional
+}
+
 func buildSegmentInputStreams(segState *hlswriter.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig) map[int]*astiav.Stream {
 	inStreams := make(map[int]*astiav.Stream, len(streams))
 	now := time.Now()
@@ -140,12 +221,14 @@ func buildSegmentInputStreams(segState *hlswriter.SegmentState, streams map[int]
 			continue
 		}
 		if ss.CachedMediaType == astiav.MediaTypeAudio {
+			expectation := runtimeAudioExpectationForStream(segState, ss, now, sc)
+			setSegmentAudioExpectation(segState, idx, expectation)
 			target := resolveTargetCodecForAudio(segState, ss)
 			if isHLSSyncableAudioCodec(target) {
 				if suppressAudio {
 					continue
 				}
-				if !audioPacketSeenRecently(segState, idx, now, sc) {
+				if expectation != hlswriter.SegmentAudioExpectationRequired {
 					if segState != nil {
 						until := now.Add(audioSyncSuppressionDuration(sc))
 						if until.After(segState.AudioSyncSuppressedUntil) {
@@ -296,6 +379,13 @@ func activeVideoFormatChangeTrackingEnabled(segState *hlswriter.SegmentState, s 
 		return false
 	}
 	return true
+}
+
+func videoSignaturesDifferentForTransition(outSignature, inSignature string) bool {
+	if outSignature == "" || inSignature == "" {
+		return false
+	}
+	return !hlswriter.VideoSignaturesEquivalent(outSignature, inSignature)
 }
 
 func videoActiveSegmentInputSignature(s *StreamState) string {
@@ -627,6 +717,32 @@ func audioConfigReady(segState *hlswriter.SegmentState, streams map[int]*StreamS
 		}
 	}
 	return true
+}
+
+func suppressRollbackCodecFlap(segState *hlswriter.SegmentState, s *StreamState, expectedCodec, observedCodec astiav.CodecID) bool {
+	if segState == nil || s == nil || s.InputStream == nil {
+		return false
+	}
+	if !segState.PendingAudioSwitchTransition &&
+		!segState.SegmentTransitionAudioSwitch &&
+		!segState.SegmentEndedByAudioSwitch {
+		return false
+	}
+	if segState.LastAudioCodecSwitchStream != s.InputStream.Index() {
+		return false
+	}
+	// During an active audio-switch transition, suppress immediate reverse
+	// codec flaps (AAC<->MP2 oscillation) so we do not re-arm discontinuity
+	// every few packets before the transition settles.
+	return segState.LastAudioCodecSwitchTo == expectedCodec &&
+		segState.LastAudioCodecSwitchFrom == observedCodec
+}
+
+func isAudioCodecFlapSuppressed(segState *hlswriter.SegmentState, now time.Time) bool {
+	if segState == nil || segState.AudioCodecFlapSuppressUntil.IsZero() {
+		return false
+	}
+	return now.Before(segState.AudioCodecFlapSuppressUntil)
 }
 
 func observedAudioCodecFromPacket(expected astiav.CodecID, data []byte) astiav.CodecID {

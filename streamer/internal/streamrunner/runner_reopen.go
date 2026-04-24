@@ -12,14 +12,18 @@ import (
 
 func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL string) error {
 	runtimeContainer := r.runtimeContainer()
+	previousInputProfile := r.lastKnownInputProfile()
+	previousOutputSig := r.lastKnownOutputSignature()
 	preferredTransport := r.PreferredRTSPTransport
 	if preferredTransport == "" {
 		preferredTransport = runtimeContainer.defaultRTSPTransportForInput(r.SC.InputURL)
+		r.PreferredRTSPTransport = preferredTransport
 	}
-	ifc, selectedTransport, err := runtimeContainer.openInputWithFallback(r.SC.InputURL, preferredTransport)
+	ifc, selectedTransport, openStats, err := runtimeContainer.openInputWithFallback(r.SC.InputURL, preferredTransport)
 	if err != nil {
 		return fmt.Errorf("reopen input %s: %w", sanitizedInputURL, err)
 	}
+	logInputOpenStats(r.SC.StreamUID, "reopen input", openStats)
 	runtimeContainer.registerFormatContext(ifc, r.SC.StreamUID)
 	runtimeContainer.registerFormatContextRunner(ifc, r)
 	if selectedTransport != "" {
@@ -28,10 +32,15 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 			logging.Warnf("RTSP transport switched after reconnect (uid:%s): %s -> %s", r.SC.StreamUID, prevTransport, selectedTransport)
 		}
 		r.ActiveRTSPTransport = selectedTransport
-		r.PreferredRTSPTransport = selectedTransport
+		logging.Infof(
+			"RTSP input reopened (uid:%s): active_transport=%s preferred_transport=%s read_timeout_us=%s",
+			r.SC.StreamUID,
+			reconnectTransportLabel(r.ActiveRTSPTransport),
+			reconnectTransportLabel(r.PreferredRTSPTransport),
+			streamio.CurrentRTSPReadTimeoutUS(),
+		)
 	} else {
 		r.ActiveRTSPTransport = ""
-		r.PreferredRTSPTransport = ""
 	}
 
 	newStreams := make(map[int]*StreamState)
@@ -41,16 +50,16 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 			continue
 		}
 		newStreams[is.Index()] = &StreamState{
-			InputStream:     is,
-			CachedMediaType: mt,
-			CachedCodecID:   is.CodecParameters().CodecID(),
-			CachedTimeBase:  is.TimeBase(),
-			SeenKeyFrame:    false,
-			LastPts:         0,
-			SentInitNALUs:   false,
+			InputStream:       is,
+			CachedMediaType:   mt,
+			CachedCodecID:     is.CodecParameters().CodecID(),
+			CachedTimeBase:    is.TimeBase(),
+			SeenKeyFrame:      false,
+			LastPts:           -1,
+			LastRTSPPlayEpoch: 0,
+			SentInitNALUs:     false,
 		}
 	}
-
 	for _, ss := range newStreams {
 		if err := initBSF(ss); err != nil {
 			for _, s := range newStreams {
@@ -60,7 +69,14 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 			return fmt.Errorf("reopen init bsf: %w", err)
 		}
 	}
+	currentInputProfile := snapshotInputProfileWithWeakHints(ifc, newStreams)
+	if err := validateRecoverableInputProfile(currentInputProfile); err != nil {
+		runtimeContainer.closeInput(ifc)
+		return fmt.Errorf("reopen input %s: %w", sanitizedInputURL, err)
+	}
 	primeTranscodeOverrides(r.SC, newStreams)
+	currentOutputSig := outputSignatureFromStreamStates(newStreams)
+	profileTransition := classifyInputProfileTransition(previousInputProfile, previousOutputSig, currentInputProfile, currentOutputSig)
 
 	var gstreamOriginal *gortsplib.ServerStream
 	var gstreamTranscode *gortsplib.ServerStream
@@ -132,6 +148,8 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 	r.ReconnectMu.Lock()
 	r.ReconnectReason = ""
 	r.ReconnectMu.Unlock()
+	r.updateKnownProfiles(currentInputProfile, currentOutputSig)
+	r.setInputProfileTransition(profileTransition)
 
 	r.StreamsMu.Lock()
 	r.Streams = nil
@@ -142,8 +160,16 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 	r.SwapPrimaryStream(gstreamOriginal)
 	r.SwapTranscodeStream(gstreamTranscode)
 	r.resetSegmentStateForReconnect()
+	r.startUnknownStreamGraceWindow()
 	if inputPacer != nil {
 		inputPacer.reset()
+	}
+	if profileTransition != nil {
+		logging.Infof("%s (uid:%s): %s",
+			profileTransition.ReopenLogLabel(),
+			r.SC.StreamUID,
+			profileTransition.Summary(),
+		)
 	}
 	return nil
 }

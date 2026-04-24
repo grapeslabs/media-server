@@ -17,6 +17,7 @@ import (
 	"videostream/internal/rtsp"
 	"videostream/internal/streamio"
 	runnerhls "videostream/internal/streamrunner/hls"
+	runnerrtsp "videostream/internal/streamrunner/rtsp"
 
 	"github.com/asticode/go-astiav"
 	"github.com/bluenviron/gortsplib/v5"
@@ -25,6 +26,8 @@ import (
 const (
 	// Keep queue bounded while still allowing short I/O stalls without immediate packet shedding.
 	hlsPacketQueueCapacity = 480
+	// Decouple RTSP proxy output from the input read loop.
+	rtspPacketQueueCapacity = 480
 )
 
 var ffmpegLogCallbackOnce sync.Once
@@ -151,16 +154,25 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 		Handlers:               nil,
 		HLSChan:                make(chan PacketWithGen, hlsPacketQueueCapacity),
 		HLSStop:                make(chan struct{}),
+		RTSPChan:               make(chan runnerrtsp.PacketWithGen, rtspPacketQueueCapacity),
+		RTSPStop:               make(chan struct{}),
+	}
+	if runner.IFC != nil {
+		runner.startUnknownStreamGraceWindow()
+		runner.updateKnownProfiles(
+			snapshotInputProfileWithWeakHints(runner.IFC, runner.Streams),
+			outputSignatureFromStreamStates(runner.Streams),
+		)
 	}
 	if runner.IFC != nil {
 		runtimeContainer.registerFormatContextRunner(runner.IFC, runner)
 	}
-	if runner.ActiveRTSPTransport != "" {
-		runner.PreferredRTSPTransport = runner.ActiveRTSPTransport
-	}
 	runner.HLSWriterProgressNs.Store(time.Now().UnixNano())
 
 	go runner.hlsWriter()
+	if sc.EnableRTSP {
+		go runner.rtspWriter()
+	}
 
 	if sc.EnableHLS {
 		go runnerhls.RunWatchdog(runner)
@@ -187,10 +199,20 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 	ensureFFmpegLogCallbackInstalled()
 
 	preferredRTSPTransport := runtimeContainer.defaultRTSPTransportForInput(sc.InputURL)
-	ifc, activeRTSPTransport, err := runtimeContainer.openInputWithFallback(sc.InputURL, preferredRTSPTransport)
+	ifc, activeRTSPTransport, openStats, err := runtimeContainer.openInputWithFallback(sc.InputURL, preferredRTSPTransport)
 	if err != nil {
 		logging.Errorf("initStream failed: open input %s: %v", sanitizedInputURL, err)
 		return nil, nil, nil, nil, nil, "", fmt.Errorf("open input %s: %w", sanitizedInputURL, err)
+	}
+	logInputOpenStats(sc.StreamUID, "input opened", openStats)
+	if activeRTSPTransport != "" {
+		logging.Infof(
+			"RTSP input opened (uid:%s): active_transport=%s preferred_transport=%s read_timeout_us=%s",
+			sc.StreamUID,
+			reconnectTransportLabel(activeRTSPTransport),
+			reconnectTransportLabel(preferredRTSPTransport),
+			streamio.CurrentRTSPReadTimeoutUS(),
+		)
 	}
 	if sc != nil {
 		runtimeContainer.registerFormatContext(ifc, sc.StreamUID)
@@ -216,6 +238,11 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 			SeenKeyFrame:    false,
 		}
 	}
+	if err := validateRecoverableInputProfile(snapshotInputProfileFromFormatContext(ifc)); err != nil {
+		runtimeContainer.closeInput(ifc)
+		logging.Errorf("initStream failed: %v", err)
+		return nil, nil, nil, nil, nil, "", err
+	}
 
 	for _, ss := range streams {
 		if ss.InputStream.CodecParameters().MediaType() == astiav.MediaTypeVideo {
@@ -225,6 +252,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 				logging.Warnf("fixing insane fps %.2f to 30 (uid:%s idx:%d)", fps, sc.StreamUID, ss.InputStream.Index())
 				ss.InputStream.SetAvgFrameRate(astiav.NewRational(30, 1))
 				ss.InputStream.SetRFrameRate(astiav.NewRational(30, 1))
+				ss.FrameRateSanitized = true
 			}
 		}
 		if err := initBSF(ss); err != nil {

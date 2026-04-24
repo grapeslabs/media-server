@@ -564,6 +564,75 @@ func TestSFTPBackendDelete(t *testing.T) {
 			t.Fatalf("error missing backend/operation context: %v", err)
 		}
 	})
+
+	t.Run("delete prunes empty parent directories below base path", func(t *testing.T) {
+		client := &fakeSFTPClient{
+			files: map[string][]byte{
+				"archive/camera/2026/04/segment.ts": []byte("payload"),
+			},
+			modTimes: map[string]time.Time{
+				"archive/camera/2026/04/segment.ts": time.Now().UTC(),
+			},
+		}
+		backend := newTestSFTPBackend(t, client)
+		if err := backend.Delete(nil, ObjectRef{ObjectKey: "camera/2026/04/segment.ts"}); err != nil {
+			t.Fatalf("Delete() error = %v", err)
+		}
+		want := []string{
+			"archive/camera/2026/04",
+			"archive/camera/2026",
+			"archive/camera",
+		}
+		if strings.Join(client.removeDirCalls, "|") != strings.Join(want, "|") {
+			t.Fatalf("removeDirCalls = %v, want %v", client.removeDirCalls, want)
+		}
+	})
+
+	t.Run("delete stops pruning when parent stays non-empty", func(t *testing.T) {
+		client := &fakeSFTPClient{
+			files: map[string][]byte{
+				"archive/camera/2026/04/segment.ts": []byte("payload"),
+				"archive/camera/2026/keep.ts":       []byte("keep"),
+			},
+			modTimes: map[string]time.Time{
+				"archive/camera/2026/04/segment.ts": time.Now().UTC(),
+				"archive/camera/2026/keep.ts":       time.Now().UTC(),
+			},
+		}
+		backend := newTestSFTPBackend(t, client)
+		if err := backend.Delete(nil, ObjectRef{ObjectKey: "camera/2026/04/segment.ts"}); err != nil {
+			t.Fatalf("Delete() error = %v", err)
+		}
+		want := []string{
+			"archive/camera/2026/04",
+			"archive/camera/2026",
+		}
+		if strings.Join(client.removeDirCalls, "|") != strings.Join(want, "|") {
+			t.Fatalf("removeDirCalls = %v, want %v", client.removeDirCalls, want)
+		}
+	})
+
+	t.Run("delete stays successful when prune hits retryable directory remove failure", func(t *testing.T) {
+		client := &fakeSFTPClient{
+			files: map[string][]byte{
+				"archive/camera/2026/04/segment.ts": []byte("payload"),
+			},
+			modTimes: map[string]time.Time{
+				"archive/camera/2026/04/segment.ts": time.Now().UTC(),
+			},
+			removeDirErrByPath: map[string]error{
+				"archive/camera/2026/04": &testNetError{msg: "write: broken pipe"},
+			},
+		}
+		backend := newTestSFTPBackend(t, client)
+		if err := backend.Delete(nil, ObjectRef{ObjectKey: "camera/2026/04/segment.ts"}); err != nil {
+			t.Fatalf("Delete() error = %v, want nil after payload delete success", err)
+		}
+		want := []string{"archive/camera/2026/04"}
+		if strings.Join(client.removeDirCalls, "|") != strings.Join(want, "|") {
+			t.Fatalf("removeDirCalls = %v, want %v", client.removeDirCalls, want)
+		}
+	})
 }
 
 func TestSFTPBackendRetryableClassification(t *testing.T) {
@@ -730,18 +799,20 @@ type fakeSFTPClient struct {
 
 	modTimes map[string]time.Time
 
-	openFileCalls []fakeOpenFileCall
-	renameCalls   []fakeRenameCall
-	removeCalls   []string
-	mkdirCalls    []string
+	openFileCalls  []fakeOpenFileCall
+	renameCalls    []fakeRenameCall
+	removeCalls    []string
+	removeDirCalls []string
+	mkdirCalls     []string
 
-	openErrByPath   map[string]error
-	statErrByPath   map[string]error
-	removeErrByPath map[string]error
-	openFileErr     error
-	renameErr       error
-	closeErr        error
-	mkdirErr        error
+	openErrByPath      map[string]error
+	statErrByPath      map[string]error
+	removeErrByPath    map[string]error
+	removeDirErrByPath map[string]error
+	openFileErr        error
+	renameErr          error
+	closeErr           error
+	mkdirErr           error
 
 	renameHook func(oldName string, newName string, c *fakeSFTPClient) error
 }
@@ -809,6 +880,20 @@ func (c *fakeSFTPClient) Remove(name string) error {
 	}
 	delete(c.files, name)
 	delete(c.modTimes, name)
+	return nil
+}
+
+func (c *fakeSFTPClient) RemoveDirectory(name string) error {
+	c.removeDirCalls = append(c.removeDirCalls, name)
+	if err, ok := c.removeDirErrByPath[name]; ok && err != nil {
+		return err
+	}
+	prefix := strings.Trim(name, "/") + "/"
+	for filePath := range c.files {
+		if strings.HasPrefix(strings.Trim(filePath, "/"), prefix) {
+			return errors.New("directory not empty")
+		}
+	}
 	return nil
 }
 

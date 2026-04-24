@@ -116,9 +116,11 @@ func TestApplyHLSDiscontinuityLockedResetsCoreState(t *testing.T) {
 			0: {Init: true, LastInPts: 1000, LastOutPts: 900, DiscActive: false},
 			1: {Init: true, LastInPts: 1200, LastOutPts: 1100, DiscActive: false},
 		},
-		LastPtsUnits: map[int]int64{0: 100, 1: 200},
-		LastMuxerDts: map[int]int64{0: 90, 1: 190},
-		LastMuxerPts: map[int]int64{0: 95, 1: 195},
+		LastPtsUnits:       map[int]int64{0: 100, 1: 200},
+		LastMuxerDts:       map[int]int64{0: 90, 1: 190},
+		LastMuxerPts:       map[int]int64{0: 95, 1: 195},
+		LastGlobalMuxerDts: map[int]int64{0: 290, 1: 390},
+		LastGlobalMuxerPts: map[int]int64{0: 295, 1: 395},
 		LastParamHash: map[int]uint64{
 			0: 11,
 			1: 22,
@@ -166,6 +168,9 @@ func TestApplyHLSDiscontinuityLockedResetsCoreState(t *testing.T) {
 	}
 	if segState.LastPtsUnits != nil || segState.LastMuxerDts != nil || segState.LastMuxerPts != nil || segState.LastParamHash != nil {
 		t.Fatalf("expected muxer/timeline caches to be reset")
+	}
+	if segState.LastGlobalMuxerDts != nil || segState.LastGlobalMuxerPts != nil {
+		t.Fatalf("expected global muxer/timeline caches to be reset")
 	}
 	for idx, timeline := range segState.Timeline {
 		if timeline == nil {

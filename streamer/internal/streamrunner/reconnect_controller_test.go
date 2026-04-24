@@ -98,3 +98,21 @@ func TestReconnectDelayWithJitterBounds(t *testing.T) {
 		t.Fatalf("jittered delay out of bounds: got=%s range=[%s,%s]", got, min, max)
 	}
 }
+
+func TestReconnectFirstReadFailureSpreadDelay(t *testing.T) {
+	if got := reconnectFirstReadFailureSpreadDelay("uid-a", "read-frame-failure", false, 1); got < reconnectFirstReadFailureSpreadMin || got > reconnectFirstReadFailureSpreadMax {
+		t.Fatalf("unexpected spread delay bounds: got=%s range=[%s,%s]", got, reconnectFirstReadFailureSpreadMin, reconnectFirstReadFailureSpreadMax)
+	}
+	if got := reconnectFirstReadFailureSpreadDelay("uid-a", "read-frame-failure", false, 1); got != reconnectFirstReadFailureSpreadDelay("uid-a", "read-frame-failure", false, 1) {
+		t.Fatalf("expected deterministic delay for same uid")
+	}
+	if got := reconnectFirstReadFailureSpreadDelay("uid-a", "request", false, 1); got != 0 {
+		t.Fatalf("expected no spread for non read-frame trigger, got %s", got)
+	}
+	if got := reconnectFirstReadFailureSpreadDelay("uid-a", "read-frame-failure", true, 1); got != 0 {
+		t.Fatalf("expected no spread for hard reconnect, got %s", got)
+	}
+	if got := reconnectFirstReadFailureSpreadDelay("uid-a", "read-frame-failure", false, 2); got != 0 {
+		t.Fatalf("expected no spread after first attempt, got %s", got)
+	}
+}

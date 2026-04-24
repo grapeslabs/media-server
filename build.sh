@@ -129,6 +129,7 @@ fetch_any() {
 
 APT_OPTS=()
 APT_SOURCE_FILE=""
+SRT_DEV_PACKAGE=""
 
 cleanup_tmp_apt_sources() {
   if [[ -n "${APT_SOURCE_FILE}" && -f "${APT_SOURCE_FILE}" ]]; then
@@ -176,6 +177,23 @@ EOF
   esac
 
   return 0
+}
+
+apt_cache_show() {
+  apt-cache "${APT_OPTS[@]}" show "$1" >/dev/null 2>&1
+}
+
+pick_first_available_package() {
+  local pkg=""
+
+  for pkg in "$@"; do
+    if apt_cache_show "${pkg}"; then
+      echo "${pkg}"
+      return 0
+    fi
+  done
+
+  return 1
 }
 
 apt_update_prepare() {
@@ -247,12 +265,23 @@ if ! apt_update_prepare; then
   echo "apt-get update failed in all modes."
   exit 1
 fi
-run_root_env DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y \
-  build-essential git nasm yasm pkg-config curl wget ca-certificates xz-utils libc-bin \
-  libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
-  libx264-dev libx265-dev libnuma-dev libvpx-dev libmp3lame-dev \
-  libopus-dev libdav1d-dev libaom-dev libsrt-openssl-dev libshaderc-dev libass-dev \
+
+INSTALL_PACKAGES=(
+  build-essential git nasm yasm pkg-config curl wget ca-certificates xz-utils libc-bin
+  libssl-dev
+  libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
+  libx264-dev libx265-dev libnuma-dev libvpx-dev libmp3lame-dev
+  libopus-dev libdav1d-dev libaom-dev libass-dev
   libva-dev libvdpau-dev libwebp-dev libxml2-dev zlib1g-dev
+)
+
+if SRT_DEV_PACKAGE="$(pick_first_available_package libsrt-openssl-dev libsrt-gnutls-dev)"; then
+  INSTALL_PACKAGES+=("${SRT_DEV_PACKAGE}")
+else
+  echo "SRT development package is not available in apt sources; FFmpeg will be built without libsrt."
+fi
+
+run_root_env DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y "${INSTALL_PACKAGES[@]}"
 
 if ! need_cmd nasm; then
   echo "nasm is required for ffmpeg x86 assembly build, but it was not found after install."
@@ -328,11 +357,32 @@ if [[ "${FFMPEG_OK}" -ne 1 ]]; then
   mkdir -p "${BUILD_DIR}/ffmpeg-src"
   tar -C "${BUILD_DIR}/ffmpeg-src" --strip-components=1 -xf "${BUILD_DIR}/${FFMPEG_TARBALL}"
   pushd "${BUILD_DIR}/ffmpeg-src" >/dev/null
-  ./configure --prefix=/usr/local --enable-gpl \
-    --enable-libx264 --enable-libx265 \
-    --enable-libmp3lame --enable-libopus --enable-libdav1d --enable-libaom \
-    --enable-libsrt --enable-libass --enable-libwebp --enable-libvpx \
-    --enable-shared --disable-static --disable-doc --disable-debug --enable-pic
+  FFMPEG_CONFIGURE_FLAGS=(
+    --prefix=/usr/local
+    --enable-gpl
+    --enable-libx264
+    --enable-libx265
+    --enable-libmp3lame
+    --enable-libopus
+    --enable-libdav1d
+    --enable-libaom
+    --enable-libass
+    --enable-libwebp
+    --enable-libvpx
+    --enable-shared
+    --disable-static
+    --disable-doc
+    --disable-debug
+    --enable-pic
+  )
+  if [[ -n "${SRT_DEV_PACKAGE}" ]]; then
+    if pkg-config --exists "srt >= 1.3.0"; then
+      FFMPEG_CONFIGURE_FLAGS+=(--enable-libsrt)
+    else
+      echo "SRT development package was installed but pkg-config could not resolve srt; building FFmpeg without libsrt."
+    fi
+  fi
+  ./configure "${FFMPEG_CONFIGURE_FLAGS[@]}"
   make -j"$(nproc)"
   run_root make install
   run_root "${LDCONFIG_BIN}"

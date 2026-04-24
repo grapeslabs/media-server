@@ -2,6 +2,7 @@ package packet
 
 import (
 	"fmt"
+	"sort"
 	"time"
 
 	"videostream/internal/config"
@@ -9,6 +10,12 @@ import (
 	"videostream/internal/logging"
 
 	"github.com/asticode/go-astiav"
+)
+
+const (
+	transitionPendingVideoTrimThreshold = 96
+	transitionPendingAudioTrimThreshold = 192
+	transitionPendingTrimMinWait        = 3 * time.Second
 )
 
 func pendingAudioFirstSec(segState *hlswriter.SegmentState, streams map[int]*StreamState) (float64, bool) {
@@ -77,6 +84,18 @@ func pendingVideoCount(segState *hlswriter.SegmentState) int {
 		total += len(list)
 	}
 	return total
+}
+
+func startupVideoIngestReady(streams map[int]*StreamState) bool {
+	for _, ss := range streams {
+		if ss == nil || ss.CachedMediaType != astiav.MediaTypeVideo {
+			continue
+		}
+		if !ss.IsIngestReady() {
+			return false
+		}
+	}
+	return true
 }
 
 func pendingAudioCount(segState *hlswriter.SegmentState) int {
@@ -279,10 +298,174 @@ func reportStartSegmentFailure(r Runtime, segState *hlswriter.SegmentState, sc *
 	}
 }
 
-func recoverTransitionConsistencyStall(segState *hlswriter.SegmentState, sc *config.StreamConfig, waited time.Duration) {
+func shouldTrimPendingTransitionBacklog(segState *hlswriter.SegmentState, waited time.Duration) bool {
+	if segState == nil || !segState.PendingAudioSwitchTransition {
+		return false
+	}
+	return waited >= transitionPendingTrimMinWait ||
+		pendingVideoCount(segState) >= transitionPendingVideoTrimThreshold ||
+		pendingAudioCount(segState) >= transitionPendingAudioTrimThreshold
+}
+
+func purgeStalePendingTransitionBacklog(segState *hlswriter.SegmentState, streams map[int]*StreamState) bool {
+	if segState == nil || !segState.PendingAudioSwitchTransition {
+		return false
+	}
+
+	trimmed := false
+	for idx, list := range segState.PendingAudio {
+		ss := streams[idx]
+		if ss == nil || ss.CachedMediaType != astiav.MediaTypeAudio {
+			continue
+		}
+		targetCodec := resolveTargetCodecForAudio(segState, ss)
+		if !isHLSSyncableAudioCodec(targetCodec) {
+			continue
+		}
+
+		stableStart, ok := lastStablePendingTransitionAudioIndex(segState, ss, list)
+		if !ok {
+			stableStart, ok = lastPendingTransitionAudioRunIndex(segState, ss, list, false)
+		}
+		if !ok {
+			for _, pkt := range list {
+				if pkt == nil {
+					continue
+				}
+				pkt.Unref()
+				pkt.Free()
+			}
+			delete(segState.PendingAudio, idx)
+			if segState.PendingAudioTB != nil {
+				delete(segState.PendingAudioTB, idx)
+			}
+			trimmed = true
+			continue
+		}
+		if stableStart <= 0 {
+			continue
+		}
+		for _, pkt := range list[:stableStart] {
+			if pkt == nil {
+				continue
+			}
+			pkt.Unref()
+			pkt.Free()
+		}
+		segState.PendingAudio[idx] = list[stableStart:]
+		trimmed = true
+	}
+
+	for idx, list := range segState.PendingVideo {
+		ss := streams[idx]
+		if ss == nil || ss.CachedMediaType != astiav.MediaTypeVideo {
+			continue
+		}
+
+		startIdx, _, ok := lastTransitionPendingVideoStartIndex(segState, ss, list)
+		if !ok {
+			for _, pkt := range list {
+				if pkt == nil {
+					continue
+				}
+				pkt.Unref()
+				pkt.Free()
+			}
+			delete(segState.PendingVideo, idx)
+			if segState.PendingVideoTB != nil {
+				delete(segState.PendingVideoTB, idx)
+			}
+			if segState.PendingVideoAt != nil {
+				delete(segState.PendingVideoAt, idx)
+			}
+			if segState.PendingVideoSignature != nil {
+				delete(segState.PendingVideoSignature, idx)
+			}
+			trimmed = true
+			continue
+		}
+		if startIdx <= 0 {
+			continue
+		}
+		for _, pkt := range list[:startIdx] {
+			if pkt == nil {
+				continue
+			}
+			pkt.Unref()
+			pkt.Free()
+		}
+		segState.PendingVideo[idx] = list[startIdx:]
+		if segState.PendingVideoAt != nil {
+			if ts := segState.PendingVideoAt[idx]; startIdx < len(ts) {
+				segState.PendingVideoAt[idx] = ts[startIdx:]
+			} else {
+				delete(segState.PendingVideoAt, idx)
+			}
+		}
+		if segState.PendingVideoSignature != nil {
+			if sigs := segState.PendingVideoSignature[idx]; startIdx < len(sigs) {
+				segState.PendingVideoSignature[idx] = sigs[startIdx:]
+			} else {
+				delete(segState.PendingVideoSignature, idx)
+			}
+		}
+		trimmed = true
+	}
+
+	return trimmed
+}
+
+func shouldForceResetTransitionBacklog(segState *hlswriter.SegmentState, beforeVideo, afterVideo, beforeAudio, afterAudio int, trimmed bool) bool {
+	if segState == nil {
+		return false
+	}
+	if beforeVideo == 0 && beforeAudio == 0 {
+		return false
+	}
+
+	largeBacklog := beforeVideo >= transitionPendingVideoTrimThreshold ||
+		beforeAudio >= transitionPendingAudioTrimThreshold
+	if !largeBacklog {
+		return false
+	}
+
+	videoReduced := afterVideo < beforeVideo
+	audioReduced := afterAudio < beforeAudio
+	if trimmed && (videoReduced || audioReduced) {
+		return false
+	}
+
+	return true
+}
+
+func forceResetTransitionBacklog(segState *hlswriter.SegmentState) {
 	if segState == nil {
 		return
 	}
+	hlswriter.ReleasePendingBuffers(segState)
+	hlswriter.ClearMuxerTimestampFloors(segState)
+	segState.WaitingForAudioSync = false
+	segState.WaitingAudioSince = time.Time{}
+	segState.WaitingForKeyframe = true
+	segState.WaitingKeyframeSince = time.Now()
+	segState.PendingKeyPTS = 0
+	segState.VideoTimeShiftSec = 0
+	segState.PendingDiscontinuity = true
+	segState.DiscontinuityResetDone = false
+}
+
+func recoverTransitionConsistencyStall(segState *hlswriter.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig, waited time.Duration) bool {
+	if segState == nil {
+		return false
+	}
+	beforeVideo := pendingVideoCount(segState)
+	beforeAudio := pendingAudioCount(segState)
+	trimmed := purgeStalePendingTransitionBacklog(segState, streams)
+	forceReset := shouldForceResetTransitionBacklog(segState, beforeVideo, pendingVideoCount(segState), beforeAudio, pendingAudioCount(segState), trimmed)
+	if forceReset {
+		forceResetTransitionBacklog(segState)
+	}
+	segState.PostMismatchRecoveryGuard = !forceReset
 	suppressFor := audioSyncSuppressionDuration(sc)
 	until := time.Now().Add(suppressFor)
 	if until.After(segState.AudioSyncSuppressedUntil) {
@@ -294,11 +477,15 @@ func recoverTransitionConsistencyStall(segState *hlswriter.SegmentState, sc *con
 		uid = sc.StreamUID
 	}
 	logging.Warnf(
-		"HLS transition mismatch recovery (uid:%s): clearing stale transition sequence after %.1fs (pending_video=%d pending_audio=%d), suppress audio sync for %s",
+		"HLS transition mismatch recovery (uid:%s): clearing stale transition sequence after %.1fs (pending_video=%d->%d pending_audio=%d->%d trimmed=%t force_reset=%t), suppress audio sync for %s",
 		uid,
 		waited.Seconds(),
+		beforeVideo,
 		pendingVideoCount(segState),
+		beforeAudio,
 		pendingAudioCount(segState),
+		trimmed,
+		forceReset,
 		suppressFor,
 	)
 
@@ -308,10 +495,87 @@ func recoverTransitionConsistencyStall(segState *hlswriter.SegmentState, sc *con
 	segState.AudioTransitionBaseVideoSignature = ""
 	segState.AudioTransitionTargetAudioSignature = ""
 	segState.AudioTransitionTargetVideoSignature = ""
+	return forceReset
+}
+
+func preparePendingVideoForFallbackStart(segState *hlswriter.SegmentState, streams map[int]*StreamState) (float64, bool) {
+	if segState == nil {
+		return 0, true
+	}
+
+	videoIdx := make([]int, 0, len(streams))
+	for idx, ss := range streams {
+		if ss != nil && ss.CachedMediaType == astiav.MediaTypeVideo {
+			videoIdx = append(videoIdx, idx)
+		}
+	}
+	if len(videoIdx) == 0 {
+		return 0, true
+	}
+	sort.Ints(videoIdx)
+
+	maxStartSec := 0.0
+	hasPendingVideo := false
+	for _, idx := range videoIdx {
+		ss := streams[idx]
+		list := segState.PendingVideo[idx]
+		if len(list) == 0 {
+			continue
+		}
+		hasPendingVideo = true
+
+		list = dropLeadingPendingVideoUntilBoundary(segState, idx, ss, list)
+		if len(list) == 0 {
+			return 0, false
+		}
+		segState.PendingVideo[idx] = list
+
+		first := list[0]
+		if first == nil || !videoConfigReadyForStart(segState, ss, first) {
+			return 0, false
+		}
+
+		tb := ss.CachedTimeBase
+		if segState.PendingVideoTB != nil {
+			if v, ok := segState.PendingVideoTB[idx]; ok {
+				tb = v
+			}
+		}
+		num := int64(tb.Num())
+		den := int64(tb.Den())
+		if num == 0 && den == 0 {
+			num = 1
+			den = 90000
+		}
+		if den == 0 {
+			den = 1
+		}
+
+		base := videoBaseTimestamp(first.Pts(), first.Dts())
+		if base < 0 {
+			return 0, false
+		}
+		expectedDelta := expectedDeltaForPacket(first, ss, num, den)
+		startSec := float64(base) * float64(num) / float64(den)
+		if projectedSec, ok := projectedPacketSecForSegmentStart(segState, idx, base, expectedDelta, num, den, false); ok {
+			startSec = projectedSec
+		}
+		if startSec > maxStartSec {
+			maxStartSec = startSec
+		}
+	}
+	if !hasPendingVideo {
+		return 0, false
+	}
+
+	return maxStartSec, true
 }
 
 func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig) bool {
 	if r == nil || segState == nil || segState.Ctx != nil || !segState.WaitingForAudioSync {
+		return false
+	}
+	if !segState.PendingAudioSwitchTransition && !startupVideoIngestReady(streams) {
 		return false
 	}
 	if segState.PendingKeyPTS < 0 {
@@ -322,6 +586,9 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 	}
 	waited := time.Since(segState.WaitingAudioSince)
 	waitTimeout := audioSyncWaitTimeout(sc)
+	if shouldTrimPendingTransitionBacklog(segState, waited) {
+		purgeStalePendingTransitionBacklog(segState, streams)
+	}
 
 	audioStable := preparePendingTransitionAudioForStart(segState, streams)
 	audioFirstSec := 0.0
@@ -355,20 +622,33 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 				applyTranscodeOverride(segState, ss)
 			}
 
-			startSec := segState.PendingKeyPTS
-			segState.VideoTimeShiftSec = 0
+			videoStartSec, videoReady := preparePendingVideoForFallbackStart(segState, streams)
+			if !videoReady {
+				segState.WaitingForKeyframe = true
+				maybeReconnectOnKeyframeTimeout(r, segState, sc)
+				segState.WaitingAudioSince = time.Now()
+				return false
+			}
+			segState.WaitingForKeyframe = false
+			segState.WaitingKeyframeSince = time.Time{}
 
+			startSec := segState.PendingKeyPTS
+			if videoStartSec > startSec {
+				startSec = videoStartSec
+			}
+			segState.VideoTimeShiftSec = startSec - segState.PendingKeyPTS
+
+			if !transitionStartCandidateConsistent(segState, streams, sc) {
+				forceReset := recoverTransitionConsistencyStall(segState, streams, sc, waited)
+				if forceReset || !transitionStartCandidateConsistent(segState, streams, sc) {
+					segState.WaitingAudioSince = time.Now()
+					return false
+				}
+			}
 			inStreams := buildSegmentInputStreams(segState, streams, sc)
 			if len(inStreams) == 0 {
 				segState.WaitingAudioSince = time.Now()
 				return false
-			}
-			if !transitionStartCandidateConsistent(segState, streams, sc) {
-				recoverTransitionConsistencyStall(segState, sc, waited)
-				if !transitionStartCandidateConsistent(segState, streams, sc) {
-					segState.WaitingAudioSince = time.Now()
-					return false
-				}
 			}
 			if err := hlswriter.StartNewSegment(startSec, inStreams, sc, segState); err != nil {
 				segState.StartPTS = startSec
@@ -426,6 +706,15 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 		maybeReconnectOnKeyframeTimeout(r, segState, sc)
 		return false
 	}
+	strictVideoStartSec, strictVideoReady := preparePendingVideoForFallbackStart(segState, streams)
+	if !strictVideoReady {
+		segState.WaitingForKeyframe = true
+		maybeReconnectOnKeyframeTimeout(r, segState, sc)
+		return false
+	}
+	if strictVideoStartSec > videoStartSec {
+		videoStartSec = strictVideoStartSec
+	}
 	segState.WaitingForKeyframe = false
 	segState.WaitingKeyframeSince = time.Time{}
 	if videoStartSec > startSec {
@@ -451,18 +740,18 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 		return false
 	}
 
-	inStreams := buildSegmentInputStreams(segState, streams, sc)
-	if len(inStreams) == 0 {
-		return false
-	}
 	if !transitionStartCandidateConsistent(segState, streams, sc) {
 		if waited < waitTimeout && pendingVideoCount(segState) < maxPendingVideoPackets {
 			return false
 		}
-		recoverTransitionConsistencyStall(segState, sc, waited)
-		if !transitionStartCandidateConsistent(segState, streams, sc) {
+		forceReset := recoverTransitionConsistencyStall(segState, streams, sc, waited)
+		if forceReset || !transitionStartCandidateConsistent(segState, streams, sc) {
 			return false
 		}
+	}
+	inStreams := buildSegmentInputStreams(segState, streams, sc)
+	if len(inStreams) == 0 {
+		return false
 	}
 
 	if err := hlswriter.StartNewSegment(startSec, inStreams, sc, segState); err != nil {

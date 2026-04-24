@@ -22,6 +22,7 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 |---|---|---:|---|---|
 | `rtsp_address` | string | `":8554"` | yes | RTSP listen address for internal RTSP server. |
 | `rtsp_write_queue_size` | integer | `16384` | no | RTSP per-client outbound queue size (packets), must be power of two. Memory impact is approximately `queue_size x avg_packet_size x clients`. |
+| `rtsp_read_timeout_ms` | integer | `15000` | no | RTSP socket read timeout used by FFmpeg input. Increase for unstable links where streams drop with `ReadFrame failed ... End of file`. |
 | `api_type` | string | `"unix"` | yes | `unix` or `tcp`. |
 | `api_unix_socket` | string | `"/tmp/videostream.sock"` | when `api_type=unix` | HTTP over UNIX socket. Socket file permissions are set to `0660` at startup. |
 | `api_listen_addr` | string | `":8555"` | when `api_type=tcp` | HTTP over TCP, e.g. `0.0.0.0:1111`. |
@@ -61,7 +62,7 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 | Field | Type | Required | Default | Notes |
 |---|---|---|---:|---|
 | `stream_uid` | string | yes | - | UUID or slug `[A-Za-z0-9._-]{1,64}`; `.` and `..` are forbidden. |
-| `input_url` | string | yes | - | Must be valid `rtsp://...`, `rtsps://...`, or `http(s)://...` URL. |
+| `input_url` | string | yes | - | Must be valid `rtsp://...`, `rtsps://...`, or `http(s)://...` URL. Embedded credentials must be percent-encoded when they contain reserved URL characters. |
 | `enable_hls` | bool | yes | `false` | At least one of `enable_hls`/`enable_rtsp` must be true. |
 | `enable_rtsp` | bool | yes | `false` | If true, at least one RTSP mount is required. |
 | `output_dir` | string | no | auto for HLS | Auto: `base_archive_dir/stream_uid` when HLS enabled and value omitted. Must be unique across HLS-enabled streams. |
@@ -74,6 +75,11 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 | `archive_disabled` | bool | no | `false` | If `true`, archive is not written and only live segments are kept; `archive_depth_hours` is ignored. |
 | `archive_offload_backend` | string | no | `""` | Backend name from `[[storage_backends]]`. Empty keeps local-only behavior. |
 | `archive_local_retention_hours` | integer | no | `0` | Local-retention policy for offloaded payloads. Must be `>= 0`. `0` allows immediate post-verify local cleanup; `>0` keeps local payload until retention window expires. |
+
+Credential encoding note:
+
+- If the username or password embedded in `input_url` contains reserved URL characters such as `%`, `@`, `/`, `?`, or `#`, percent-encode them before saving the URL.
+- Example raw password `Cam%Vault@42` becomes `Cam%25Vault%4042` in URL form: `rtsp://user:Cam%25Vault%4042@10.0.0.10:554/Streaming/Channels/101`.
 
 ## Storage Backend Fields (`[[storage_backends]]`)
 
@@ -187,6 +193,7 @@ If `SaveToDisk` fails (for example, read-only file), the API returns `500` (`fai
 ```toml
 rtsp_address = ":8554"
 rtsp_write_queue_size = 16384 # packets per RTSP client; power of two required
+rtsp_read_timeout_ms = 15000 # RTSP socket read timeout in milliseconds
 api_type = "tcp"
 api_listen_addr = "0.0.0.0:1111"
 log_level = "info"
@@ -257,7 +264,7 @@ max_concurrent_uploads = 2
 
 [[streams]]
 stream_uid = "camera-1"
-input_url = "rtsp://user:password@10.0.0.10:554/Streaming/Channels/101"
+input_url = "rtsp://user:Cam%25Vault%4042@10.0.0.10:554/Streaming/Channels/101"
 enable_hls = true
 enable_rtsp = true
 output_dir = "/var/www/hls/camera-1"
@@ -273,7 +280,7 @@ archive_local_retention_hours = 0
 
 [[streams]]
 stream_uid = "camera-2"
-input_url = "rtsp://user:password@10.0.0.11:554/Streaming/Channels/101"
+input_url = "rtsp://user:Cam%25Vault%4042@10.0.0.11:554/Streaming/Channels/101"
 enable_hls = true
 enable_rtsp = true
 output_dir = "/var/www/hls/camera-2"

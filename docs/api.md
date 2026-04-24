@@ -124,7 +124,7 @@ Request body:
 
 ```json
 {
-  "url": "rtsp://user:pass@10.0.0.10:554/Streaming/Channels/101",
+  "url": "rtsp://user:Cam%25Vault%4042@10.0.0.10:554/Streaming/Channels/101",
   "stream_uid": "camera-1",
   "output_dir": "/var/www/hls/camera-1",
   "segment_duration": 10,
@@ -144,6 +144,8 @@ Request body:
 Notes:
 
 - if `stream_uid` is omitted, server generates UUID;
+- if credentials are embedded in `url`, reserved characters in username/password such as `%`, `@`, `/`, `?`, or `#` must be percent-encoded before sending the request;
+- example raw password `Cam%Vault@42` must be sent as `Cam%25Vault%4042` in the URL, for example `rtsp://user:Cam%25Vault%4042@10.0.0.10:554/Streaming/Channels/101`;
 - if `enable_hls=true` and `output_dir` omitted, server uses `base_archive_dir/stream_uid`;
 - if `archive_disabled=true`, archive/timeshift endpoints are unavailable and only live segments are retained; `depthHours` is ignored;
 - empty `archive_offload_backend` keeps local-only archive behavior;
@@ -186,6 +188,7 @@ Updates existing stream settings (partial update model).
 - only fields provided in request are changed;
 - omitted fields are preserved as-is (not reset);
 - if `url` is provided, it must be non-empty and valid;
+- embedded credentials in `url` must remain percent-encoded when username/password contains reserved URL characters;
 - restart is asynchronous; only the latest saved config snapshot is allowed to start.
 
 Request body example (full payload):
@@ -193,7 +196,7 @@ Request body example (full payload):
 ```json
 {
   "stream_uid": "camera-1",
-  "url": "rtsp://user:pass@10.0.0.10:554/Streaming/Channels/101",
+  "url": "rtsp://user:Cam%25Vault%4042@10.0.0.10:554/Streaming/Channels/101",
   "output_dir": "/var/www/hls/camera-1",
   "segment_duration": 10,
   "mount_path": "/camera/1",

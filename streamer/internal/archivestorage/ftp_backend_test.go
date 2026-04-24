@@ -209,6 +209,54 @@ func TestFTPBackendSessionPoolDropsRetryableFailures(t *testing.T) {
 	}
 }
 
+func TestFTPBackendSessionPoolDropsStaleSessionOnNoOp(t *testing.T) {
+	factoryCalls := 0
+	healthy := &fakeFTPClient{
+		files: map[string][]byte{
+			"archive/segment.ts": []byte("payload"),
+		},
+	}
+	backend, err := newFTPBackendFromConfigWithSessionFactory(config.StorageBackendConfig{
+		Name:                 "archive-ftp",
+		Type:                 "ftp",
+		Host:                 "ftp.example.com",
+		Username:             "archive-user",
+		Password:             "secret",
+		BasePath:             "archive",
+		MaxConcurrentUploads: 1,
+	}, func() (ftpClient, func(), error) {
+		factoryCalls++
+		return healthy, func() {}, nil
+	})
+	if err != nil {
+		t.Fatalf("newFTPBackendFromConfigWithSessionFactory() error = %v", err)
+	}
+
+	staleClosed := 0
+	stale := &fakeFTPClient{
+		noopErr: &testNetError{msg: "broken pipe"},
+	}
+	backend.sessionPool <- ftpPooledSession{
+		client: stale,
+		closeFn: func() {
+			staleClosed++
+		},
+	}
+
+	if _, err := backend.Open(nil, ObjectRef{ObjectKey: "segment.ts"}); err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	if stale.noopCalls != 1 {
+		t.Fatalf("stale pooled session noopCalls = %d, want 1", stale.noopCalls)
+	}
+	if staleClosed != 1 {
+		t.Fatalf("stale pooled session close count = %d, want 1", staleClosed)
+	}
+	if factoryCalls != 1 {
+		t.Fatalf("session factory calls = %d, want 1 fresh session", factoryCalls)
+	}
+}
+
 func TestFTPObjectKeyNormalization(t *testing.T) {
 	backend, err := NewFTPBackendFromConfig(config.StorageBackendConfig{
 		Name:     "archive-ftp",
@@ -449,6 +497,123 @@ func TestFTPBackendDelete(t *testing.T) {
 			t.Fatalf("error missing backend/operation context: %v", err)
 		}
 	})
+
+	t.Run("retryable stat failure retries on fresh session", func(t *testing.T) {
+		factoryCalls := 0
+		firstClient := &fakeFTPClient{
+			fileSizeErrByPath: map[string]error{
+				"archive/segment.ts": &testNetError{msg: "write: broken pipe"},
+			},
+		}
+		secondClient := &fakeFTPClient{
+			files: map[string][]byte{
+				"archive/segment.ts": []byte("payload"),
+			},
+			modTimes: map[string]time.Time{
+				"archive/segment.ts": time.Now().UTC(),
+			},
+		}
+
+		backend, err := newFTPBackendFromConfigWithSessionFactory(config.StorageBackendConfig{
+			Name:     "archive-ftp",
+			Type:     "ftp",
+			Host:     "ftp.example.com",
+			Username: "archive-user",
+			Password: "secret",
+			BasePath: "archive",
+		}, func() (ftpClient, func(), error) {
+			factoryCalls++
+			if factoryCalls == 1 {
+				return firstClient, func() {}, nil
+			}
+			return secondClient, func() {}, nil
+		})
+		if err != nil {
+			t.Fatalf("newFTPBackendFromConfigWithSessionFactory() error = %v", err)
+		}
+
+		if err := backend.Delete(nil, ObjectRef{ObjectKey: "segment.ts"}); err != nil {
+			t.Fatalf("Delete() error = %v", err)
+		}
+		if factoryCalls != 2 {
+			t.Fatalf("session factory calls = %d, want 2", factoryCalls)
+		}
+		if len(secondClient.deleteCalls) != 1 || secondClient.deleteCalls[0] != "archive/segment.ts" {
+			t.Fatalf("second session deleteCalls = %+v, want archive/segment.ts", secondClient.deleteCalls)
+		}
+		if _, ok := secondClient.files["archive/segment.ts"]; ok {
+			t.Fatal("Delete() must remove object on retry-success session")
+		}
+	})
+
+	t.Run("delete prunes empty parent directories below base path", func(t *testing.T) {
+		client := &fakeFTPClient{
+			files: map[string][]byte{
+				"archive/camera/2026/04/segment.ts": []byte("payload"),
+			},
+			modTimes: map[string]time.Time{
+				"archive/camera/2026/04/segment.ts": time.Now().UTC(),
+			},
+		}
+		backend := newTestFTPBackend(t, client)
+		if err := backend.Delete(nil, ObjectRef{ObjectKey: "camera/2026/04/segment.ts"}); err != nil {
+			t.Fatalf("Delete() error = %v", err)
+		}
+		want := []string{
+			"archive/camera/2026/04",
+			"archive/camera/2026",
+			"archive/camera",
+		}
+		if strings.Join(client.removeDirCalls, "|") != strings.Join(want, "|") {
+			t.Fatalf("removeDirCalls = %v, want %v", client.removeDirCalls, want)
+		}
+	})
+
+	t.Run("delete stops pruning when parent stays non-empty", func(t *testing.T) {
+		client := &fakeFTPClient{
+			files: map[string][]byte{
+				"archive/camera/2026/04/segment.ts": []byte("payload"),
+				"archive/camera/2026/keep.ts":       []byte("keep"),
+			},
+			modTimes: map[string]time.Time{
+				"archive/camera/2026/04/segment.ts": time.Now().UTC(),
+				"archive/camera/2026/keep.ts":       time.Now().UTC(),
+			},
+		}
+		backend := newTestFTPBackend(t, client)
+		if err := backend.Delete(nil, ObjectRef{ObjectKey: "camera/2026/04/segment.ts"}); err != nil {
+			t.Fatalf("Delete() error = %v", err)
+		}
+		want := []string{
+			"archive/camera/2026/04",
+			"archive/camera/2026",
+		}
+		if strings.Join(client.removeDirCalls, "|") != strings.Join(want, "|") {
+			t.Fatalf("removeDirCalls = %v, want %v", client.removeDirCalls, want)
+		}
+	})
+
+	t.Run("delete stays successful when prune hits retryable directory remove failure", func(t *testing.T) {
+		client := &fakeFTPClient{
+			files: map[string][]byte{
+				"archive/camera/2026/04/segment.ts": []byte("payload"),
+			},
+			modTimes: map[string]time.Time{
+				"archive/camera/2026/04/segment.ts": time.Now().UTC(),
+			},
+			removeDirErrByPath: map[string]error{
+				"archive/camera/2026/04": &testNetError{msg: "write: broken pipe"},
+			},
+		}
+		backend := newTestFTPBackend(t, client)
+		if err := backend.Delete(nil, ObjectRef{ObjectKey: "camera/2026/04/segment.ts"}); err != nil {
+			t.Fatalf("Delete() error = %v, want nil after payload delete success", err)
+		}
+		want := []string{"archive/camera/2026/04"}
+		if strings.Join(client.removeDirCalls, "|") != strings.Join(want, "|") {
+			t.Fatalf("removeDirCalls = %v, want %v", client.removeDirCalls, want)
+		}
+	})
 }
 
 func TestFTPBackendRetryableClassification(t *testing.T) {
@@ -465,6 +630,17 @@ func TestFTPBackendRetryableClassification(t *testing.T) {
 				storErr: &testNetError{
 					msg:     "dial timeout",
 					timeout: true,
+				},
+			},
+			expectRetry: true,
+		},
+		{
+			name: "broken pipe text is retryable even when net error flags are false",
+			client: &fakeFTPClient{
+				files:    map[string][]byte{},
+				modTimes: map[string]time.Time{},
+				storErr: &testNetError{
+					msg: "write: broken pipe",
 				},
 			},
 			expectRetry: true,
@@ -615,18 +791,23 @@ type fakeFTPClient struct {
 
 	modTimes map[string]time.Time
 
-	storCalls    []string
-	renameCalls  []fakeFTPRenameCall
-	deleteCalls  []string
-	makeDirCalls []string
+	storCalls      []string
+	renameCalls    []fakeFTPRenameCall
+	deleteCalls    []string
+	makeDirCalls   []string
+	removeDirCalls []string
 
-	retrErrByPath     map[string]error
-	fileSizeErrByPath map[string]error
-	getTimeErrByPath  map[string]error
-	deleteErrByPath   map[string]error
-	makeDirErrByPath  map[string]error
-	storErr           error
-	renameErr         error
+	retrErrByPath      map[string]error
+	fileSizeErrByPath  map[string]error
+	getTimeErrByPath   map[string]error
+	deleteErrByPath    map[string]error
+	makeDirErrByPath   map[string]error
+	removeDirErrByPath map[string]error
+	storErr            error
+	renameErr          error
+	noopErr            error
+
+	noopCalls int
 
 	renameHook func(oldName string, newName string, c *fakeFTPClient) error
 }
@@ -706,6 +887,20 @@ func (c *fakeFTPClient) MakeDir(dirPath string) error {
 	return nil
 }
 
+func (c *fakeFTPClient) RemoveDir(dirPath string) error {
+	c.removeDirCalls = append(c.removeDirCalls, dirPath)
+	if err, ok := c.removeDirErrByPath[dirPath]; ok && err != nil {
+		return err
+	}
+	prefix := strings.Trim(dirPath, "/") + "/"
+	for name := range c.files {
+		if strings.HasPrefix(strings.Trim(name, "/"), prefix) {
+			return &textproto.Error{Code: 550, Msg: "directory not empty"}
+		}
+	}
+	return nil
+}
+
 func (c *fakeFTPClient) FileSize(name string) (int64, error) {
 	if err, ok := c.fileSizeErrByPath[name]; ok && err != nil {
 		return 0, err
@@ -726,6 +921,11 @@ func (c *fakeFTPClient) GetTime(name string) (time.Time, error) {
 		return time.Time{}, os.ErrNotExist
 	}
 	return modTime, nil
+}
+
+func (c *fakeFTPClient) NoOp() error {
+	c.noopCalls++
+	return c.noopErr
 }
 
 func (c *fakeFTPClient) Quit() error {

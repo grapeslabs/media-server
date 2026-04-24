@@ -188,6 +188,87 @@ func maybeRequestLockHangRecovery(now time.Time, host WatchdogHost, lastSuccessL
 	return now
 }
 
+func maybeRequestPublishProgressRecovery(now time.Time, host WatchdogHost, segState *hlswriter.SegmentState) bool {
+	if host == nil || segState == nil {
+		return false
+	}
+	if !host.IsRunning() || host.ReconnectRequested() {
+		return false
+	}
+
+	stalled, reason := hlswriter.PublicationProgressStalled(segState, host.StreamConfig(), now)
+	if !stalled {
+		return false
+	}
+
+	uid := ""
+	if sc := host.StreamConfig(); sc != nil {
+		uid = sc.StreamUID
+	}
+
+	lastCompletedAge := -1.0
+	if !segState.LastCompletedAt.IsZero() {
+		lastCompletedAge = now.Sub(segState.LastCompletedAt).Seconds()
+	}
+	lastWriteAge := -1.0
+	if !segState.LastWriteTime.IsZero() {
+		lastWriteAge = now.Sub(segState.LastWriteTime).Seconds()
+	}
+	hlsQueueUsed, hlsQueueCap := host.HLSQueueStats()
+	transWorkers, transQueueUsed, transQueueCap := host.TranscodeWorkerStats()
+
+	logging.Errorf(
+		"HLS watchdog: published progress stalled (uid:%s) reason=%s last_completed_age=%.1fs last_write_age=%.1fs completed_segments=%d (hls_q=%d/%d trans_workers=%d trans_q=%d/%d). Forcing hard recovery.",
+		uid,
+		reason,
+		lastCompletedAge,
+		lastWriteAge,
+		segState.CompletedSegments,
+		hlsQueueUsed,
+		hlsQueueCap,
+		transWorkers,
+		transQueueUsed,
+		transQueueCap,
+	)
+	host.RequestInputReconnectHard(
+		fmt.Sprintf(
+			"watchdog published progress stalled: %s last_completed_age=%.1fs last_write_age=%.1fs completed_segments=%d (hls_q=%d/%d trans_workers=%d trans_q=%d/%d)",
+			reason,
+			lastCompletedAge,
+			lastWriteAge,
+			segState.CompletedSegments,
+			hlsQueueUsed,
+			hlsQueueCap,
+			transWorkers,
+			transQueueUsed,
+			transQueueCap,
+		),
+	)
+	return true
+}
+
+func maybeCloseDoomedTransitionSegment(now time.Time, host WatchdogHost, segState *hlswriter.SegmentState) bool {
+	if host == nil || segState == nil {
+		return false
+	}
+	if !host.IsRunning() || host.ReconnectRequested() || segState.Ctx == nil {
+		return false
+	}
+
+	abort, reason := hlswriter.ShouldAbortOpenTransitionSegment(segState, host.StreamConfig(), now)
+	if !abort {
+		return false
+	}
+
+	uid := ""
+	if sc := host.StreamConfig(); sc != nil {
+		uid = sc.StreamUID
+	}
+	logging.Warnf("HLS watchdog: closing doomed transition segment (uid:%s): %s", uid, reason)
+	hlswriter.CloseCurrentSegment(segState, host.StreamConfig(), 0)
+	return true
+}
+
 // RunWatchdog monitors HLS writer progress and requests recovery when stuck.
 func RunWatchdog(host WatchdogHost) {
 	if host == nil {
@@ -240,11 +321,19 @@ func RunWatchdog(host WatchdogHost) {
 				if !segState.LastCompletedAt.IsZero() && segState.LastCompletedAt.After(lastSegmentOutputProgress) {
 					lastSegmentOutputProgress = segState.LastCompletedAt
 				}
+				if maybeCloseDoomedTransitionSegment(now, host, segState) {
+					host.UnlockHLSWrite()
+					continue
+				}
 				healthy, reason := hlswriter.CheckSegmentHealth(segState, sc)
 				if !healthy && segState.Ctx != nil {
 					logging.Warnf("HLS watchdog: unhealthy segment detected (uid:%s): %s", uid, reason)
 					hlswriter.ForceCloseSegment(segState, sc, reason)
 					host.RequestInputReconnectHard(fmt.Sprintf("watchdog unhealthy segment: %s", reason))
+					host.UnlockHLSWrite()
+					continue
+				}
+				if maybeRequestPublishProgressRecovery(now, host, segState) {
 					host.UnlockHLSWrite()
 					continue
 				}

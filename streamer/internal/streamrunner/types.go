@@ -3,11 +3,13 @@ package streamrunner
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"videostream/internal/archiveindex"
 	"videostream/internal/config"
 	"videostream/internal/hlswriter"
-	"videostream/internal/rtsp"
+	rtspserver "videostream/internal/rtsp"
+	runnerrtsp "videostream/internal/streamrunner/rtsp"
 	"videostream/internal/streamstate"
 
 	"github.com/asticode/go-astiav"
@@ -19,6 +21,9 @@ const (
 	StateRunning      = 1
 	StateStopping     = 2
 	StateReconnecting = 3
+
+	postReopenUnknownStreamGraceWindow = 2 * time.Second
+	postReopenUnknownStreamMissLimit   = 256
 )
 
 type StreamState = streamstate.StreamState
@@ -41,7 +46,7 @@ type StreamRunner struct {
 	Finished            chan struct{}
 	SC                  *config.StreamConfig
 	ArchiveIndex        *archiveindex.Store
-	Handler             *rtsp.ServerHandler
+	Handler             *rtspserver.ServerHandler
 	Handlers            []StreamHandler
 	HandlerMu           sync.Mutex
 
@@ -50,6 +55,8 @@ type StreamRunner struct {
 
 	HLSChan             chan PacketWithGen
 	HLSStop             chan struct{}
+	RTSPChan            chan runnerrtsp.PacketWithGen
+	RTSPStop            chan struct{}
 	HLSWriteMu          sync.Mutex
 	State               int32
 	Generation          atomic.Int64
@@ -60,4 +67,17 @@ type StreamRunner struct {
 	ReconnectReason     string
 	ReconnectMu         sync.Mutex
 	StreamsMu           sync.RWMutex
+
+	UnknownStreamMu                  sync.Mutex
+	UnknownStreamGraceUntil          time.Time
+	UnknownStreamGraceMissCount      map[int]int
+	UnknownStreamGraceLogged         map[int]bool
+	UnknownStreamIgnoredInputLogged  map[int]bool
+	UnknownStreamPostReopenActive    bool
+	UnknownStreamLastDiscoveredIndex int
+
+	ProfileMu                     sync.Mutex
+	LastInputProfile              inputProfileSnapshot
+	LastOutputSignature           string
+	PendingInputProfileTransition *inputProfileTransition
 }

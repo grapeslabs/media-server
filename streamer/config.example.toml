@@ -1,5 +1,6 @@
 rtsp_address = ":8554"
 rtsp_write_queue_size = 16384 # packets per RTSP client; must be a power of two
+rtsp_read_timeout_ms = 15000 # RTSP socket read timeout in milliseconds
 api_type = "tcp" # "unix" or "tcp"
 api_unix_socket = "/tmp/videostream.sock"
 api_listen_addr = "0.0.0.0:1111"

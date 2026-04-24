@@ -6,13 +6,29 @@ import (
 	"github.com/asticode/go-astiav"
 )
 
+const (
+	audioCodecSwitchConfirmHold  = 500 * time.Millisecond
+	audioCodecSwitchRollbackHold = 3 * time.Second
+)
+
 func resetStreamRuntimeState(s *StreamState) {
 	if s == nil {
 		return
 	}
+	s.SetIngestNotReady("codec_or_timebase_change")
 	s.SeenKeyFrame = false
 	s.SentInitNALUs = false
 	s.LastPts = -1
+	s.LastRTSPRtpTs = 0
+	s.HasLastRTSPRtpTs = false
+	s.LastRTSPPlayEpoch = 0
+	s.PendingVideoAUReady = false
+	s.PendingVideoAUPTS = 0
+	s.PendingVideoAUDTS = 0
+	s.PendingVideoAUBaseTS = 0
+	s.PendingVideoAUDuration = 0
+	s.PendingVideoAUFlags = 0
+	s.PendingVideoAUData = nil
 	s.TimelineInit = false
 	s.TimeBaseNum = 0
 	s.TimeBaseDen = 0
@@ -27,6 +43,7 @@ func resetStreamRuntimeState(s *StreamState) {
 	s.LastVideoParamSetProfile = astiav.ProfileUnknown
 	s.LastVideoParamSetWidth = 0
 	s.LastVideoParamSetHeight = 0
+	s.ResetVideoParamSetState(s.EffectiveCodecID())
 }
 
 // ResetStreamRuntimeState exposes the internal runtime reset for callers in
@@ -44,21 +61,61 @@ func RefreshStreamStateFromInput(s *StreamState, nowOpt ...time.Time) (bool, boo
 	if cp == nil {
 		return false, false, 0, 0, 0, 0
 	}
+	now := time.Now()
+	if len(nowOpt) > 0 && !nowOpt[0].IsZero() {
+		now = nowOpt[0]
+	}
 
 	oldMedia := s.CachedMediaType
 	oldCodec := s.CachedCodecID
+	oldTB := s.CachedTimeBase
 	newMedia := cp.MediaType()
 	newCodec := cp.CodecID()
 	newTB := s.InputStream.TimeBase()
 
-	changed := oldMedia != newMedia || oldCodec != newCodec
-	tbChanged := s.CachedTimeBase.Num() != newTB.Num() || s.CachedTimeBase.Den() != newTB.Den()
+	if oldMedia == astiav.MediaTypeAudio &&
+		newMedia == astiav.MediaTypeAudio &&
+		oldCodec != 0 &&
+		newCodec != 0 &&
+		oldCodec != newCodec {
+		minHold := audioCodecSwitchConfirmHold
+		if !s.LastAudioCodecSwitchAt.IsZero() &&
+			now.Sub(s.LastAudioCodecSwitchAt) <= audioCodecSwitchRollbackHold &&
+			s.LastAudioCodecSwitchFrom == newCodec &&
+			s.LastAudioCodecSwitchTo == oldCodec {
+			minHold = audioCodecSwitchRollbackHold
+		}
+
+		if s.PendingAudioCodecID != newCodec {
+			s.PendingAudioCodecID = newCodec
+			s.PendingAudioCodecSince = now
+			return false, true, oldMedia, oldCodec, newMedia, newCodec
+		}
+		if s.PendingAudioCodecSince.IsZero() {
+			s.PendingAudioCodecSince = now
+			return false, true, oldMedia, oldCodec, newMedia, newCodec
+		}
+		if now.Sub(s.PendingAudioCodecSince) < minHold {
+			return false, true, oldMedia, oldCodec, newMedia, newCodec
+		}
+
+		s.PendingAudioCodecID = 0
+		s.PendingAudioCodecSince = time.Time{}
+		s.LastAudioCodecSwitchAt = now
+		s.LastAudioCodecSwitchFrom = oldCodec
+		s.LastAudioCodecSwitchTo = newCodec
+	} else if s.PendingAudioCodecID != 0 {
+		// Observed codec returned to steady state before debounce hold elapsed.
+		s.PendingAudioCodecID = 0
+		s.PendingAudioCodecSince = time.Time{}
+	}
 
 	s.CachedMediaType = newMedia
 	s.CachedCodecID = newCodec
 	s.CachedTimeBase = newTB
-	s.PendingAudioCodecID = 0
-	s.PendingAudioCodecSince = time.Time{}
+
+	changed := oldMedia != newMedia || oldCodec != newCodec
+	tbChanged := oldTB.Num() != newTB.Num() || oldTB.Den() != newTB.Den()
 
 	if changed || tbChanged {
 		resetStreamRuntimeState(s)
