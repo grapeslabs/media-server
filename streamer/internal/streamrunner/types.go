@@ -7,7 +7,8 @@ import (
 	"videostream/internal/archiveindex"
 	"videostream/internal/config"
 	"videostream/internal/hlswriter"
-	"videostream/internal/rtsp"
+	rtspserver "videostream/internal/rtsp"
+	runnerrtsp "videostream/internal/streamrunner/rtsp"
 	"videostream/internal/streamstate"
 
 	"github.com/asticode/go-astiav"
@@ -41,7 +42,7 @@ type StreamRunner struct {
 	Finished            chan struct{}
 	SC                  *config.StreamConfig
 	ArchiveIndex        *archiveindex.Store
-	Handler             *rtsp.ServerHandler
+	Handler             *rtspserver.ServerHandler
 	Handlers            []StreamHandler
 	HandlerMu           sync.Mutex
 
@@ -50,6 +51,8 @@ type StreamRunner struct {
 
 	HLSChan             chan PacketWithGen
 	HLSStop             chan struct{}
+	RTSPChan            chan runnerrtsp.PacketWithGen
+	RTSPStop            chan struct{}
 	HLSWriteMu          sync.Mutex
 	State               int32
 	Generation          atomic.Int64

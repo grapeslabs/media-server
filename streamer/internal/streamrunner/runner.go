@@ -53,6 +53,9 @@ func (r *StreamRunner) Run() error {
 	defer func() {
 		pkt.Unref()
 		pkt.Free()
+		if r.RTSPStop != nil {
+			close(r.RTSPStop)
+		}
 		close(r.HLSStop)
 	}()
 

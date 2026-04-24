@@ -17,6 +17,7 @@ import (
 	"videostream/internal/rtsp"
 	"videostream/internal/streamio"
 	runnerhls "videostream/internal/streamrunner/hls"
+	runnerrtsp "videostream/internal/streamrunner/rtsp"
 
 	"github.com/asticode/go-astiav"
 	"github.com/bluenviron/gortsplib/v5"
@@ -25,6 +26,8 @@ import (
 const (
 	// Keep queue bounded while still allowing short I/O stalls without immediate packet shedding.
 	hlsPacketQueueCapacity = 480
+	// Decouple RTSP proxy output from the input read loop.
+	rtspPacketQueueCapacity = 480
 )
 
 var ffmpegLogCallbackOnce sync.Once
@@ -151,6 +154,8 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 		Handlers:               nil,
 		HLSChan:                make(chan PacketWithGen, hlsPacketQueueCapacity),
 		HLSStop:                make(chan struct{}),
+		RTSPChan:               make(chan runnerrtsp.PacketWithGen, rtspPacketQueueCapacity),
+		RTSPStop:               make(chan struct{}),
 	}
 	if runner.IFC != nil {
 		runtimeContainer.registerFormatContextRunner(runner.IFC, runner)
@@ -158,6 +163,9 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 	runner.HLSWriterProgressNs.Store(time.Now().UnixNano())
 
 	go runner.hlsWriter()
+	if sc.EnableRTSP {
+		go runner.rtspWriter()
+	}
 
 	if sc.EnableHLS {
 		go runnerhls.RunWatchdog(runner)

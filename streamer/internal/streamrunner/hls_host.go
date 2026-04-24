@@ -62,6 +62,9 @@ func cloneStreamStateSnapshot(s *StreamState) *StreamState {
 	if len(s.TranscodeExtraData) > 0 {
 		copyState.TranscodeExtraData = append([]byte(nil), s.TranscodeExtraData...)
 	}
+	if len(s.PendingVideoAUData) > 0 {
+		copyState.PendingVideoAUData = append([]byte(nil), s.PendingVideoAUData...)
+	}
 	if len(s.LastVideoParamSetPrefix) > 0 {
 		copyState.LastVideoParamSetPrefix = append([]byte(nil), s.LastVideoParamSetPrefix...)
 	}
