@@ -6,7 +6,8 @@ WORKDIR /src
 
 ARG FFMPEG_VERSION=8.0.1
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN mkdir -p /tmp && chmod 1777 /tmp \
+    && apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     wget \
     xz-utils \
@@ -80,19 +81,19 @@ RUN wget -q "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -O /tmp/go.ta
     && tar -C /usr/local -xzf /tmp/go.tar.gz \
     && rm -f /tmp/go.tar.gz
 
-COPY go.mod go.sum* ./
-RUN go mod download
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
 
 COPY . .
 
-RUN go mod tidy
 RUN CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/media_server ./main.go
 
 FROM debian:trixie-slim AS runtime
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN mkdir -p /tmp && chmod 1777 /tmp \
+    && apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libx264-164 \
     libx265-215 \

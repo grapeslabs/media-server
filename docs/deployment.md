@@ -173,6 +173,8 @@ cd streamer
 docker build -t media-server:1.0.0 .
 ```
 
+This Docker build uses the committed `go.mod` and `go.sum` files from the source tree.
+
 Run:
 
 ```bash
@@ -249,15 +251,32 @@ docker run -d \
 
 Use provided [`streamer/docker-compose.yml`](../streamer/docker-compose.yml):
 
+- `build:` tells Compose to build from the local `Dockerfile`;
+- `image:` gives the build result the stable local tag `media-server:1.0.0`.
+
+```bash
+cd streamer
+docker compose up --build -d
+```
+
+Reuse the current local image without rebuilding:
+
 ```bash
 cd streamer
 docker compose up -d
 ```
 
-Update:
+Rebuild from current sources without using build cache:
 
 ```bash
-docker compose pull
+cd streamer
+docker compose build --no-cache
+```
+
+Start the container after a clean rebuild:
+
+```bash
+cd streamer
 docker compose up -d
 ```
 

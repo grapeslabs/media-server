@@ -105,9 +105,12 @@ To persist these variables, add them to `/etc/environment`, shell profile, or yo
 
 ```bash
 cd streamer
-go mod tidy
+go mod download
+go mod verify
 go build -trimpath -ldflags="-s -w" -o media_server ./main.go
 ```
+
+Use the committed `go.mod` and `go.sum` pair that belongs to the release you are building.
 
 ## 6. First Run
 
