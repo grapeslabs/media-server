@@ -247,6 +247,28 @@ func maybeRequestPublishProgressRecovery(now time.Time, host WatchdogHost, segSt
 	return true
 }
 
+func maybeCloseDoomedTransitionSegment(now time.Time, host WatchdogHost, segState *hlswriter.SegmentState) bool {
+	if host == nil || segState == nil {
+		return false
+	}
+	if !host.IsRunning() || host.ReconnectRequested() || segState.Ctx == nil {
+		return false
+	}
+
+	abort, reason := hlswriter.ShouldAbortOpenTransitionSegment(segState, host.StreamConfig(), now)
+	if !abort {
+		return false
+	}
+
+	uid := ""
+	if sc := host.StreamConfig(); sc != nil {
+		uid = sc.StreamUID
+	}
+	logging.Warnf("HLS watchdog: closing doomed transition segment (uid:%s): %s", uid, reason)
+	hlswriter.CloseCurrentSegment(segState, host.StreamConfig(), 0)
+	return true
+}
+
 // RunWatchdog monitors HLS writer progress and requests recovery when stuck.
 func RunWatchdog(host WatchdogHost) {
 	if host == nil {
@@ -298,6 +320,10 @@ func RunWatchdog(host WatchdogHost) {
 				}
 				if !segState.LastCompletedAt.IsZero() && segState.LastCompletedAt.After(lastSegmentOutputProgress) {
 					lastSegmentOutputProgress = segState.LastCompletedAt
+				}
+				if maybeCloseDoomedTransitionSegment(now, host, segState) {
+					host.UnlockHLSWrite()
+					continue
 				}
 				healthy, reason := hlswriter.CheckSegmentHealth(segState, sc)
 				if !healthy && segState.Ctx != nil {

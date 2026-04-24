@@ -140,6 +140,13 @@ func resetSegmentCounters(state *SegmentState) {
 	state.SegmentWriteFailReason = ""
 }
 
+func resetSegmentAudioExpectationState(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.SegmentAudioExpectation = nil
+}
+
 func resetTransitionDropState(state *SegmentState) {
 	if state == nil {
 		return

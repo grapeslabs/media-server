@@ -3,6 +3,7 @@ package hlswriter
 import (
 	"fmt"
 	"testing"
+	"time"
 	"videostream/internal/config"
 
 	"github.com/asticode/go-astiav"
@@ -349,6 +350,82 @@ func TestShouldDropTransitionSegmentDropsTransitionSegmentWithActiveVideoFormatC
 	drop, _ := shouldDropTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, 10.0)
 	if !drop {
 		t.Fatalf("transition segment with active video format change must be dropped")
+	}
+}
+
+func TestShouldAbortTransitionSegmentEarlyOnTransitionCorrectionStorm(t *testing.T) {
+	state := &SegmentState{
+		SegmentTransitionAudioSwitch: true,
+		SegmentVideoTSCorrections:    transitionEarlyAbortVideoCorrections,
+	}
+
+	abort, reason := shouldAbortTransitionSegmentEarly(state, &config.StreamConfig{SegmentDuration: 10}, 1.2)
+	if !abort {
+		t.Fatalf("transition correction storm must trigger early abort")
+	}
+	if reason == "" {
+		t.Fatalf("expected non-empty early abort reason")
+	}
+}
+
+func TestShouldAbortTransitionSegmentEarlyOnDirtyRollbackCorrection(t *testing.T) {
+	state := &SegmentState{
+		SegmentTransitionAudioSwitch: true,
+		SegmentTransitionRollback:    true,
+		SegmentVideoTSCorrections:    1,
+	}
+
+	abort, reason := shouldAbortTransitionSegmentEarly(state, &config.StreamConfig{SegmentDuration: 10}, 1.2)
+	if !abort {
+		t.Fatalf("dirty rollback correction must trigger early abort")
+	}
+	if reason == "" {
+		t.Fatalf("expected non-empty early abort reason")
+	}
+}
+
+func TestShouldAbortOpenTransitionSegmentUsesElapsedSegmentAge(t *testing.T) {
+	ctx := astiav.AllocFormatContext()
+	if ctx == nil {
+		t.Fatalf("AllocFormatContext() returned nil")
+	}
+	defer ctx.Free()
+
+	now := time.Now()
+	state := &SegmentState{
+		Ctx:                          ctx,
+		SegmentStartTime:             now.Add(-2 * time.Second),
+		SegmentTransitionAudioSwitch: true,
+		SegmentTransitionRollback:    true,
+		SegmentVideoTSCorrections:    1,
+	}
+
+	abort, reason := ShouldAbortOpenTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, now)
+	if !abort {
+		t.Fatalf("open dirty rollback transition must become abortable from elapsed runtime state")
+	}
+	if reason == "" {
+		t.Fatalf("expected non-empty early abort reason")
+	}
+}
+
+func TestShouldAbortTransitionSegmentEarlyOnInvalidTransitionAudio(t *testing.T) {
+	state := &SegmentState{
+		SegmentTransitionAudioSwitch: true,
+		SegmentAudioValidPackets: map[int]int64{
+			1: 4,
+		},
+		SegmentAudioInvalidPackets: map[int]int64{
+			1: 1,
+		},
+	}
+
+	abort, reason := shouldAbortTransitionSegmentEarly(state, &config.StreamConfig{SegmentDuration: 10}, 0.2)
+	if !abort {
+		t.Fatalf("invalid transition audio must trigger early abort")
+	}
+	if reason == "" {
+		t.Fatalf("expected non-empty early abort reason")
 	}
 }
 

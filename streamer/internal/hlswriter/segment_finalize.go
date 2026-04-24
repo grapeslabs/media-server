@@ -73,6 +73,7 @@ func resetRejectedSegmentState(state *SegmentState, resetStartPTS bool, resetVid
 	resetSegmentWaitState(state)
 	resetSegmentStartupState(state)
 	resetSegmentCounters(state)
+	resetSegmentAudioExpectationState(state)
 	if resetVideoStartFlags {
 		resetSegmentVideoStartFlags(state)
 	}
@@ -91,6 +92,7 @@ func resetFinalizedSegmentState(state *SegmentState, resetStartPTS bool) {
 	resetSegmentWaitState(state)
 	resetSegmentStartupState(state)
 	resetSegmentCounters(state)
+	resetSegmentAudioExpectationState(state)
 	resetSegmentVideoStartFlags(state)
 }
 
@@ -229,6 +231,7 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 		state.LastPublishedCodecSignature = currentSignature
 		state.HasLastPublishedCodecSignature = true
 	}
+	state.PostMismatchRecoveryGuard = false
 	resetTransitionDropState(state)
 	state.LastTSCorrectionDiscontinuityAt = time.Time{}
 	if !state.SegmentTransitionAudioSwitch && !state.SegmentEndedByAudioSwitch {
@@ -255,6 +258,8 @@ func finalizeAbortedSegment(state *SegmentState) {
 	resetSegmentWaitState(state)
 	resetSegmentStartupState(state)
 	resetSegmentCounters(state)
+	resetSegmentAudioExpectationState(state)
+	state.PostMismatchRecoveryGuard = false
 	ReleasePendingBuffers(state)
 	ClearPacketFreshnessState(state)
 	clearAudioTransitionSequence(state)

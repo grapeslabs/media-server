@@ -386,6 +386,51 @@ func preparePendingTransitionVideoForStart(segState *hlswriter.SegmentState, str
 	return maxStartSec, true
 }
 
+func lastTransitionPendingVideoStartIndex(segState *hlswriter.SegmentState, s *StreamState, list []*astiav.Packet) (int, float64, bool) {
+	if segState == nil || s == nil || len(list) == 0 {
+		return 0, 0, false
+	}
+
+	tb := s.CachedTimeBase
+	if segState.PendingVideoTB != nil && s.InputStream != nil {
+		if v, ok := segState.PendingVideoTB[s.InputStream.Index()]; ok {
+			tb = v
+		}
+	}
+	num := int64(tb.Num())
+	den := int64(tb.Den())
+	if num == 0 && den == 0 {
+		num = 1
+		den = 90000
+	}
+	if den == 0 {
+		den = 1
+	}
+
+	lastIdx := -1
+	lastStartSec := 0.0
+	for i, pkt := range list {
+		if !isTransitionPendingVideoStartPacket(segState, s, pkt) {
+			continue
+		}
+		base := videoBaseTimestamp(pkt.Pts(), pkt.Dts())
+		if base < 0 {
+			continue
+		}
+		expectedDelta := expectedDeltaForPacket(pkt, s, num, den)
+		startSec := float64(base) * float64(num) / float64(den)
+		if projectedSec, ok := projectedPacketSecForSegmentStart(segState, s.InputStream.Index(), base, expectedDelta, num, den, false); ok {
+			startSec = projectedSec
+		}
+		lastIdx = i
+		lastStartSec = startSec
+	}
+	if lastIdx < 0 {
+		return 0, 0, false
+	}
+	return lastIdx, lastStartSec, true
+}
+
 func packetLooksAnnexB(data []byte) bool {
 	if len(data) < 3 {
 		return false
@@ -804,6 +849,21 @@ func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hlswriter.
 			}
 			segState.SegmentAudioPkts++
 			segState.SegmentLastAudio = ptsSec
+		}
+	}
+	if segState.HasStartPTS {
+		segmentDur := ptsSec - segState.StartPTS
+		if segmentDur < 0 {
+			segmentDur = 0
+		}
+		if abort, reason := hlswriter.ShouldAbortTransitionSegmentEarly(segState, sc, segmentDur); abort {
+			uid := ""
+			if sc != nil {
+				uid = sc.StreamUID
+			}
+			logging.Warnf("HLS transition segment early abort (uid:%s): %s", uid, reason)
+			hlswriter.CloseCurrentSegment(segState, sc, 0)
+			return
 		}
 	}
 

@@ -131,6 +131,14 @@ type SegmentPublicationState struct {
 	HasLastPublishedCodecSignature bool
 }
 
+type SegmentAudioExpectation uint8
+
+const (
+	SegmentAudioExpectationUnknown SegmentAudioExpectation = iota
+	SegmentAudioExpectationOptional
+	SegmentAudioExpectationRequired
+)
+
 // runtime state of the current HLS muxer and writer.
 type SegmentState struct {
 	Ctx                        *astiav.FormatContext
@@ -182,6 +190,7 @@ type SegmentState struct {
 	PendingVideoTB             map[int]astiav.Rational
 	PendingVideoAt             map[int][]time.Time
 	PendingVideoSignature      map[int][]string
+	SegmentAudioExpectation    map[int]SegmentAudioExpectation
 	VideoConfigWaitSince       time.Time
 	StartupWaitSince           time.Time
 	LastStartupWarn            time.Time
@@ -206,6 +215,7 @@ type SegmentState struct {
 	SegmentTransitionAudioSwitch        bool
 	SegmentTransitionRollback           bool
 	SegmentEndedByAudioSwitch           bool
+	PostMismatchRecoveryGuard           bool
 	SegmentAudioTimingDiscontinuity     bool
 	SegmentAudioValidPackets            map[int]int64
 	SegmentAudioInvalidPackets          map[int]int64

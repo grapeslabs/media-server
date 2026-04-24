@@ -816,6 +816,154 @@ func TestCloseCurrentSegmentKeepsShortNonEmptySegment(t *testing.T) {
 	}
 }
 
+func TestCloseCurrentSegmentDropsShortDirtyRecoveryTail(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, _ := startLifecycleTestSegment(t, sc, true, 146.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 0.5, true)
+	state.LastCorruptInputAt = time.Now()
+	state.LastCorruptInputSeverity = CorruptInputSeverityMedium
+
+	CloseCurrentSegment(state, sc, 146.5)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("short dirty recovery tail must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("short dirty recovery tail must not publish final file, err=%v", err)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("short dirty recovery tail must arm discontinuity")
+	}
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0 after short dirty recovery drop", state.CompletedSegments)
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0 after short dirty recovery drop", len(entries))
+	}
+}
+
+func TestCloseCurrentSegmentDropsVideoOnlySegmentWhenAudioExpectationRequired(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, audioInputIdx := startLifecycleTestSegment(t, sc, true, 48.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	state.SegmentAudioExpectation = map[int]SegmentAudioExpectation{
+		audioInputIdx: SegmentAudioExpectationRequired,
+	}
+
+	CloseCurrentSegment(state, sc, 52.0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("dropped required-audio segment must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("dropped required-audio segment must not publish final file, err=%v", err)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("dropping required-audio video-only segment must arm discontinuity")
+	}
+	if state.NeedInputReconnect || state.NeedInputReconnectInfo != "" {
+		t.Fatalf("required-audio drop must stay soft, got reconnect=%t info=%q", state.NeedInputReconnect, state.NeedInputReconnectInfo)
+	}
+}
+
+func TestCloseCurrentSegmentDropsVideoOnlySegmentWhenPostMismatchRecoveryGuardActive(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 58.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	state.PostMismatchRecoveryGuard = true
+
+	CloseCurrentSegment(state, sc, 62.0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("dropped strict-recovery video-only segment must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("dropped strict-recovery video-only segment must not publish final file, err=%v", err)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("dropping strict-recovery video-only segment must arm discontinuity")
+	}
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0 after strict-recovery drop", state.CompletedSegments)
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0 after strict-recovery drop", len(entries))
+	}
+}
+
+func TestCloseCurrentSegmentKeepsVideoOnlySegmentWhenAudioExpectationOptional(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, audioInputIdx := startLifecycleTestSegment(t, sc, true, 60.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	state.SegmentAudioExpectation = map[int]SegmentAudioExpectation{
+		audioInputIdx: SegmentAudioExpectationOptional,
+	}
+
+	CloseCurrentSegment(state, sc, 64.0)
+
+	finalPath := strings.TrimSuffix(tmpPath, tmpSuffix)
+	if _, err := os.Stat(finalPath); err != nil {
+		t.Fatalf("optional-audio video-only segment must be finalized, err=%v", err)
+	}
+	if state.CompletedSegments != 1 {
+		t.Fatalf("CompletedSegments = %d, want 1", state.CompletedSegments)
+	}
+	if state.PendingDiscontinuity {
+		t.Fatalf("optional-audio video-only segment must not arm discontinuity")
+	}
+	if state.NeedInputReconnect || state.NeedInputReconnectInfo != "" {
+		t.Fatalf("optional-audio video-only segment must not request reconnect, got reconnect=%t info=%q", state.NeedInputReconnect, state.NeedInputReconnectInfo)
+	}
+}
+
+func TestCloseCurrentSegmentDropsDirtyRecoveryWallclockMismatch(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, _ := startLifecycleTestSegment(t, sc, true, 170.633333)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 11.855, true)
+	state.PendingDiscontinuity = true
+	state.SegmentStartTime = time.Now().Add(-22 * time.Second)
+	state.FirstPTS = 170.633333
+	state.LastPTS = 182.488333
+	state.StartPTS = state.FirstPTS
+
+	CloseCurrentSegment(state, sc, 0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("dirty recovery wall-clock mismatch must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("dirty recovery wall-clock mismatch must not publish final file, err=%v", err)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("dirty recovery wall-clock drop must keep discontinuity armed")
+	}
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0 after dirty recovery wall-clock drop", state.CompletedSegments)
+	}
+	if state.PreferWallclockVideoTS {
+		t.Fatalf("dirty recovery wall-clock drop must not enable wall-clock salvage mode")
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0 after dirty recovery wall-clock drop", len(entries))
+	}
+}
+
 func TestAbortCurrentSegmentClearsPendingBuffersAndMarksDiscontinuity(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), true)
 	state, _, _ := startLifecycleTestSegment(t, sc, false, 50.0)

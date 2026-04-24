@@ -9,6 +9,13 @@ import (
 	"github.com/asticode/go-astiav"
 )
 
+const (
+	transitionEarlyAbortMinDuration      = 1.0
+	transitionEarlyAbortVideoCorrections = 8
+	transitionEarlyAbortAudioCorrections = 8
+	transitionEarlyAbortTotalCorrections = 12
+)
+
 func suppressReconnectForTransitionDrop(state *SegmentState) {
 	if state == nil {
 		return
@@ -226,6 +233,76 @@ func unsafeTransitionCorrectionDensity(videoCorrections, audioCorrections int64)
 	return videoCorrections >= transitionVideoCorrectionDropMin ||
 		audioCorrections >= transitionAudioCorrectionDropMin ||
 		totalCorrections >= transitionTotalCorrectionDropMin
+}
+
+func shouldAbortTransitionSegmentEarly(state *SegmentState, sc *config.StreamConfig, dur float64) (bool, string) {
+	if state == nil || !state.SegmentTransitionAudioSwitch {
+		return false, ""
+	}
+	if state.SegmentActiveVideoFormatChanged {
+		return true, "transition video format changed during write"
+	}
+
+	validPkts, invalidPkts := segmentTransitionValidationStats(state)
+	if invalidPkts > 0 {
+		return true, fmt.Sprintf(
+			"transition audio validation failed early (dur=%.3fs valid_audio_pkts=%d invalid_audio_pkts=%d)",
+			dur,
+			validPkts,
+			invalidPkts,
+		)
+	}
+	if state.SegmentAudioTimingDiscontinuity && validPkts == 0 {
+		return true, fmt.Sprintf(
+			"transition audio timing diverged before stable audio (dur=%.3fs)",
+			dur,
+		)
+	}
+	if dur+segmentPtsEpsilon < transitionEarlyAbortMinDuration {
+		return false, ""
+	}
+
+	totalCorrections := state.SegmentVideoTSCorrections + state.SegmentAudioTSCorrections
+	if state.SegmentTransitionRollback && unsafeTransitionCorrectionDensity(state.SegmentVideoTSCorrections, state.SegmentAudioTSCorrections) {
+		return true, fmt.Sprintf(
+			"transition rollback became dirty during write (dur=%.3fs video_ts_corrections=%d audio_ts_corrections=%d total_ts_corrections=%d)",
+			dur,
+			state.SegmentVideoTSCorrections,
+			state.SegmentAudioTSCorrections,
+			totalCorrections,
+		)
+	}
+	if state.SegmentVideoTSCorrections >= transitionEarlyAbortVideoCorrections ||
+		state.SegmentAudioTSCorrections >= transitionEarlyAbortAudioCorrections ||
+		totalCorrections >= transitionEarlyAbortTotalCorrections {
+		return true, fmt.Sprintf(
+			"transition correction storm during write (dur=%.3fs video_ts_corrections=%d audio_ts_corrections=%d total_ts_corrections=%d)",
+			dur,
+			state.SegmentVideoTSCorrections,
+			state.SegmentAudioTSCorrections,
+			totalCorrections,
+		)
+	}
+	return false, ""
+}
+
+// ShouldAbortTransitionSegmentEarly reports whether the active transition segment
+// is already unrecoverable and should be closed before full rotation.
+func ShouldAbortTransitionSegmentEarly(state *SegmentState, sc *config.StreamConfig, dur float64) (bool, string) {
+	return shouldAbortTransitionSegmentEarly(state, sc, dur)
+}
+
+// ShouldAbortOpenTransitionSegment reports whether an already-open transition
+// segment is unrecoverable based on its elapsed runtime age.
+func ShouldAbortOpenTransitionSegment(state *SegmentState, sc *config.StreamConfig, now time.Time) (bool, string) {
+	if state == nil || state.Ctx == nil || state.SegmentStartTime.IsZero() {
+		return false, ""
+	}
+	dur := now.Sub(state.SegmentStartTime).Seconds()
+	if dur <= 0 {
+		return false, ""
+	}
+	return shouldAbortTransitionSegmentEarly(state, sc, dur)
 }
 
 func validateTransitionStartSegment(state *SegmentState, sc *config.StreamConfig, dur float64) (bool, dropReason) {

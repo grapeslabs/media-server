@@ -15,7 +15,9 @@ func TestUpdateWallclockVideoTimestampPreferenceEnablesOnMismatch(t *testing.T) 
 	now := time.Unix(10_000, 0)
 	start := now.Add(-20 * time.Second)
 
-	updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 13.333, 1024, start, now)
+	if updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 13.333, 1024, start, now) {
+		t.Fatalf("clean mismatch must not force segment drop")
+	}
 	if !state.PreferWallclockVideoTS {
 		t.Fatalf("expected wall-clock video mode to be enabled")
 	}
@@ -30,7 +32,9 @@ func TestUpdateWallclockVideoTimestampPreferenceStaysEnabledWhenDurationsRecover
 	now := time.Unix(20_000, 0)
 	for i := 0; i < 5; i++ {
 		start := now.Add(-10 * time.Second)
-		updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 10.0, 1024, start, now)
+		if updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 10.0, 1024, start, now) {
+			t.Fatalf("clean steady segment must not force segment drop")
+		}
 		now = now.Add(11 * time.Second)
 	}
 	if !state.PreferWallclockVideoTS {
@@ -45,9 +49,45 @@ func TestUpdateWallclockVideoTimestampPreferenceNoDataDoesNothing(t *testing.T) 
 	now := time.Unix(30_000, 0)
 	start := now.Add(-20 * time.Second)
 
-	updateWallclockVideoTimestampPreference(state, nil, "seg.ts", 13.333, 0, start, now)
+	if updateWallclockVideoTimestampPreference(state, nil, "seg.ts", 13.333, 0, start, now) {
+		t.Fatalf("no-data segment must not force segment drop")
+	}
 	if !state.PreferWallclockVideoTS {
 		t.Fatalf("state changed unexpectedly")
+	}
+}
+
+func TestUpdateWallclockVideoTimestampPreferenceDropsDirtyRecoveryMismatch(t *testing.T) {
+	state := &SegmentState{
+		PendingDiscontinuity: true,
+	}
+	sc := &config.StreamConfig{StreamUID: "uid_wall_drop"}
+
+	now := time.Unix(40_000, 0)
+	start := now.Add(-22 * time.Second)
+
+	if !updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 11.0, 1024, start, now) {
+		t.Fatalf("dirty recovery mismatch must request segment drop")
+	}
+	if state.PreferWallclockVideoTS {
+		t.Fatalf("dirty recovery mismatch must not enable wall-clock salvage mode")
+	}
+}
+
+func TestUpdateWallclockVideoTimestampPreferenceDropsStrictRecoveryMismatchBelowLegacyRatio(t *testing.T) {
+	state := &SegmentState{
+		PostMismatchRecoveryGuard: true,
+	}
+	sc := &config.StreamConfig{StreamUID: "uid_wall_strict_drop"}
+
+	now := time.Unix(45_000, 0)
+	start := now.Add(-14 * time.Second)
+
+	if !updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 11.692, 1024, start, now) {
+		t.Fatalf("strict recovery mismatch must request segment drop below legacy 1.2 ratio threshold")
+	}
+	if state.PreferWallclockVideoTS {
+		t.Fatalf("strict recovery mismatch must not enable wall-clock salvage mode")
 	}
 }
 
