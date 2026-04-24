@@ -235,6 +235,9 @@ type SegmentState struct {
 	LastTSCorrectionDiscontinuityAt time.Time
 	SegmentWriteFailed              bool
 	SegmentWriteFailReason          string
+	TransitionDropStreak            int
+	TransitionDropSince             time.Time
+	LastTransitionDropAt            time.Time
 
 	SegmentHealthState
 	SegmentPublicationState

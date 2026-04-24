@@ -212,6 +212,10 @@ func inspectExpiredOffloadState(idx *archiveindex.Store, seg archiveindex.Segmen
 }
 
 func deleteRemotePayloadsForSegment(sc *config.StreamConfig, idx *archiveindex.Store, seg archiveindex.SegmentRecord, hasIncompleteOffload bool) (bool, bool, error) {
+	if hasIncompleteOffload && strings.TrimSpace(seg.StorageState) == storageStateLocal {
+		return false, true, nil
+	}
+
 	objects, err := idx.QueryStorageObjectsBySegment(nil, seg.ID)
 	if err != nil {
 		return false, false, fmt.Errorf("query storage objects: %w", err)

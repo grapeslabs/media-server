@@ -25,9 +25,7 @@ func ApplyHLSDiscontinuityLocked(segState *hlswriter.SegmentState, sc *config.St
 	segState.DiscontinuityResetDone = false
 	segState.StartPTS = 0
 	hlswriter.MarkTimelineDiscontinuity(segState)
-	segState.LastPtsUnits = nil
-	segState.LastMuxerDts = nil
-	segState.LastMuxerPts = nil
+	hlswriter.ClearMuxerTimestampFloors(segState)
 	segState.LastParamHash = nil
 	segState.OutStreamMedia = nil
 	segState.LastVideoSec = 0
@@ -59,6 +57,7 @@ func ApplyHLSDiscontinuityLocked(segState *hlswriter.SegmentState, sc *config.St
 	segState.SegmentStartSignatureChanged = false
 	segState.SegmentVideoTSCorrections = 0
 	segState.SegmentAudioTSCorrections = 0
+	hlswriter.ResetTransitionDropState(segState)
 	hlswriter.ClearCorruptInputPacketState(segState)
 	hlswriter.ClearPacketFreshnessState(segState)
 	segState.WaitingForKeyframe = waitForKeyframe

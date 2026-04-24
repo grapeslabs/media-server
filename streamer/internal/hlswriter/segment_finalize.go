@@ -111,12 +111,13 @@ func discardCurrentSegment(state *SegmentState, resetStartPTS bool, resetVideoSt
 	}
 }
 
-func finalizeTransitionDrop(state *SegmentState, waitForVideoBoundary bool) {
+func finalizeTransitionDrop(state *SegmentState, waitForVideoBoundary bool, rearmTransition bool) {
 	if state == nil {
 		return
 	}
 	discardCurrentSegment(state, true, true, true)
-	state.PendingAudioSwitchTransition = true
+	clearMuxerTimestampFloors(state)
+	state.PendingAudioSwitchTransition = rearmTransition
 	state.PendingAudioSwitchRollback = false
 	state.WaitingForKeyframe = waitForVideoBoundary
 	if waitForVideoBoundary {
@@ -228,6 +229,8 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 		state.LastPublishedCodecSignature = currentSignature
 		state.HasLastPublishedCodecSignature = true
 	}
+	resetTransitionDropState(state)
+	state.LastTSCorrectionDiscontinuityAt = time.Time{}
 	if !state.SegmentTransitionAudioSwitch && !state.SegmentEndedByAudioSwitch {
 		clearAudioTransitionSequence(state)
 	}
@@ -256,6 +259,8 @@ func finalizeAbortedSegment(state *SegmentState) {
 	ClearPacketFreshnessState(state)
 	clearAudioTransitionSequence(state)
 	clearInvalidAVSegmentState(state)
+	resetTransitionDropState(state)
+	state.LastTSCorrectionDiscontinuityAt = time.Time{}
 	MarkTimelineDiscontinuity(state)
 	state.PendingDiscontinuity = true
 }

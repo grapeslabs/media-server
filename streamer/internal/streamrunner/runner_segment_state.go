@@ -1,6 +1,7 @@
 package streamrunner
 
 import (
+	"sync/atomic"
 	"time"
 
 	"videostream/internal/config"
@@ -37,9 +38,7 @@ func resetTransientSegmentState(state *hlswriter.SegmentState) {
 
 	state.StreamMap = nil
 	state.OutStreamMedia = nil
-	state.LastPtsUnits = nil
-	state.LastMuxerDts = nil
-	state.LastMuxerPts = nil
+	hlswriter.ClearMuxerTimestampFloors(state)
 	state.LastVideoSec = 0
 	state.LastAudioSec = 0
 	state.AVSyncOffsetSec = 0
@@ -78,6 +77,8 @@ func resetTransientSegmentState(state *hlswriter.SegmentState) {
 	state.NeedInputReconnectInfo = ""
 	state.MuxWriteErrStreak = 0
 	state.LastMuxWriteErrLog = time.Time{}
+	hlswriter.ResetTransitionDropState(state)
+	state.LastTSCorrectionDiscontinuityAt = time.Time{}
 	hlswriter.ReleasePendingBuffers(state)
 	hlswriter.ClearPacketFreshnessState(state)
 	state.NoTSVideoStreak = nil
@@ -93,18 +94,17 @@ func resetSegmentStateForReconnectLocked(state *hlswriter.SegmentState, sc *conf
 		return
 	}
 
-	// Force close of current segment to prevent corruption from mixed stream params.
-	hlswriter.CloseCurrentSegment(state, sc, 0)
-	if !state.PendingDiscontinuity {
-		state.BaseWallTime = time.Time{}
-		state.BasePTS = 0
-		state.DiscontinuityResetDone = false
-		state.CodecOverride = nil
-		state.ExtraDataOverride = nil
-		state.LastParamHash = nil
-		if sc != nil {
-			logging.Debugf("HLS wall-clock base reset scheduled after reconnect (uid:%s)", sc.StreamUID)
-		}
+	// Drop the in-flight segment on reconnect. Publishing it after a stalled
+	// input makes the file appear late with an old start timestamp.
+	finalizeOrAbortSegment(state, sc, false)
+	state.BaseWallTime = time.Time{}
+	state.BasePTS = 0
+	state.DiscontinuityResetDone = false
+	state.CodecOverride = nil
+	state.ExtraDataOverride = nil
+	state.LastParamHash = nil
+	if sc != nil {
+		logging.Debugf("HLS wall-clock base reset scheduled after reconnect (uid:%s)", sc.StreamUID)
 	}
 	state.PendingDiscontinuity = true
 	hlswriter.MarkTimelineDiscontinuity(state)
@@ -185,7 +185,8 @@ func (r *StreamRunner) cleanupSegmentStateForTeardown() {
 	r.HLSWriteMu.Lock()
 	defer r.HLSWriteMu.Unlock()
 
-	closeOrAbortSegment(r.SegState, r.SC)
+	publishWrittenSegment := atomic.LoadInt32(&r.State) != StateReconnecting
+	finalizeOrAbortSegment(r.SegState, r.SC, publishWrittenSegment)
 	hlswriter.StopDurabilitySync(r.SegState)
 	resetSegmentStateForCleanupLocked(r.SegState)
 }

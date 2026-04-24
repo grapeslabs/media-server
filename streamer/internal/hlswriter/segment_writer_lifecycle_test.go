@@ -227,6 +227,14 @@ func TestStartNewSegmentInitializesLifecycleState(t *testing.T) {
 	if state.LifecyclePhase != SegmentPhaseWriting {
 		t.Fatalf("LifecyclePhase = %v, want %v", state.LifecyclePhase, SegmentPhaseWriting)
 	}
+	base := strings.TrimSuffix(filepath.Base(state.TmpPath), tmpSuffix)
+	parsedWallTime, err := time.ParseInLocation("segment_2006-01-02_15-04-05.ts", base, time.Local)
+	if err != nil {
+		t.Fatalf("failed to parse segment wall-clock name %q: %v", base, err)
+	}
+	if want := buildHourRel(parsedWallTime); state.CurrentHourRel != want {
+		t.Fatalf("CurrentHourRel = %q, want %q derived from filename %q", state.CurrentHourRel, want, base)
+	}
 }
 
 func TestStartNewSegmentRestoresLivePlaylistBootstrap(t *testing.T) {

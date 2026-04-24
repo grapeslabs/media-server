@@ -191,6 +191,47 @@ func TestCloseOrAbortSegmentAbortsEmptySegment(t *testing.T) {
 	}
 }
 
+func TestCleanupStreamRunnerResourcesAbortsWrittenSegmentWhileReconnecting(t *testing.T) {
+	segState, sc := newCleanupTestSegment(t)
+	tmpPath := segState.TmpPath
+	finalPath := strings.TrimSuffix(tmpPath, ".tmp")
+
+	if _, err := segState.File.Write([]byte(strings.Repeat("x", 188))); err != nil {
+		t.Fatalf("Write() failed: %v", err)
+	}
+	segState.BytesWritten = 188
+	segState.LastPTS = segState.StartPTS + 2
+	segState.SegmentVideoPkts = 1
+	segState.SegmentFirstVideo = segState.StartPTS
+	segState.SegmentLastVideo = segState.LastPTS
+	segState.SegmentFirstVideoWritten = true
+	segState.SegmentFirstVideoIsKey = true
+	segState.SegmentFirstVideoHasParamSets = true
+	segState.SegmentStartTime = time.Now().Add(-2 * time.Second)
+
+	runner := &StreamRunner{
+		SC:       sc,
+		SegState: segState,
+		HLSChan:  make(chan PacketWithGen, 1),
+	}
+	runner.State = StateReconnecting
+
+	runner.CleanupStreamRunnerResources()
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("temporary segment must be removed on reconnect cleanup, err=%v", err)
+	}
+	if _, err := os.Stat(finalPath); !os.IsNotExist(err) {
+		t.Fatalf("reconnect cleanup must not publish final segment, err=%v", err)
+	}
+	if segState.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0", segState.CompletedSegments)
+	}
+	if !segState.LastCompletedAt.IsZero() {
+		t.Fatalf("reconnect cleanup must not mark the aborted segment as published")
+	}
+}
+
 func TestCleanupStreamRunnerResourcesResetsTransientState(t *testing.T) {
 	segState, sc := newCleanupTestSegment(t)
 	segState.StreamMap = map[int]*astiav.Stream{

@@ -8,15 +8,19 @@ import (
 	"videostream/internal/logging"
 )
 
-func closeOrAbortSegment(seg *hlswriter.SegmentState, sc *config.StreamConfig) {
+func finalizeOrAbortSegment(seg *hlswriter.SegmentState, sc *config.StreamConfig, publishWritten bool) {
 	if seg == nil {
 		return
 	}
-	if seg.Ctx != nil && seg.BytesWritten > 0 && sc != nil {
+	if publishWritten && seg.Ctx != nil && seg.BytesWritten > 0 && sc != nil {
 		hlswriter.CloseCurrentSegment(seg, sc, 0)
 		return
 	}
 	hlswriter.AbortCurrentSegment(seg)
+}
+
+func closeOrAbortSegment(seg *hlswriter.SegmentState, sc *config.StreamConfig) {
+	finalizeOrAbortSegment(seg, sc, true)
 }
 
 // CleanupStreamRunnerResources handles the full teardown of a StreamRunner.
@@ -39,6 +43,24 @@ func (r *StreamRunner) CleanupStreamRunnerResources() {
 afterDrain:
 	if drained > 0 {
 		logging.Debugf("CleanupStreamRunnerResources: drained %d packets from HLSChan (uid:%s)", drained, r.SC.StreamUID)
+	}
+
+	drainedRTSP := 0
+	for {
+		select {
+		case pg := <-r.RTSPChan:
+			if pg.Pkt != nil {
+				pg.Pkt.Unref()
+				pg.Pkt.Free()
+				drainedRTSP++
+			}
+		default:
+			goto afterRTSPDrain
+		}
+	}
+afterRTSPDrain:
+	if drainedRTSP > 0 {
+		logging.Debugf("CleanupStreamRunnerResources: drained %d packets from RTSPChan (uid:%s)", drainedRTSP, r.SC.StreamUID)
 	}
 
 	if r.SegState != nil {

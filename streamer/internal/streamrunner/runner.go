@@ -237,7 +237,7 @@ readLoop:
 				func() {
 					r.withHLSWriteLock(func() {
 						if r.SegState != nil {
-							closeOrAbortSegment(r.SegState, r.SC)
+							finalizeOrAbortSegment(r.SegState, r.SC, false)
 						}
 					})
 					for _, h := range r.Handlers {

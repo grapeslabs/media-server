@@ -475,13 +475,27 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 	}
 
 	if dropTransition, dropReason := shouldDropTransitionSegment(state, sc, dur); dropTransition {
+		dropNow := time.Now()
+		noteTransitionDrop(state, dropNow)
+		reconnectReason := transitionDropReconnectReason(state, sc, dropNow)
+		transitionReconnectReason := strings.ToLower(strings.TrimSpace(state.NeedInputReconnectInfo))
+		keepSoftRecovery := reconnectReason == "" &&
+			(!state.NeedInputReconnect ||
+				transitionReconnectReason == "" ||
+				strings.Contains(transitionReconnectReason, "transition") ||
+				strings.Contains(transitionReconnectReason, "codec"))
 		waitForVideoBoundary := segmentRequiresVideoParamSets(state)
-		// Transition codec flaps are handled in-place by discontinuity and segment
-		// drop. Never escalate them into input reconnect.
-		suppressReconnectForTransitionDrop(state)
+		if keepSoftRecovery {
+			// Early transition retries stay soft so recoverable codec flips continue
+			// publishing without needless reconnect churn.
+			suppressReconnectForTransitionDrop(state)
+		} else if !state.NeedInputReconnect {
+			state.NeedInputReconnect = true
+			state.NeedInputReconnectInfo = reconnectReason
+		}
 		logging.Warnf("CloseCurrentSegment: dropping transition segment uid=%s path=%s dur=%.3fs reason=%s",
 			sc.StreamUID, state.TmpPath, dur, dropReason)
-		finalizeTransitionDrop(state, waitForVideoBoundary)
+		finalizeTransitionDrop(state, waitForVideoBoundary, keepSoftRecovery)
 		return
 	}
 

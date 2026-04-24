@@ -153,7 +153,57 @@ const (
 	transitionVideoCorrectionDropMin = int64(1)
 	transitionAudioCorrectionDropMin = int64(3)
 	transitionTotalCorrectionDropMin = int64(4)
+	transitionDropReconnectAfter     = 3
 )
+
+func transitionDropRecoveryWindow(state *SegmentState, sc *config.StreamConfig, now time.Time) time.Duration {
+	return publishedProgressTimeoutForState(state, sc, now)
+}
+
+func transitionDropPublishStallSince(state *SegmentState) time.Time {
+	if state == nil {
+		return time.Time{}
+	}
+	if !state.LastCompletedAt.IsZero() {
+		return state.LastCompletedAt
+	}
+	return state.TransitionDropSince
+}
+
+func noteTransitionDrop(state *SegmentState, now time.Time) {
+	if state == nil {
+		return
+	}
+	if state.TransitionDropStreak == 0 || state.TransitionDropSince.IsZero() {
+		state.TransitionDropSince = now
+	}
+	state.TransitionDropStreak++
+	state.LastTransitionDropAt = now
+}
+
+func transitionDropReconnectReason(state *SegmentState, sc *config.StreamConfig, now time.Time) string {
+	if state == nil {
+		return "transition drop budget exhausted"
+	}
+	if state.TransitionDropStreak >= transitionDropReconnectAfter {
+		return fmt.Sprintf(
+			"transition drop budget exhausted: streak=%d limit=%d",
+			state.TransitionDropStreak,
+			transitionDropReconnectAfter,
+		)
+	}
+
+	stalledSince := transitionDropPublishStallSince(state)
+	window := transitionDropRecoveryWindow(state, sc, now)
+	if !stalledSince.IsZero() && now.Sub(stalledSince) > window {
+		return fmt.Sprintf(
+			"transition recovery stalled: no published segment for %.1fs (limit %.1fs)",
+			now.Sub(stalledSince).Seconds(),
+			window.Seconds(),
+		)
+	}
+	return ""
+}
 
 type dropReason struct {
 	code    dropReasonCode

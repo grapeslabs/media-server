@@ -67,6 +67,22 @@ func resetMuxerIOStateWithStartPTS(state *SegmentState, resetStartPTS bool) {
 	state.LastMuxerPts = nil
 }
 
+func clearMuxerTimestampFloors(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.LastPtsUnits = nil
+	state.LastMuxerDts = nil
+	state.LastMuxerPts = nil
+	state.LastGlobalMuxerDts = nil
+	state.LastGlobalMuxerPts = nil
+}
+
+// ClearMuxerTimestampFloors clears per-segment and global mux monotonic floors.
+func ClearMuxerTimestampFloors(state *SegmentState) {
+	clearMuxerTimestampFloors(state)
+}
+
 func resetMuxerIOState(state *SegmentState) {
 	resetMuxerIOStateWithStartPTS(state, true)
 }
@@ -122,6 +138,20 @@ func resetSegmentCounters(state *SegmentState) {
 	state.SegmentLastAudio = 0
 	state.SegmentWriteFailed = false
 	state.SegmentWriteFailReason = ""
+}
+
+func resetTransitionDropState(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.TransitionDropStreak = 0
+	state.TransitionDropSince = time.Time{}
+	state.LastTransitionDropAt = time.Time{}
+}
+
+// ResetTransitionDropState clears repeated transition-drop recovery tracking.
+func ResetTransitionDropState(state *SegmentState) {
+	resetTransitionDropState(state)
 }
 
 func resetSegmentVideoStartFlags(state *SegmentState) {
