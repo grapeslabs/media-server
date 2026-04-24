@@ -160,6 +160,7 @@ func (r *StreamRunner) resetSegmentStateForHardReconnect() {
 		NoTSReconnectLastStreak:    noTSReconnectLastStreak,
 	}
 	r.HLSWriteMu.Unlock()
+	r.clearInputProfileTransition()
 	r.LastReconnectReqNs.Store(0)
 }
 

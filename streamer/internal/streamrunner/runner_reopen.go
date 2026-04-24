@@ -12,15 +12,18 @@ import (
 
 func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL string) error {
 	runtimeContainer := r.runtimeContainer()
+	previousInputProfile := r.lastKnownInputProfile()
+	previousOutputSig := r.lastKnownOutputSignature()
 	preferredTransport := r.PreferredRTSPTransport
 	if preferredTransport == "" {
 		preferredTransport = runtimeContainer.defaultRTSPTransportForInput(r.SC.InputURL)
 		r.PreferredRTSPTransport = preferredTransport
 	}
-	ifc, selectedTransport, err := runtimeContainer.openInputWithFallback(r.SC.InputURL, preferredTransport)
+	ifc, selectedTransport, openStats, err := runtimeContainer.openInputWithFallback(r.SC.InputURL, preferredTransport)
 	if err != nil {
 		return fmt.Errorf("reopen input %s: %w", sanitizedInputURL, err)
 	}
+	logInputOpenStats(r.SC.StreamUID, "reopen input", openStats)
 	runtimeContainer.registerFormatContext(ifc, r.SC.StreamUID)
 	runtimeContainer.registerFormatContextRunner(ifc, r)
 	if selectedTransport != "" {
@@ -57,7 +60,6 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 			SentInitNALUs:     false,
 		}
 	}
-
 	for _, ss := range newStreams {
 		if err := initBSF(ss); err != nil {
 			for _, s := range newStreams {
@@ -67,7 +69,14 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 			return fmt.Errorf("reopen init bsf: %w", err)
 		}
 	}
+	currentInputProfile := snapshotInputProfileWithWeakHints(ifc, newStreams)
+	if err := validateRecoverableInputProfile(currentInputProfile); err != nil {
+		runtimeContainer.closeInput(ifc)
+		return fmt.Errorf("reopen input %s: %w", sanitizedInputURL, err)
+	}
 	primeTranscodeOverrides(r.SC, newStreams)
+	currentOutputSig := outputSignatureFromStreamStates(newStreams)
+	profileTransition := classifyInputProfileTransition(previousInputProfile, previousOutputSig, currentInputProfile, currentOutputSig)
 
 	var gstreamOriginal *gortsplib.ServerStream
 	var gstreamTranscode *gortsplib.ServerStream
@@ -139,6 +148,8 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 	r.ReconnectMu.Lock()
 	r.ReconnectReason = ""
 	r.ReconnectMu.Unlock()
+	r.updateKnownProfiles(currentInputProfile, currentOutputSig)
+	r.setInputProfileTransition(profileTransition)
 
 	r.StreamsMu.Lock()
 	r.Streams = nil
@@ -149,8 +160,16 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 	r.SwapPrimaryStream(gstreamOriginal)
 	r.SwapTranscodeStream(gstreamTranscode)
 	r.resetSegmentStateForReconnect()
+	r.startUnknownStreamGraceWindow()
 	if inputPacer != nil {
 		inputPacer.reset()
+	}
+	if profileTransition != nil {
+		logging.Infof("%s (uid:%s): %s",
+			profileTransition.ReopenLogLabel(),
+			r.SC.StreamUID,
+			profileTransition.Summary(),
+		)
 	}
 	return nil
 }

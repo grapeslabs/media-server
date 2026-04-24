@@ -158,6 +158,13 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 		RTSPStop:               make(chan struct{}),
 	}
 	if runner.IFC != nil {
+		runner.startUnknownStreamGraceWindow()
+		runner.updateKnownProfiles(
+			snapshotInputProfileWithWeakHints(runner.IFC, runner.Streams),
+			outputSignatureFromStreamStates(runner.Streams),
+		)
+	}
+	if runner.IFC != nil {
 		runtimeContainer.registerFormatContextRunner(runner.IFC, runner)
 	}
 	runner.HLSWriterProgressNs.Store(time.Now().UnixNano())
@@ -192,11 +199,12 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 	ensureFFmpegLogCallbackInstalled()
 
 	preferredRTSPTransport := runtimeContainer.defaultRTSPTransportForInput(sc.InputURL)
-	ifc, activeRTSPTransport, err := runtimeContainer.openInputWithFallback(sc.InputURL, preferredRTSPTransport)
+	ifc, activeRTSPTransport, openStats, err := runtimeContainer.openInputWithFallback(sc.InputURL, preferredRTSPTransport)
 	if err != nil {
 		logging.Errorf("initStream failed: open input %s: %v", sanitizedInputURL, err)
 		return nil, nil, nil, nil, nil, "", fmt.Errorf("open input %s: %w", sanitizedInputURL, err)
 	}
+	logInputOpenStats(sc.StreamUID, "input opened", openStats)
 	if activeRTSPTransport != "" {
 		logging.Infof(
 			"RTSP input opened (uid:%s): active_transport=%s preferred_transport=%s read_timeout_us=%s",
@@ -230,6 +238,11 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 			SeenKeyFrame:    false,
 		}
 	}
+	if err := validateRecoverableInputProfile(snapshotInputProfileFromFormatContext(ifc)); err != nil {
+		runtimeContainer.closeInput(ifc)
+		logging.Errorf("initStream failed: %v", err)
+		return nil, nil, nil, nil, nil, "", err
+	}
 
 	for _, ss := range streams {
 		if ss.InputStream.CodecParameters().MediaType() == astiav.MediaTypeVideo {
@@ -239,6 +252,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 				logging.Warnf("fixing insane fps %.2f to 30 (uid:%s idx:%d)", fps, sc.StreamUID, ss.InputStream.Index())
 				ss.InputStream.SetAvgFrameRate(astiav.NewRational(30, 1))
 				ss.InputStream.SetRFrameRate(astiav.NewRational(30, 1))
+				ss.FrameRateSanitized = true
 			}
 		}
 		if err := initBSF(ss); err != nil {

@@ -8,7 +8,7 @@ import (
 
 type runnerRuntimeContainer struct {
 	defaultRTSPTransportForInput func(inputURL string) string
-	openInputWithFallback        func(inputURL string, preferredTransport string) (*astiav.FormatContext, string, error)
+	openInputWithFallback        func(inputURL string, preferredTransport string) (*astiav.FormatContext, string, streamio.InputOpenStats, error)
 	registerFormatContext        func(fc *astiav.FormatContext, streamUID string)
 	registerFormatContextRunner  func(fc *astiav.FormatContext, runner *StreamRunner)
 	closeInput                   func(fc *astiav.FormatContext)

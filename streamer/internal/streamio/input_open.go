@@ -16,6 +16,63 @@ const (
 	liveInputFFlags           = "+genpts+discardcorrupt"
 )
 
+type InputOpenStreamInfo struct {
+	Index     int
+	MediaType astiav.MediaType
+	CodecID   astiav.CodecID
+}
+
+type InputOpenStats struct {
+	OpenDuration       time.Duration
+	StreamInfoDuration time.Duration
+	TotalDuration      time.Duration
+	Streams            []InputOpenStreamInfo
+}
+
+func (s InputOpenStats) StreamSummary() string {
+	if len(s.Streams) == 0 {
+		return "-"
+	}
+	parts := make([]string, 0, len(s.Streams))
+	for _, stream := range s.Streams {
+		parts = append(parts, fmt.Sprintf("%d:%s/%v", stream.Index, inputOpenMediaTypeLabel(stream.MediaType), stream.CodecID))
+	}
+	return strings.Join(parts, ",")
+}
+
+func inputOpenMediaTypeLabel(mt astiav.MediaType) string {
+	switch mt {
+	case astiav.MediaTypeVideo:
+		return "video"
+	case astiav.MediaTypeAudio:
+		return "audio"
+	default:
+		return "other"
+	}
+}
+
+func snapshotInputOpenStreams(ifc *astiav.FormatContext) []InputOpenStreamInfo {
+	if ifc == nil {
+		return nil
+	}
+	streams := ifc.Streams()
+	if len(streams) == 0 {
+		return nil
+	}
+	out := make([]InputOpenStreamInfo, 0, len(streams))
+	for _, is := range streams {
+		if is == nil || is.CodecParameters() == nil {
+			continue
+		}
+		out = append(out, InputOpenStreamInfo{
+			Index:     is.Index(),
+			MediaType: is.CodecParameters().MediaType(),
+			CodecID:   is.CodecParameters().CodecID(),
+		})
+	}
+	return out
+}
+
 var defaultRTSPTimeoutUS = "15000000"
 
 func CurrentRTSPReadTimeoutUS() string {
@@ -96,53 +153,67 @@ func applyInputOpenOptions(dict *astiav.Dictionary, inputURL string, rtspTranspo
 	}
 }
 
-func openInputOnce(inputURL string, rtspTransport string) (*astiav.FormatContext, error) {
+func openInputOnce(inputURL string, rtspTransport string) (*astiav.FormatContext, InputOpenStats, error) {
+	var stats InputOpenStats
+	startedAt := time.Now()
 	ifc := astiav.AllocFormatContext()
 	if ifc == nil {
-		return nil, fmt.Errorf("alloc format context failed")
+		return nil, stats, fmt.Errorf("alloc format context failed")
 	}
 
 	dict := astiav.NewDictionary()
 	if dict == nil {
 		ifc.Free()
-		return nil, fmt.Errorf("alloc dict failed")
+		return nil, stats, fmt.Errorf("alloc dict failed")
 	}
 	applyInputOpenOptions(dict, inputURL, rtspTransport)
 
 	if err := ifc.OpenInput(inputURL, nil, dict); err != nil {
 		dict.Free()
 		ifc.Free()
-		return nil, err
+		stats.OpenDuration = time.Since(startedAt)
+		stats.TotalDuration = stats.OpenDuration
+		return nil, stats, err
 	}
 	dict.Free()
+	openedAt := time.Now()
+	stats.OpenDuration = openedAt.Sub(startedAt)
 
+	streamInfoStartedAt := time.Now()
 	if err := ifc.FindStreamInfo(nil); err != nil {
 		ifc.CloseInput()
 		ifc.Free()
-		return nil, fmt.Errorf("find stream info: %w", err)
+		stats.StreamInfoDuration = time.Since(streamInfoStartedAt)
+		stats.TotalDuration = time.Since(startedAt)
+		return nil, stats, fmt.Errorf("find stream info: %w", err)
 	}
-	return ifc, nil
+	stats.StreamInfoDuration = time.Since(streamInfoStartedAt)
+	stats.TotalDuration = time.Since(startedAt)
+	stats.Streams = snapshotInputOpenStreams(ifc)
+	return ifc, stats, nil
 }
 
-func OpenInputWithFallback(inputURL string, preferredRTSPTransport string) (*astiav.FormatContext, string, error) {
+func OpenInputWithFallback(inputURL string, preferredRTSPTransport string) (*astiav.FormatContext, string, InputOpenStats, error) {
 	if !isRTSPScheme(inputURLScheme(inputURL)) {
-		ifc, err := openInputOnce(inputURL, "")
+		ifc, stats, err := openInputOnce(inputURL, "")
 		if err != nil {
-			return nil, "", err
+			return nil, "", stats, err
 		}
-		return ifc, "", nil
+		return ifc, "", stats, nil
 	}
 
 	candidates := rtspTransportOrder(preferredRTSPTransport)
 	var lastErr error
+	var lastStats InputOpenStats
 	for _, tr := range candidates {
-		ifc, err := openInputOnce(inputURL, tr)
+		ifc, stats, err := openInputOnce(inputURL, tr)
 		if err == nil {
-			return ifc, tr, nil
+			return ifc, tr, stats, nil
 		}
+		lastStats = stats
 		lastErr = err
 	}
-	return nil, "", fmt.Errorf("all RTSP transports failed (%s): %w", strings.Join(candidates, ","), lastErr)
+	return nil, "", lastStats, fmt.Errorf("all RTSP transports failed (%s): %w", strings.Join(candidates, ","), lastErr)
 }
 
 func isTimeoutReadError(err error) bool {

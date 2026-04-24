@@ -160,3 +160,17 @@ func TestApplyInputOpenOptionsSkipsLiveFlagsForFileInput(t *testing.T) {
 		t.Fatalf("timeout must stay unset for file input, got %q", entry.Value())
 	}
 }
+
+func TestInputOpenStatsStreamSummary(t *testing.T) {
+	stats := InputOpenStats{
+		Streams: []InputOpenStreamInfo{
+			{Index: 0, MediaType: astiav.MediaTypeVideo, CodecID: astiav.CodecIDH264},
+			{Index: 1, MediaType: astiav.MediaTypeAudio, CodecID: astiav.CodecIDAac},
+		},
+	}
+
+	got := stats.StreamSummary()
+	if got != "0:video/h264,1:audio/aac" {
+		t.Fatalf("StreamSummary() = %q", got)
+	}
+}

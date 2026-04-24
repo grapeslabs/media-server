@@ -2,9 +2,11 @@ package hlswriter
 
 import (
 	"fmt"
-	"strconv"
 	"sort"
+	"strconv"
 	"strings"
+
+	"videostream/internal/streamstate"
 
 	"github.com/asticode/go-astiav"
 )
@@ -81,6 +83,69 @@ func videoSignaturesEquivalent(previousSignature, currentSignature string) bool 
 // geometry.
 func VideoSignaturesEquivalent(previousSignature, currentSignature string) bool {
 	return videoSignaturesEquivalent(previousSignature, currentSignature)
+}
+
+func codecSignaturePartFromStreamState(ss *streamstate.StreamState) (string, bool) {
+	if ss == nil || ss.InputStream == nil || ss.InputStream.CodecParameters() == nil {
+		return "", false
+	}
+	cp := ss.InputStream.CodecParameters()
+	switch ss.CachedMediaType {
+	case astiav.MediaTypeVideo:
+		codecID := ss.EffectiveCodecID()
+		if codecID == 0 {
+			return "", false
+		}
+		profile := cp.Profile()
+		if ss.UseTranscode && ss.TranscodeCodecID != 0 && ss.TranscodeCodecID != cp.CodecID() {
+			profile = astiav.ProfileUnknown
+		}
+		if profile != astiav.ProfileUnknown {
+			return fmt.Sprintf("v:%d:%d:%d:%d", codecID, cp.Width(), cp.Height(), profile), true
+		}
+		return fmt.Sprintf("v:%d:%d:%d", codecID, cp.Width(), cp.Height()), true
+	case astiav.MediaTypeAudio:
+		codecID := ss.EffectiveCodecID()
+		if codecID == 0 {
+			return "", false
+		}
+		sampleRate := int(cp.SampleRate())
+		if ss.TranscodeSampleRate > 0 {
+			sampleRate = ss.TranscodeSampleRate
+		}
+		channels := int(cp.ChannelLayout().Channels())
+		if ss.TranscodeChannelLayout.Channels() > 0 {
+			channels = int(ss.TranscodeChannelLayout.Channels())
+		}
+		return fmt.Sprintf("a:%d:%d:%d", codecID, sampleRate, channels), true
+	default:
+		return "", false
+	}
+}
+
+// BuildCodecSignatureFromStreamStates builds the same output-relevant codec
+// signature shape used by HLS segment publication, but from runner stream state.
+func BuildCodecSignatureFromStreamStates(streams map[int]*streamstate.StreamState) string {
+	if len(streams) == 0 {
+		return ""
+	}
+	indexes := make([]int, 0, len(streams))
+	for idx := range streams {
+		indexes = append(indexes, idx)
+	}
+	sort.Ints(indexes)
+
+	parts := make([]string, 0, len(indexes))
+	for _, idx := range indexes {
+		if part, ok := codecSignaturePartFromStreamState(streams[idx]); ok {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "|")
 }
 
 func segmentCodecSignatureFromState(state *SegmentState) string {

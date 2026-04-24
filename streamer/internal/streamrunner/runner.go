@@ -132,12 +132,14 @@ readLoop:
 		}
 		lastSuccessfulReadAt = time.Now()
 
-		r.StreamsMu.RLock()
-		s, ok := r.Streams[pkt.StreamIndex()]
-		r.StreamsMu.RUnlock()
-		if !ok || s == nil {
+		s, dropPacket, reconnectReason := r.lookupOrRecoverStreamState(pkt.StreamIndex(), time.Now())
+		if reconnectReason != "" {
 			pkt.Unref()
-			r.RequestInputReconnect(fmt.Sprintf("unknown stream index: %d", pkt.StreamIndex()))
+			r.RequestInputReconnect(reconnectReason)
+			continue
+		}
+		if dropPacket || s == nil {
+			pkt.Unref()
 			continue
 		}
 		if delay := inputPacer.delayForPacket(pkt, s, time.Now()); delay > 0 {
@@ -160,9 +162,27 @@ readLoop:
 		}
 		r.StreamsMu.Unlock()
 		if s == nil {
-			pkt.Unref()
-			r.RequestInputReconnect(fmt.Sprintf("unknown stream index: %d", pkt.StreamIndex()))
-			continue
+			s, dropPacket, reconnectReason = r.lookupOrRecoverStreamState(pkt.StreamIndex(), time.Now())
+			if reconnectReason != "" {
+				pkt.Unref()
+				r.RequestInputReconnect(reconnectReason)
+				continue
+			}
+			if dropPacket || s == nil {
+				pkt.Unref()
+				continue
+			}
+
+			r.StreamsMu.Lock()
+			s = r.Streams[pkt.StreamIndex()]
+			if s != nil {
+				changed, pending, oldMedia, oldCodec, newMedia, newCodec = streamhls.RefreshStreamStateFromInput(s)
+			}
+			r.StreamsMu.Unlock()
+			if s == nil {
+				pkt.Unref()
+				continue
+			}
 		}
 
 		if changed {

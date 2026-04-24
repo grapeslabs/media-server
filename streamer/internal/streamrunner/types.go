@@ -3,6 +3,7 @@ package streamrunner
 import (
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"videostream/internal/archiveindex"
 	"videostream/internal/config"
@@ -20,6 +21,9 @@ const (
 	StateRunning      = 1
 	StateStopping     = 2
 	StateReconnecting = 3
+
+	postReopenUnknownStreamGraceWindow = 2 * time.Second
+	postReopenUnknownStreamMissLimit   = 256
 )
 
 type StreamState = streamstate.StreamState
@@ -63,4 +67,17 @@ type StreamRunner struct {
 	ReconnectReason     string
 	ReconnectMu         sync.Mutex
 	StreamsMu           sync.RWMutex
+
+	UnknownStreamMu                  sync.Mutex
+	UnknownStreamGraceUntil          time.Time
+	UnknownStreamGraceMissCount      map[int]int
+	UnknownStreamGraceLogged         map[int]bool
+	UnknownStreamIgnoredInputLogged  map[int]bool
+	UnknownStreamPostReopenActive    bool
+	UnknownStreamLastDiscoveredIndex int
+
+	ProfileMu                     sync.Mutex
+	LastInputProfile              inputProfileSnapshot
+	LastOutputSignature           string
+	PendingInputProfileTransition *inputProfileTransition
 }

@@ -28,6 +28,9 @@ type StreamState struct {
 	CachedMediaType astiav.MediaType
 	CachedCodecID   astiav.CodecID
 	CachedTimeBase  astiav.Rational
+	// FrameRateSanitized marks startup metadata that had to be coerced into a
+	// synthetic fps because the demuxer exposed an unusable value.
+	FrameRateSanitized bool
 	// Pending audio codec observed on input, committed only after debounce hold.
 	PendingAudioCodecID    astiav.CodecID
 	PendingAudioCodecSince time.Time

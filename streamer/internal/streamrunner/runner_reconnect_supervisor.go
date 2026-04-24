@@ -111,7 +111,11 @@ func (rs *reconnectSupervisor) observeRecoveryProgress(now time.Time) {
 			rs.recoveryDeadline = time.Time{}
 			rs.recoveryAttempts = 0
 			rs.reconnectCtl.markHealthy()
-			logging.Infof("recovery stabilized (uid:%s): completed segment observed", rs.r.SC.StreamUID)
+			if change := rs.r.consumeInputProfileTransition(); change != nil {
+				logging.Infof("%s (uid:%s): %s", change.RecoveryLogLabel(), rs.r.SC.StreamUID, change.Summary())
+			} else {
+				logging.Infof("recovery stabilized (uid:%s): completed segment observed", rs.r.SC.StreamUID)
+			}
 		}
 	}
 	if rs.awaitingRecovery && !rs.recoveryDeadline.IsZero() && now.After(rs.recoveryDeadline) {
