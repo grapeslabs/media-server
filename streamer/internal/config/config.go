@@ -42,6 +42,7 @@ type StreamConfig struct {
 type Config struct {
 	RTSPAddress                string                 `toml:"rtsp_address"`
 	RTSPWriteQueueSize         int                    `toml:"rtsp_write_queue_size"`
+	RTSPReadTimeoutMS          int                    `toml:"rtsp_read_timeout_ms"`
 	StorageBackends            []StorageBackendConfig `toml:"storage_backends"`
 	OffloadWorkers             int                    `toml:"offload_workers"`
 	OffloadSweepIntervalMin    int                    `toml:"offload_sweep_interval_min"`
@@ -103,6 +104,7 @@ type StorageBackendConfig struct {
 type rawConfig struct {
 	RTSPAddress                string           `toml:"rtsp_address"`
 	RTSPWriteQueueSize         *int             `toml:"rtsp_write_queue_size"`
+	RTSPReadTimeoutMS          *int             `toml:"rtsp_read_timeout_ms"`
 	StorageBackends            []toml.Primitive `toml:"storage_backends"`
 	OffloadWorkers             *int             `toml:"offload_workers"`
 	OffloadSweepIntervalMin    *int             `toml:"offload_sweep_interval_min"`
@@ -358,6 +360,7 @@ func defaultConfig() *Config {
 	return &Config{
 		RTSPAddress:                ":8554",
 		RTSPWriteQueueSize:         16384,
+		RTSPReadTimeoutMS:          15000,
 		StorageBackends:            []StorageBackendConfig{},
 		OffloadWorkers:             4,
 		OffloadSweepIntervalMin:    5,
@@ -401,6 +404,9 @@ func mergeServerConfig(dst *Config, src rawConfig) {
 	}
 	if src.RTSPWriteQueueSize != nil {
 		dst.RTSPWriteQueueSize = *src.RTSPWriteQueueSize
+	}
+	if src.RTSPReadTimeoutMS != nil {
+		dst.RTSPReadTimeoutMS = *src.RTSPReadTimeoutMS
 	}
 	if src.OffloadWorkers != nil {
 		dst.OffloadWorkers = *src.OffloadWorkers
@@ -538,6 +544,9 @@ func validateServerConfig(cfg *Config) error {
 	}
 	if (cfg.RTSPWriteQueueSize & (cfg.RTSPWriteQueueSize - 1)) != 0 {
 		return fmt.Errorf("rtsp_write_queue_size must be a power of two")
+	}
+	if cfg.RTSPReadTimeoutMS <= 0 {
+		cfg.RTSPReadTimeoutMS = 15000
 	}
 	if cfg.OffloadWorkers <= 0 {
 		return fmt.Errorf("offload_workers must be > 0")
@@ -1108,6 +1117,13 @@ func (cfg *Config) CameraScanPortTimeout() time.Duration {
 		return 600 * time.Millisecond
 	}
 	return time.Duration(cfg.CameraScanPortTimeoutMS) * time.Millisecond
+}
+
+func (cfg *Config) RTSPReadTimeout() time.Duration {
+	if cfg == nil || cfg.RTSPReadTimeoutMS <= 0 {
+		return 15 * time.Second
+	}
+	return time.Duration(cfg.RTSPReadTimeoutMS) * time.Millisecond
 }
 
 func (cfg *Config) CameraScanProbeTimeout() time.Duration {

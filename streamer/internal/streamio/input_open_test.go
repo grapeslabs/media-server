@@ -3,6 +3,7 @@ package streamio
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestRTSPTransportOrder(t *testing.T) {
@@ -52,16 +53,45 @@ func TestDefaultRTSPTransportForInput(t *testing.T) {
 }
 
 func TestShouldSwitchRTSPToUDP(t *testing.T) {
-	if !ShouldSwitchRTSPToUDP("tcp", errors.New("Connection timed out")) {
+	original := defaultRTSPTimeoutUS
+	t.Cleanup(func() {
+		defaultRTSPTimeoutUS = original
+	})
+	SetDefaultRTSPReadTimeout(10 * time.Second)
+
+	if !ShouldSwitchRTSPToUDP("tcp", errors.New("Connection timed out"), 0) {
 		t.Fatal("expected UDP switch for TCP timeout")
 	}
-	if ShouldSwitchRTSPToUDP("udp", errors.New("Connection timed out")) {
+	if ShouldSwitchRTSPToUDP("udp", errors.New("Connection timed out"), 0) {
 		t.Fatal("did not expect UDP switch when already on UDP")
 	}
-	if ShouldSwitchRTSPToUDP("tcp", errors.New("some other error")) {
+	if ShouldSwitchRTSPToUDP("tcp", errors.New("some other error"), 0) {
 		t.Fatal("did not expect UDP switch for non-timeout error")
 	}
-	if ShouldSwitchRTSPToUDP("tcp", nil) {
+	if ShouldSwitchRTSPToUDP("tcp", nil, 0) {
 		t.Fatal("did not expect UDP switch for nil error")
+	}
+	if !ShouldSwitchRTSPToUDP("tcp", errors.New("End of file"), 9500*time.Millisecond) {
+		t.Fatal("expected UDP switch for timeout-like EOF")
+	}
+	if ShouldSwitchRTSPToUDP("tcp", errors.New("End of file"), 200*time.Millisecond) {
+		t.Fatal("did not expect UDP switch for short-idle EOF")
+	}
+}
+
+func TestSetDefaultRTSPReadTimeout(t *testing.T) {
+	original := defaultRTSPTimeoutUS
+	t.Cleanup(func() {
+		defaultRTSPTimeoutUS = original
+	})
+
+	SetDefaultRTSPReadTimeout(15 * time.Second)
+	if got := CurrentRTSPReadTimeoutUS(); got != "15000000" {
+		t.Fatalf("unexpected timeout after set: got=%q want=%q", got, "15000000")
+	}
+
+	SetDefaultRTSPReadTimeout(0)
+	if got := CurrentRTSPReadTimeoutUS(); got != "15000000" {
+		t.Fatalf("zero timeout must not change value: got=%q", got)
 	}
 }

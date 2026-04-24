@@ -192,6 +192,15 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 		logging.Errorf("initStream failed: open input %s: %v", sanitizedInputURL, err)
 		return nil, nil, nil, nil, nil, "", fmt.Errorf("open input %s: %w", sanitizedInputURL, err)
 	}
+	if activeRTSPTransport != "" {
+		logging.Infof(
+			"RTSP input opened (uid:%s): active_transport=%s preferred_transport=%s read_timeout_us=%s",
+			sc.StreamUID,
+			reconnectTransportLabel(activeRTSPTransport),
+			reconnectTransportLabel(preferredRTSPTransport),
+			streamio.CurrentRTSPReadTimeoutUS(),
+		)
+	}
 	if sc != nil {
 		runtimeContainer.registerFormatContext(ifc, sc.StreamUID)
 	} else {

@@ -58,6 +58,7 @@ func (r *StreamRunner) Run() error {
 
 	r.setState(StateRunning)
 	supervisor := newReconnectSupervisor(r, &inputPacer, sanitizedInputURL)
+	lastSuccessfulReadAt := time.Now()
 
 readLoop:
 	for {
@@ -80,6 +81,7 @@ readLoop:
 			) {
 				goto flush
 			}
+			lastSuccessfulReadAt = time.Now()
 			continue readLoop
 		}
 
@@ -94,16 +96,25 @@ readLoop:
 			) {
 				goto flush
 			}
+			lastSuccessfulReadAt = time.Now()
 			continue readLoop
 		}
 
 		if err := r.IFC.ReadFrame(pkt); err != nil {
 			pkt.Unref()
-			if streamio.ShouldSwitchRTSPToUDP(r.ActiveRTSPTransport, err) && streamio.NormalizeRTSPTransport(r.PreferredRTSPTransport) != "udp" {
+			idle := time.Since(lastSuccessfulReadAt)
+			if streamio.ShouldSwitchRTSPToUDP(r.ActiveRTSPTransport, err, idle) && streamio.NormalizeRTSPTransport(r.PreferredRTSPTransport) != "udp" {
 				r.PreferredRTSPTransport = "udp"
 				logging.Warnf("switching RTSP reconnect preference to UDP after TCP read timeout (uid:%s)", r.SC.StreamUID)
 			}
-			logging.Warnf("ReadFrame failed (uid:%s): %v - attempting reconnect", r.SC.StreamUID, err)
+			logging.Warnf(
+				"ReadFrame failed (uid:%s): %v idle=%.3fs active_transport=%s preferred_transport=%s - attempting reconnect",
+				r.SC.StreamUID,
+				err,
+				idle.Seconds(),
+				reconnectTransportLabel(r.ActiveRTSPTransport),
+				reconnectTransportLabel(r.PreferredRTSPTransport),
+			)
 			if !supervisor.performReconnect(
 				"read-frame-failure",
 				err.Error(),
@@ -114,8 +125,10 @@ readLoop:
 			) {
 				goto flush
 			}
+			lastSuccessfulReadAt = time.Now()
 			continue readLoop
 		}
+		lastSuccessfulReadAt = time.Now()
 
 		r.StreamsMu.RLock()
 		s, ok := r.Streams[pkt.StreamIndex()]
@@ -250,6 +263,7 @@ readLoop:
 			) {
 				goto flush
 			}
+			lastSuccessfulReadAt = time.Now()
 			continue readLoop
 		}
 
@@ -261,4 +275,12 @@ flush:
 	r.CleanupStreamRunnerResources()
 	logging.Infof("stream stopped cleanly (uid: %s)", r.SC.StreamUID)
 	return nil
+}
+
+func reconnectTransportLabel(raw string) string {
+	normalized := streamio.NormalizeRTSPTransport(raw)
+	if normalized != "" {
+		return normalized
+	}
+	return "none"
 }

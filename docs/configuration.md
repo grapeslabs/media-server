@@ -22,6 +22,7 @@ Configuration example: [`streamer/config.example.toml`](../streamer/config.examp
 |---|---|---:|---|---|
 | `rtsp_address` | string | `":8554"` | yes | RTSP listen address for internal RTSP server. |
 | `rtsp_write_queue_size` | integer | `16384` | no | RTSP per-client outbound queue size (packets), must be power of two. Memory impact is approximately `queue_size x avg_packet_size x clients`. |
+| `rtsp_read_timeout_ms` | integer | `15000` | no | RTSP socket read timeout used by FFmpeg input. Increase for unstable links where streams drop with `ReadFrame failed ... End of file`. |
 | `api_type` | string | `"unix"` | yes | `unix` or `tcp`. |
 | `api_unix_socket` | string | `"/tmp/videostream.sock"` | when `api_type=unix` | HTTP over UNIX socket. Socket file permissions are set to `0660` at startup. |
 | `api_listen_addr` | string | `":8555"` | when `api_type=tcp` | HTTP over TCP, e.g. `0.0.0.0:1111`. |
@@ -187,6 +188,7 @@ If `SaveToDisk` fails (for example, read-only file), the API returns `500` (`fai
 ```toml
 rtsp_address = ":8554"
 rtsp_write_queue_size = 16384 # packets per RTSP client; power of two required
+rtsp_read_timeout_ms = 15000 # RTSP socket read timeout in milliseconds
 api_type = "tcp"
 api_listen_addr = "0.0.0.0:1111"
 log_level = "info"

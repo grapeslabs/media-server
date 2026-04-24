@@ -2,12 +2,19 @@ package streamrunner
 
 import (
 	"fmt"
+	"hash/fnv"
+	"strings"
 	"time"
 
 	"videostream/internal/logging"
 )
 
 const recoveryProgressTimeoutDefault = 25 * time.Second
+
+const (
+	reconnectFirstReadFailureSpreadMin = 100 * time.Millisecond
+	reconnectFirstReadFailureSpreadMax = 900 * time.Millisecond
+)
 
 func sleepOrDone(done <-chan struct{}, d time.Duration) bool {
 	if d <= 0 {
@@ -183,6 +190,7 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 		}
 
 		waitBase := rs.reconnectCtl.currentDelay()
+		waitBase += reconnectFirstReadFailureSpreadDelay(rs.r.SC.StreamUID, trigger, hardReconnect, rs.reconnectCtl.attemptCount())
 		waitFor := reconnectDelayWithJitter(waitBase, time.Now())
 		if waitFor > 0 && !sleepOrDone(rs.r.Done, waitFor) {
 			return false
@@ -208,4 +216,22 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 		logging.Infof("%s (uid:%s)", successLog, rs.r.SC.StreamUID)
 		return true
 	}
+}
+
+func reconnectFirstReadFailureSpreadDelay(streamUID, trigger string, hardReconnect bool, attempt int) time.Duration {
+	if hardReconnect || attempt != 1 || trigger != "read-frame-failure" {
+		return 0
+	}
+	uid := strings.TrimSpace(streamUID)
+	if uid == "" {
+		return reconnectFirstReadFailureSpreadMin
+	}
+	span := reconnectFirstReadFailureSpreadMax - reconnectFirstReadFailureSpreadMin
+	if span <= 0 {
+		return reconnectFirstReadFailureSpreadMin
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(uid))
+	offset := time.Duration(h.Sum32() % uint32(span+1))
+	return reconnectFirstReadFailureSpreadMin + offset
 }

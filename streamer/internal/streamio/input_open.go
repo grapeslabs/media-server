@@ -3,15 +3,34 @@ package streamio
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/asticode/go-astiav"
 )
 
 const (
-	defaultRTSPTransport = "tcp"
-	defaultRTSPTimeoutUS = "5000000"
+	defaultRTSPTransport      = "tcp"
+	defaultRTSPTimeoutDefault = 15 * time.Second
 )
+
+var defaultRTSPTimeoutUS = "15000000"
+
+func CurrentRTSPReadTimeoutUS() string {
+	return defaultRTSPTimeoutUS
+}
+
+func SetDefaultRTSPReadTimeout(timeout time.Duration) {
+	if timeout <= 0 {
+		return
+	}
+	timeoutUS := timeout.Microseconds()
+	if timeoutUS <= 0 {
+		return
+	}
+	defaultRTSPTimeoutUS = strconv.FormatInt(timeoutUS, 10)
+}
 
 func NormalizeRTSPTransport(transport string) string {
 	switch strings.ToLower(strings.TrimSpace(transport)) {
@@ -136,6 +155,46 @@ func isTimeoutReadError(err error) bool {
 		strings.Contains(msg, "connection timed out")
 }
 
-func ShouldSwitchRTSPToUDP(activeTransport string, err error) bool {
-	return NormalizeRTSPTransport(activeTransport) == "tcp" && isTimeoutReadError(err)
+func isEOFReadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "end of file") ||
+		strings.Contains(msg, "unexpected eof") ||
+		strings.Contains(msg, "eof")
+}
+
+func currentRTSPReadTimeout() time.Duration {
+	v := strings.TrimSpace(defaultRTSPTimeoutUS)
+	timeoutUS, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || timeoutUS <= 0 {
+		return defaultRTSPTimeoutDefault
+	}
+	return time.Duration(timeoutUS) * time.Microsecond
+}
+
+func looksLikeTimeoutEOF(idle time.Duration) bool {
+	if idle <= 0 {
+		return false
+	}
+	budget := currentRTSPReadTimeout()
+	if budget <= 0 {
+		return false
+	}
+	threshold := budget - budget/10
+	if threshold <= 0 {
+		threshold = budget
+	}
+	return idle >= threshold
+}
+
+func ShouldSwitchRTSPToUDP(activeTransport string, err error, idle time.Duration) bool {
+	if NormalizeRTSPTransport(activeTransport) != "tcp" {
+		return false
+	}
+	if isTimeoutReadError(err) {
+		return true
+	}
+	return isEOFReadError(err) && looksLikeTimeoutEOF(idle)
 }

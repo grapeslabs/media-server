@@ -29,6 +29,13 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 		}
 		r.ActiveRTSPTransport = selectedTransport
 		r.PreferredRTSPTransport = selectedTransport
+		logging.Infof(
+			"RTSP input reopened (uid:%s): active_transport=%s preferred_transport=%s read_timeout_us=%s",
+			r.SC.StreamUID,
+			reconnectTransportLabel(r.ActiveRTSPTransport),
+			reconnectTransportLabel(r.PreferredRTSPTransport),
+			streamio.CurrentRTSPReadTimeoutUS(),
+		)
 	} else {
 		r.ActiveRTSPTransport = ""
 		r.PreferredRTSPTransport = ""
