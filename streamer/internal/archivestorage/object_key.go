@@ -2,6 +2,7 @@ package archivestorage
 
 import (
 	"fmt"
+	"path"
 	"strings"
 	"time"
 )
@@ -23,4 +24,27 @@ func normalizeBackendObjectKey(prefix string, ref ObjectRef) (string, error) {
 
 func tempUploadObjectKey(finalKey string) string {
 	return fmt.Sprintf("%s.part.%d", finalKey, time.Now().UTC().UnixNano())
+}
+
+func remoteParentDirsBelowBoundary(objectKey string, boundary string) []string {
+	key := strings.Trim(strings.TrimSpace(objectKey), "/")
+	if key == "" {
+		return nil
+	}
+
+	stopAt := strings.Trim(strings.TrimSpace(boundary), "/")
+	dir := strings.Trim(path.Dir(key), "/")
+	if dir == "" || dir == "." {
+		return nil
+	}
+
+	out := make([]string, 0, 4)
+	for dir != "" && dir != "." {
+		if stopAt != "" && dir == stopAt {
+			break
+		}
+		out = append(out, dir)
+		dir = strings.Trim(path.Dir(dir), "/")
+	}
+	return out
 }
