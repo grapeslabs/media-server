@@ -13,6 +13,7 @@ import (
 const (
 	defaultRTSPTransport      = "tcp"
 	defaultRTSPTimeoutDefault = 15 * time.Second
+	liveInputFFlags           = "+genpts+discardcorrupt"
 )
 
 var defaultRTSPTimeoutUS = "15000000"
@@ -86,10 +87,12 @@ func applyInputOpenOptions(dict *astiav.Dictionary, inputURL string, rtspTranspo
 		}
 		dict.Set("rtsp_transport", tr, 0)
 		dict.Set("timeout", defaultRTSPTimeoutUS, 0)
+		dict.Set("fflags", liveInputFFlags, 0)
 	case "http", "https":
 		// Give FFmpeg more data to detect audio params for long-running HTTP MPEG-TS streams.
 		dict.Set("analyzeduration", "10000000", 0) // microseconds
 		dict.Set("probesize", "10000000", 0)       // bytes
+		dict.Set("fflags", liveInputFFlags, 0)
 	}
 }
 

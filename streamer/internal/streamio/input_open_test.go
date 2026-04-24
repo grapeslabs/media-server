@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/asticode/go-astiav"
 )
 
 func TestRTSPTransportOrder(t *testing.T) {
@@ -93,5 +95,68 @@ func TestSetDefaultRTSPReadTimeout(t *testing.T) {
 	SetDefaultRTSPReadTimeout(0)
 	if got := CurrentRTSPReadTimeoutUS(); got != "15000000" {
 		t.Fatalf("zero timeout must not change value: got=%q", got)
+	}
+}
+
+func TestApplyInputOpenOptionsRTSPSetsFFlags(t *testing.T) {
+	dict := astiav.NewDictionary()
+	if dict == nil {
+		t.Fatal("dictionary must be allocated")
+	}
+	t.Cleanup(dict.Free)
+
+	applyInputOpenOptions(dict, "rtsp://example.local:554/live", "")
+
+	rtspTransport := dict.Get("rtsp_transport", nil, 0)
+	if rtspTransport == nil || rtspTransport.Value() != "tcp" {
+		t.Fatalf("rtsp_transport = %v, want tcp", rtspTransport)
+	}
+	timeout := dict.Get("timeout", nil, 0)
+	if timeout == nil || timeout.Value() != CurrentRTSPReadTimeoutUS() {
+		t.Fatalf("timeout = %v, want %q", timeout, CurrentRTSPReadTimeoutUS())
+	}
+	fflags := dict.Get("fflags", nil, 0)
+	if fflags == nil || fflags.Value() != liveInputFFlags {
+		t.Fatalf("fflags = %v, want %q", fflags, liveInputFFlags)
+	}
+}
+
+func TestApplyInputOpenOptionsHTTPSetsProbeAndFFlags(t *testing.T) {
+	dict := astiav.NewDictionary()
+	if dict == nil {
+		t.Fatal("dictionary must be allocated")
+	}
+	t.Cleanup(dict.Free)
+
+	applyInputOpenOptions(dict, "http://example.local/live.ts", "")
+
+	analyze := dict.Get("analyzeduration", nil, 0)
+	if analyze == nil || analyze.Value() != "10000000" {
+		t.Fatalf("analyzeduration = %v, want 10000000", analyze)
+	}
+	probe := dict.Get("probesize", nil, 0)
+	if probe == nil || probe.Value() != "10000000" {
+		t.Fatalf("probesize = %v, want 10000000", probe)
+	}
+	fflags := dict.Get("fflags", nil, 0)
+	if fflags == nil || fflags.Value() != liveInputFFlags {
+		t.Fatalf("fflags = %v, want %q", fflags, liveInputFFlags)
+	}
+}
+
+func TestApplyInputOpenOptionsSkipsLiveFlagsForFileInput(t *testing.T) {
+	dict := astiav.NewDictionary()
+	if dict == nil {
+		t.Fatal("dictionary must be allocated")
+	}
+	t.Cleanup(dict.Free)
+
+	applyInputOpenOptions(dict, "file:///tmp/sample.ts", "")
+
+	if entry := dict.Get("fflags", nil, 0); entry != nil {
+		t.Fatalf("fflags must stay unset for file input, got %q", entry.Value())
+	}
+	if entry := dict.Get("timeout", nil, 0); entry != nil {
+		t.Fatalf("timeout must stay unset for file input, got %q", entry.Value())
 	}
 }
