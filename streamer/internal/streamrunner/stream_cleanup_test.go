@@ -142,6 +142,9 @@ func TestCloseOrAbortSegmentClosesWrittenSegment(t *testing.T) {
 	segState.SegmentVideoPkts = 1
 	segState.SegmentFirstVideo = segState.StartPTS
 	segState.SegmentLastVideo = segState.LastPTS
+	segState.SegmentFirstVideoWritten = true
+	segState.SegmentFirstVideoIsKey = true
+	segState.SegmentFirstVideoHasParamSets = true
 	segState.SegmentStartTime = time.Now().Add(-2 * time.Second)
 
 	closeOrAbortSegment(segState, sc)

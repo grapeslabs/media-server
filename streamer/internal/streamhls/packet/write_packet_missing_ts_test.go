@@ -54,6 +54,36 @@ func TestSynthesizeVideoBaseFromWallUsesFallbackStepWhenNoElapsed(t *testing.T) 
 	}
 }
 
+func TestSynthesizeVideoBaseFromWallShortBurstStaysBoundedAndMonotonic(t *testing.T) {
+	seg := &hlswriter.SegmentState{}
+	sc := &config.StreamConfig{StreamUID: "uid_missing_ts_short_burst"}
+	idx := 2
+	t0 := time.Unix(5000, 0)
+
+	values := []int64{
+		synthesizeVideoBaseFromWall(seg, sc, idx, 1, 90000, t0, 3000),
+		synthesizeVideoBaseFromWall(seg, sc, idx, 1, 90000, t0.Add(20*time.Millisecond), 3000),
+		synthesizeVideoBaseFromWall(seg, sc, idx, 1, 90000, t0.Add(40*time.Millisecond), 3000),
+	}
+	for i := 1; i < len(values); i++ {
+		if values[i] <= values[i-1] {
+			t.Fatalf("step=%d value=%d previous=%d: synthesized base must be monotonic", i, values[i], values[i-1])
+		}
+	}
+	if seg.PendingDiscontinuity {
+		t.Fatalf("short no-TS bursts must not arm discontinuity")
+	}
+	if seg.NeedInputReconnect {
+		t.Fatalf("short no-TS bursts must not arm reconnect")
+	}
+	if seg.NoTSVideoStreak[idx] != int64(len(values)) {
+		t.Fatalf("NoTSVideoStreak[%d] = %d, want %d", idx, seg.NoTSVideoStreak[idx], len(values))
+	}
+	if seg.NoTSVideoFirstAt[idx].IsZero() {
+		t.Fatalf("NoTSVideoFirstAt[%d] must be tracked", idx)
+	}
+}
+
 func TestClearNoTSVideoState(t *testing.T) {
 	seg := &hlswriter.SegmentState{}
 	sc := &config.StreamConfig{StreamUID: "uid_clear_missing_ts"}
@@ -76,6 +106,16 @@ func TestClearNoTSVideoState(t *testing.T) {
 	if seg.NoTSVideoLastLog != nil {
 		if _, ok := seg.NoTSVideoLastLog[idx]; ok {
 			t.Fatalf("NoTSVideoLastLog index %d not cleared", idx)
+		}
+	}
+	if seg.NoTSVideoStreak != nil {
+		if _, ok := seg.NoTSVideoStreak[idx]; ok {
+			t.Fatalf("NoTSVideoStreak index %d not cleared", idx)
+		}
+	}
+	if seg.NoTSVideoFirstAt != nil {
+		if _, ok := seg.NoTSVideoFirstAt[idx]; ok {
+			t.Fatalf("NoTSVideoFirstAt index %d not cleared", idx)
 		}
 	}
 }

@@ -82,12 +82,18 @@ func TestNormalizeTimelineMonotonicOnBackwardJump(t *testing.T) {
 func TestNormalizeTimelineHandlesTimeBaseChange(t *testing.T) {
 	timeline := &hlswriter.TimelineState{}
 
-	_ = normalizeTimeline(9000, timeline, 1, 90000, 0)
-	_ = normalizeTimeline(18000, timeline, 1, 90000, 9000)
+	first := normalizeTimeline(9000, timeline, 1, 90000, 0)
+	second := normalizeTimeline(18000, timeline, 1, 90000, 9000)
+	if second <= first {
+		t.Fatalf("timeline must stay monotonic before timebase switch: first=%d second=%d", first, second)
+	}
 
 	got := normalizeTimeline(9000, timeline, 1, 45000, 4500)
 	if got != 13500 {
 		t.Fatalf("normalize on tb change = %d, want 13500", got)
+	}
+	if got <= 9000 {
+		t.Fatalf("timebase switch must keep forward progression in new units: got=%d previous_new_units=%d", got, 9000)
 	}
 	if timeline.TimeBaseNum != 1 || timeline.TimeBaseDen != 45000 {
 		t.Fatalf("timeline timebase not updated: got %d/%d", timeline.TimeBaseNum, timeline.TimeBaseDen)
@@ -101,6 +107,65 @@ func TestNormalizeTimelineNegativeBaseAdvancesByStep(t *testing.T) {
 	got := normalizeTimeline(-1, timeline, 1, 1000, 25)
 	if got != 1025 {
 		t.Fatalf("normalize negative base = %d, want 1025", got)
+	}
+}
+
+func TestExpectedDeltaForPacketVideoReturnsZeroWhenRateAndDurationMissing(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDHevc, timeBase: astiav.NewRational(1, 90000)},
+	})
+	defer fc.Free()
+
+	videoIdx := -1
+	for idx, ss := range streams {
+		if ss != nil && ss.CachedMediaType == astiav.MediaTypeVideo {
+			videoIdx = idx
+			break
+		}
+	}
+	if videoIdx < 0 {
+		t.Fatalf("video stream index not found")
+	}
+
+	pkt := astiav.AllocPacket()
+	if pkt == nil {
+		t.Fatalf("AllocPacket() returned nil")
+	}
+	defer pkt.Free()
+
+	// Duration=0 and missing frame rate metadata should keep delta unknown.
+	got := expectedDeltaForPacket(pkt, streams[videoIdx], 1, 90000)
+	if got != 0 {
+		t.Fatalf("video delta = %d, want 0 when metadata is missing", got)
+	}
+}
+
+func TestExpectedDeltaForPacketVideoPrefersFrameRateOverNoisyDuration(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+	})
+	defer fc.Free()
+
+	var video *StreamState
+	for _, ss := range streams {
+		video = ss
+	}
+	if video == nil || video.InputStream == nil {
+		t.Fatalf("video stream state not initialized")
+	}
+	video.InputStream.SetAvgFrameRate(astiav.NewRational(25, 1))
+
+	pkt := astiav.AllocPacket()
+	if pkt == nil {
+		t.Fatalf("AllocPacket() returned nil")
+	}
+	defer pkt.Free()
+
+	// Noisy very small duration should not collapse timeline step to near-zero.
+	pkt.SetDuration(1)
+	got := expectedDeltaForPacket(pkt, video, 1, 90000)
+	if got != 3600 {
+		t.Fatalf("video delta = %d, want 3600 from 25fps frame rate", got)
 	}
 }
 

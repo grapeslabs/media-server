@@ -178,6 +178,42 @@ func TestShouldForceDiscontinuityByCodecSignature(t *testing.T) {
 	}
 }
 
+func TestShouldForceDiscontinuityByCodecSignatureSuppressesAudioPresenceFlap(t *testing.T) {
+	state := &SegmentState{
+		SegmentPublicationState: SegmentPublicationState{
+			LastPublishedCodecSignature:    "a:86017:48000:2|v:27:1920:1080",
+			HasLastPublishedCodecSignature: true,
+		},
+	}
+
+	if shouldForceDiscontinuityByCodecSignature(state, "v:27:1920:1080") {
+		t.Fatalf("audio presence flap with stable video must not force discontinuity")
+	}
+	// Simulate segment publish: signature cache now reflects a temporary
+	// video-only segment. Returning audio in the next segment must still stay
+	// discontinuity-free while video format is unchanged.
+	state.LastPublishedCodecSignature = "v:27:1920:1080"
+	if shouldForceDiscontinuityByCodecSignature(state, "a:86016:44100:2|v:27:1920:1080") {
+		t.Fatalf("audio return or audio-only codec change with stable video must not force discontinuity")
+	}
+}
+
+func TestShouldForceDiscontinuityByCodecSignatureIgnoresUnknownVideoProfileJitter(t *testing.T) {
+	state := &SegmentState{
+		SegmentPublicationState: SegmentPublicationState{
+			LastPublishedCodecSignature:    "a:86017:48000:2|v:173:2560:1440",
+			HasLastPublishedCodecSignature: true,
+		},
+	}
+
+	if shouldForceDiscontinuityByCodecSignature(state, "a:86017:48000:2|v:173:2560:1440:1") {
+		t.Fatalf("unknown->known profile jitter with unchanged codec/geometry must not force discontinuity")
+	}
+	if shouldForceDiscontinuityByCodecSignature(state, "a:86017:48000:2|v:173:2560:1440:2") {
+		t.Fatalf("unknown->known profile jitter must remain discontinuity-free")
+	}
+}
+
 func TestCleanDiscontinuitiesHeaderBoundaryDeduplicates(t *testing.T) {
 	pl := []string{
 		"#EXTM3U",

@@ -144,6 +144,12 @@ func TestMarkCorruptInputPacketTriggersReconnect(t *testing.T) {
 	if !strings.Contains(state.NeedInputReconnectInfo, "repeated corrupt input packets") {
 		t.Fatalf("unexpected reconnect reason: %q", state.NeedInputReconnectInfo)
 	}
+	if !strings.Contains(state.NeedInputReconnectInfo, "severity=low") {
+		t.Fatalf("reconnect reason must include low severity, got: %q", state.NeedInputReconnectInfo)
+	}
+	if !strings.Contains(state.NeedInputReconnectInfo, "8/15s") {
+		t.Fatalf("reconnect reason must include low threshold 8/15s, got: %q", state.NeedInputReconnectInfo)
+	}
 }
 
 func TestForceCloseSegmentResetsRuntimeAndRemovesTmp(t *testing.T) {

@@ -34,6 +34,7 @@ func TestTryStartSegmentWithAudioSyncTransitionWaitsForCleanPendingVideoStart(t 
 	if videoIdx < 0 || audioIdx < 0 {
 		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
 	}
+	streams[videoIdx].AdvanceIngestReadinessOnVideoPacket(true)
 
 	nonKey := newPacketWithPayload(t, []byte{
 		0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x22,
@@ -151,6 +152,7 @@ func TestTryStartSegmentWithAudioSyncTransitionWaitsForStablePendingAudio(t *tes
 	if videoIdx < 0 || audioIdx < 0 {
 		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
 	}
+	streams[videoIdx].AdvanceIngestReadinessOnVideoPacket(true)
 
 	invalidPkt := newPacketWithPayload(t, []byte{0x00, 0x00, 0x00, 0x00})
 	invalidPkt.SetPts(900000)
@@ -260,6 +262,7 @@ func TestWritePacketRotationDoesNotRestartDroppedTransitionSegment(t *testing.T)
 	if videoIdx < 0 || audioIdx < 0 {
 		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
 	}
+	streams[videoIdx].AdvanceIngestReadinessOnVideoPacket(true)
 
 	segState := &hlswriter.SegmentState{
 		PendingAudioSwitchTransition: true,
@@ -348,6 +351,7 @@ func TestWritePacketRearmsTransitionOnVideoFormatChangeDuringAudioTransition(t *
 	if videoIdx < 0 || audioIdx < 0 {
 		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
 	}
+	streams[videoIdx].AdvanceIngestReadinessOnVideoPacket(true)
 
 	videoCP := streams[videoIdx].InputStream.CodecParameters()
 	videoCP.SetWidth(1280)

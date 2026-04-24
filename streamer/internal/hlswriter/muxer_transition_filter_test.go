@@ -283,6 +283,53 @@ func TestShouldDropTransitionSegmentDropsTransitionSegmentWithVideoTSCorrections
 	}
 }
 
+func TestShouldDropTransitionSegmentDropsTransitionSegmentWithAudioTSCorrections(t *testing.T) {
+	state := &SegmentState{
+		SegmentTransitionAudioSwitch:  true,
+		SegmentFirstVideoWritten:      true,
+		SegmentFirstVideoIsKey:        true,
+		SegmentFirstVideoHasParamSets: true,
+		SegmentAudioTSCorrections:     3,
+		OutStreamMedia: map[int]astiav.MediaType{
+			0: astiav.MediaTypeVideo,
+		},
+		StreamMap: map[int]*astiav.Stream{},
+		SegmentAudioValidPackets: map[int]int64{
+			1: 128,
+		},
+	}
+
+	drop, _ := shouldDropTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, 10.0)
+	if !drop {
+		t.Fatalf("transition segment with audio correction density >= 3 must be dropped")
+	}
+}
+
+func TestShouldDropTransitionSegmentDropsAudioSwitchTailWithAudioTSCorrections(t *testing.T) {
+	state := &SegmentState{
+		SegmentEndedByAudioSwitch: true,
+		SegmentAudioTSCorrections: 3,
+	}
+
+	drop, _ := shouldDropTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, 10.0)
+	if !drop {
+		t.Fatalf("audio-switch tail with audio correction density >= 3 must be dropped")
+	}
+}
+
+func TestShouldDropTransitionSegmentDropsAudioSwitchTailWithTotalTSCorrections(t *testing.T) {
+	state := &SegmentState{
+		SegmentEndedByAudioSwitch: true,
+		SegmentVideoTSCorrections: 2,
+		SegmentAudioTSCorrections: 2,
+	}
+
+	drop, _ := shouldDropTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, 10.0)
+	if !drop {
+		t.Fatalf("audio-switch tail with total correction density >= 4 must be dropped")
+	}
+}
+
 func TestShouldDropTransitionSegmentDropsTransitionSegmentWithActiveVideoFormatChange(t *testing.T) {
 	state := &SegmentState{
 		SegmentTransitionAudioSwitch:    true,

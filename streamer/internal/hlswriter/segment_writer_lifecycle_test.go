@@ -411,6 +411,69 @@ func TestCloseCurrentSegmentPublishesDiscontinuityAndResetsState(t *testing.T) {
 	})
 }
 
+func TestCloseCurrentSegmentDoesNotForceDiscontinuityOnAudioPresenceFlap(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	state, videoInputIdx, audioInputIdx := startLifecycleTestSegment(t, sc, true, 120.0)
+
+	initialSig := segmentCodecSignatureFromState(state)
+	if initialSig == "" {
+		t.Fatal("initial codec signature must be available for regression setup")
+	}
+	state.LastPublishedCodecSignature = initialSig
+	state.HasLastPublishedCodecSignature = true
+
+	// Emulate temporary audio track absence in one segment while video format
+	// remains stable. This must not force discontinuity markers.
+	audioOut := state.StreamMap[audioInputIdx]
+	delete(state.StreamMap, audioInputIdx)
+	if audioOut != nil {
+		delete(state.OutStreamMedia, audioOut.Index())
+	}
+	if state.StreamMap[videoInputIdx] == nil {
+		t.Fatal("video stream must remain mapped for the audio-flap regression")
+	}
+
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	CloseCurrentSegment(state, sc, 124.0)
+
+	if state.PendingDiscontinuity {
+		t.Fatal("audio presence flap must not arm pending discontinuity")
+	}
+
+	inStreamsSecond, _, _ := newLifecycleInputStreams(t, true)
+	if err := StartNewSegment(124.0, inStreamsSecond, sc, state); err != nil {
+		t.Fatalf("StartNewSegment() for second publish failed: %v", err)
+	}
+	secondTmp := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, true)
+	CloseCurrentSegment(state, sc, 128.0)
+
+	finalSecond := strings.TrimSuffix(secondTmp, tmpSuffix)
+	if _, err := os.Stat(finalSecond); err != nil {
+		t.Fatalf("second segment must be finalized, err=%v", err)
+	}
+
+	playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID)
+	if !ok {
+		t.Fatalf("live playlist snapshot missing for stream %q", sc.StreamUID)
+	}
+	if strings.Contains(playlist, "#EXT-X-DISCONTINUITY") {
+		t.Fatalf("audio presence flap with stable video must not force discontinuity, got:\n%s", playlist)
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 2 {
+		t.Fatalf("archive entries = %d, want 2", len(entries))
+	}
+	for i, entry := range entries {
+		if entry.Discontinuity {
+			t.Fatalf("archive entry[%d] must keep discontinuity=false for audio presence flap sequence", i)
+		}
+	}
+}
+
 func TestCloseCurrentSegmentDropsMuxWriteFailedSegment(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), false)
 	state, _, _ := startLifecycleTestSegment(t, sc, false, 80.0)
@@ -485,6 +548,39 @@ func TestCloseCurrentSegmentDropsTrailerFailedSegment(t *testing.T) {
 	}
 }
 
+func TestCloseCurrentSegmentDropsNonBoundaryFirstVideoSegment(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 92.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 4.0, false)
+	state.SegmentFirstVideoIsKey = false
+
+	CloseCurrentSegment(state, sc, 96.0)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("non-boundary segment must remove temp file, err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("non-boundary segment must not publish final file, err=%v", err)
+	}
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0 for non-boundary segment", state.CompletedSegments)
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("non-boundary segment drop must arm discontinuity")
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0 for non-boundary segment", len(entries))
+	}
+
+	if playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID); ok && strings.Contains(playlist, "#EXTINF:") {
+		t.Fatalf("non-boundary segment must not publish playlist entry, got:\n%s", playlist)
+	}
+}
+
 func TestStartNewSegmentCleansTmpOnWriteHeaderError(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), true)
 	inStreams, _, _ := newLifecycleInputStreams(t, false)
@@ -524,6 +620,37 @@ func TestStartNewSegmentCleansTmpOnWriteHeaderError(t *testing.T) {
 	}
 	if len(leakedTmp) != 0 {
 		t.Fatalf("header failure must not leak temp files, leaked=%v", leakedTmp)
+	}
+}
+
+func TestStartNewSegmentSetsIndependentMPEGTSFlags(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	inStreams, _, _ := newLifecycleInputStreams(t, false)
+	state := &SegmentState{}
+
+	var capturedFlags string
+	origWriteHeader := writeSegmentHeader
+	writeSegmentHeader = func(_ *astiav.FormatContext, dict *astiav.Dictionary) error {
+		if dict == nil {
+			t.Fatalf("write header dictionary must be initialized")
+		}
+		entry := dict.Get("mpegts_flags", nil, 0)
+		if entry == nil {
+			t.Fatalf("mpegts_flags must be set")
+		}
+		capturedFlags = entry.Value()
+		return fmt.Errorf("stop after dictionary capture")
+	}
+	t.Cleanup(func() {
+		writeSegmentHeader = origWriteHeader
+	})
+
+	err := StartNewSegment(101.5, inStreams, sc, state)
+	if err == nil {
+		t.Fatal("StartNewSegment() expected error from header stub")
+	}
+	if capturedFlags != "resend_headers+initial_discontinuity" {
+		t.Fatalf("mpegts_flags = %q, want %q", capturedFlags, "resend_headers+initial_discontinuity")
 	}
 }
 
@@ -644,6 +771,40 @@ func TestCloseCurrentSegmentDropsTransitionSegmentWithoutReconnect(t *testing.T)
 		if strings.HasPrefix(line, "#EXTINF:") {
 			t.Fatalf("dropped transition segment must not publish playlist entries, got %v", state.LivePlaylist)
 		}
+	}
+}
+
+func TestCloseCurrentSegmentKeepsShortNonEmptySegment(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), false)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 46.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 0.5, false)
+
+	CloseCurrentSegment(state, sc, 46.5)
+
+	finalPath := strings.TrimSuffix(tmpPath, tmpSuffix)
+	if _, err := os.Stat(finalPath); err != nil {
+		t.Fatalf("short non-empty segment must be finalized, err=%v", err)
+	}
+	if state.CompletedSegments != 1 {
+		t.Fatalf("CompletedSegments = %d, want 1", state.CompletedSegments)
+	}
+	if state.PendingDiscontinuity {
+		t.Fatalf("short non-empty segment must not arm discontinuity")
+	}
+
+	entries := loadArchiveEntries(t, state, sc)
+	if len(entries) != 1 {
+		t.Fatalf("archive entries = %d, want 1", len(entries))
+	}
+
+	playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID)
+	if !ok {
+		t.Fatalf("live playlist snapshot missing for stream %q", sc.StreamUID)
+	}
+	if !strings.Contains(playlist, "#EXTINF:0.500,") {
+		t.Fatalf("playlist must include short segment duration, got:\n%s", playlist)
 	}
 }
 
