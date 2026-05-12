@@ -169,6 +169,9 @@ func TestCleanupArchiveUsesIndexCandidates(t *testing.T) {
 	oldIndexedPath := writeCleanupPayload(t, outputDir, oldIndexedRel)
 	_ = writeCleanupPayload(t, outputDir, keepRel)
 	staleUnindexedPath := writeCleanupPayload(t, outputDir, staleUnindexedRel)
+	if err := os.Chtimes(staleUnindexedPath, oldEnd, oldEnd); err != nil {
+		t.Fatalf("Chtimes(%q) failed: %v", staleUnindexedPath, err)
+	}
 
 	insertCleanupSegment(t, idx, oldEnd, oldIndexedRel, "local")
 	insertCleanupSegment(t, idx, oldEnd.Add(-time.Minute), oldMissingRel, "local")
@@ -182,13 +185,164 @@ func TestCleanupArchiveUsesIndexCandidates(t *testing.T) {
 	if _, err := os.Stat(oldIndexedPath); !os.IsNotExist(err) {
 		t.Fatalf("indexed old payload must be removed, stat err=%v", err)
 	}
-	if _, err := os.Stat(staleUnindexedPath); err != nil {
-		t.Fatalf("unindexed stale payload should not be removed by cleanup, err=%v", err)
+	if _, err := os.Stat(staleUnindexedPath); !os.IsNotExist(err) {
+		t.Fatalf("unindexed stale payload must be removed by cleanup, stat err=%v", err)
 	}
 
 	got := sortedSegmentPaths(t, idx, now)
 	if len(got) != 1 || got[0] != keepRel {
 		t.Fatalf("remaining index rows = %v, want [%s]", got, keepRel)
+	}
+}
+
+func TestCleanupArchiveRemovesStaleOrphanTmpAndSegments(t *testing.T) {
+	outputDir := t.TempDir()
+	now := time.Now()
+
+	oldTmp := filepath.Join(outputDir, "2026", "04", "30", "09", "segment_old.ts.tmp")
+	oldZeroTS := filepath.Join(outputDir, "2026", "04", "30", "09", "segment_zero.ts")
+	recentTmp := filepath.Join(outputDir, "2026", "04", "30", "10", "segment_active.ts.tmp")
+	oldPayload := filepath.Join(outputDir, "2026", "04", "30", "09", "segment_payload.ts")
+	for _, path := range []string{oldTmp, oldZeroTS, recentTmp, oldPayload} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("MkdirAll(%q) failed: %v", filepath.Dir(path), err)
+		}
+	}
+	if err := os.WriteFile(oldTmp, []byte("partial"), 0o644); err != nil {
+		t.Fatalf("WriteFile(oldTmp) failed: %v", err)
+	}
+	if err := os.WriteFile(oldZeroTS, nil, 0o644); err != nil {
+		t.Fatalf("WriteFile(oldZeroTS) failed: %v", err)
+	}
+	if err := os.WriteFile(recentTmp, []byte("active"), 0o644); err != nil {
+		t.Fatalf("WriteFile(recentTmp) failed: %v", err)
+	}
+	if err := os.WriteFile(oldPayload, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("WriteFile(oldPayload) failed: %v", err)
+	}
+	oldTime := now.Add(-cleanupOrphanGarbageMinAge - time.Minute)
+	for _, path := range []string{oldTmp, oldZeroTS, oldPayload} {
+		if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+			t.Fatalf("Chtimes(%q) failed: %v", path, err)
+		}
+	}
+
+	CleanupArchive(&config.StreamConfig{
+		StreamUID:       "stream-cleanup-orphan-garbage",
+		OutputDir:       outputDir,
+		SegmentDuration: 10,
+	}, 2)
+
+	if _, err := os.Stat(oldTmp); !os.IsNotExist(err) {
+		t.Fatalf("stale orphan tmp must be removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(oldZeroTS); !os.IsNotExist(err) {
+		t.Fatalf("stale zero-byte ts must be removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(recentTmp); err != nil {
+		t.Fatalf("recent tmp must be preserved, stat err=%v", err)
+	}
+	if _, err := os.Stat(oldPayload); !os.IsNotExist(err) {
+		t.Fatalf("non-empty unindexed ts payload must be removed, stat err=%v", err)
+	}
+}
+
+func TestCleanupArchivePreservesIndexedZeroByteSegments(t *testing.T) {
+	outputDir := t.TempDir()
+	idx := openTestIndex(t, outputDir)
+	now := time.Now()
+
+	relPath := filepath.ToSlash(filepath.Join(now.Add(-2*time.Hour).Format("2006/01/02/15"), "segment_indexed_zero.ts"))
+	fullPath := filepath.Join(outputDir, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll(%q) failed: %v", filepath.Dir(fullPath), err)
+	}
+	if err := os.WriteFile(fullPath, nil, 0o644); err != nil {
+		t.Fatalf("WriteFile(indexed zero ts) failed: %v", err)
+	}
+	oldTime := now.Add(-cleanupOrphanGarbageMinAge - time.Minute)
+	if err := os.Chtimes(fullPath, oldTime, oldTime); err != nil {
+		t.Fatalf("Chtimes(%q) failed: %v", fullPath, err)
+	}
+	segmentID, err := idx.InsertSegmentLocal(nil, archiveindex.SegmentInsert{
+		StartTime:     oldTime.Add(-4 * time.Second),
+		EndTime:       oldTime,
+		DurationMS:    4000,
+		Discontinuity: false,
+		RelativePath:  relPath,
+		SizeBytes:     0,
+		StorageState:  "local",
+	})
+	if err != nil {
+		t.Fatalf("InsertSegmentLocal() failed: %v", err)
+	}
+
+	CleanupArchive(&config.StreamConfig{
+		StreamUID:       "stream-cleanup-indexed-zero",
+		OutputDir:       outputDir,
+		SegmentDuration: 10,
+	}, 2)
+
+	if _, err := os.Stat(fullPath); err != nil {
+		t.Fatalf("indexed zero-byte TS must be preserved, stat err=%v", err)
+	}
+	segmentRow, err := idx.FindSegmentByID(nil, segmentID)
+	if err != nil {
+		t.Fatalf("FindSegmentByID() failed: %v", err)
+	}
+	if segmentRow == nil {
+		t.Fatal("indexed zero-byte TS row must be preserved")
+	}
+}
+
+func TestCleanupArchiveRemovesRemoteIndexedZeroByteLocalGarbage(t *testing.T) {
+	outputDir := t.TempDir()
+	idx := openTestIndex(t, outputDir)
+	now := time.Now()
+
+	relPath := filepath.ToSlash(filepath.Join(now.Add(-2*time.Hour).Format("2006/01/02/15"), "segment_remote_indexed_zero.ts"))
+	fullPath := filepath.Join(outputDir, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+		t.Fatalf("MkdirAll(%q) failed: %v", filepath.Dir(fullPath), err)
+	}
+	if err := os.WriteFile(fullPath, nil, 0o644); err != nil {
+		t.Fatalf("WriteFile(remote indexed zero ts) failed: %v", err)
+	}
+	oldTime := now.Add(-cleanupOrphanGarbageMinAge - time.Minute)
+	if err := os.Chtimes(fullPath, oldTime, oldTime); err != nil {
+		t.Fatalf("Chtimes(%q) failed: %v", fullPath, err)
+	}
+	segmentID, err := idx.InsertSegmentLocal(nil, archiveindex.SegmentInsert{
+		StartTime:     oldTime.Add(-4 * time.Second),
+		EndTime:       oldTime,
+		DurationMS:    4000,
+		Discontinuity: false,
+		RelativePath:  relPath,
+		SizeBytes:     0,
+		StorageState:  "local",
+	})
+	if err != nil {
+		t.Fatalf("InsertSegmentLocal() failed: %v", err)
+	}
+	updateSegmentStorageStateForTest(t, idx.DBPath(), segmentID, "remote")
+	deleteStorageObjectForBackendForTest(t, idx.DBPath(), segmentID, archiveindex.LocalBackendName)
+	insertStorageObjectForTest(t, idx.DBPath(), segmentID, "archive-s3", "remote/"+relPath, "active")
+
+	CleanupArchive(&config.StreamConfig{
+		StreamUID:       "stream-cleanup-remote-indexed-zero",
+		OutputDir:       outputDir,
+		SegmentDuration: 10,
+	}, 2)
+
+	if _, err := os.Stat(fullPath); !os.IsNotExist(err) {
+		t.Fatalf("remote-only indexed zero-byte local TS must be removed, stat err=%v", err)
+	}
+	segmentRow, err := idx.FindSegmentByID(nil, segmentID)
+	if err != nil {
+		t.Fatalf("FindSegmentByID() failed: %v", err)
+	}
+	if segmentRow == nil {
+		t.Fatal("remote segment metadata must be preserved")
 	}
 }
 

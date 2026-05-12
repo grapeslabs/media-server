@@ -108,6 +108,7 @@ func TestClearInvalidAVSegmentStateResetsFlags(t *testing.T) {
 		SegmentHealthState: SegmentHealthState{
 			InvalidAVDropStreak:    2,
 			LastInvalidAVDrop:      time.Now(),
+			LastInvalidAVDropLog:   time.Now(),
 			NeedInputReconnect:     true,
 			NeedInputReconnectInfo: "some reason",
 		},
@@ -119,6 +120,9 @@ func TestClearInvalidAVSegmentStateResetsFlags(t *testing.T) {
 	}
 	if !state.LastInvalidAVDrop.IsZero() {
 		t.Fatalf("LastInvalidAVDrop must be reset")
+	}
+	if !state.LastInvalidAVDropLog.IsZero() {
+		t.Fatalf("LastInvalidAVDropLog must be reset")
 	}
 	if state.NeedInputReconnect {
 		t.Fatalf("NeedInputReconnect must be reset")

@@ -12,21 +12,22 @@ import (
 )
 
 const (
-	maxAVSkewSec           = 0.05
-	discClearThreshold     = 50
-	maxPendingAudioPackets = 2048
-	maxPendingVideoPackets = 2048
-	audioSyncWaitMin       = 4 * time.Second
-	audioSyncWaitMax       = 12 * time.Second
-	audioSyncSuppressMin   = 30 * time.Second
-	audioSyncSuppressMax   = 2 * time.Minute
-	keyframeWaitMin        = 10 * time.Second
-	keyframeWaitMax        = 30 * time.Second
-	startupWaitMin         = 12 * time.Second
-	startupWaitMax         = 60 * time.Second
-	audioSeenGraceMin      = 8 * time.Second
-	audioSeenGraceMax      = 45 * time.Second
-	audioSeenGraceDefault  = 20 * time.Second
+	maxAVSkewSec            = 0.05
+	discClearThreshold      = 50
+	maxPendingAudioPackets  = 2048
+	maxPendingVideoPackets  = 2048
+	audioSyncWaitMin        = 4 * time.Second
+	audioSyncWaitMax        = 12 * time.Second
+	audioSyncSuppressMin    = 30 * time.Second
+	audioSyncSuppressMax    = 2 * time.Minute
+	keyframeWaitMin         = 10 * time.Second
+	keyframeWaitMax         = 30 * time.Second
+	startupWaitMin          = 12 * time.Second
+	startupWaitMax          = 60 * time.Second
+	audioSeenGraceMin       = 8 * time.Second
+	audioSeenGraceMax       = 45 * time.Second
+	audioSeenGraceDefault   = 20 * time.Second
+	activeAudioLeadCloseSec = 0.75
 
 	video_ts_correction_burst_limit      = int64(30)
 	audio_ts_correction_burst_limit      = int64(60)
@@ -213,6 +214,9 @@ afterAudioCodecProbe:
 		}
 		return nil
 	}
+	if !isVideo && !isCorrupt && handleAudioRejoinForActiveVideoOnlySegment(pkt, s, segState, sc, hasVideo, now) {
+		return nil
+	}
 
 	if segState.Ctx == nil && hasVideo && isVideo && hasAudio && isVideoBoundaryStartPacket(pkt, s) && s.IsIngestReady() {
 		if !videoConfigReadyForStartWithFallback(segState, s, sc, pkt) {
@@ -259,6 +263,17 @@ afterAudioCodecProbe:
 		needDiscontinuity,
 	)
 	if !isVideo && segState != nil && segState.Ctx != nil && hasSegmentStartPTS(segState) && pts < segState.StartPTS-1e-3 {
+		return nil
+	}
+	if !isVideo && segState != nil && segState.Ctx != nil && hasVideo &&
+		segState.SegmentVideoPkts > 0 &&
+		audioAheadOfVideoTooFar(segState, pts) {
+		return nil
+	}
+	if isVideo && segState != nil && segState.Ctx != nil && hasAudio &&
+		segState.SegmentAudioPkts > 0 &&
+		videoAheadOfAudioTooFar(segState, pts) {
+		closeActiveSegmentForVideoAudioLead(segState, sc, pts, s, pkt)
 		return nil
 	}
 	if segState != nil && !isCorrupt {

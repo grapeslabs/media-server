@@ -88,6 +88,29 @@ func TestReconnectControllerResetsAfterStabilityWindow(t *testing.T) {
 	}
 }
 
+func TestReconnectControllerBoundsOpenFailureWarnings(t *testing.T) {
+	t0 := time.Unix(3500, 0)
+	c := newReconnectController()
+
+	if ok, suppressed := c.shouldWarnOpenFailure(t0); !ok || suppressed != 0 {
+		t.Fatalf("first open failure must warn without suppressed count: ok=%t suppressed=%d", ok, suppressed)
+	}
+	if ok, suppressed := c.shouldWarnOpenFailure(t0.Add(time.Minute)); ok || suppressed != 0 {
+		t.Fatalf("second open failure inside interval must be suppressed: ok=%t suppressed=%d", ok, suppressed)
+	}
+	if ok, suppressed := c.shouldWarnOpenFailure(t0.Add(2 * time.Minute)); ok || suppressed != 0 {
+		t.Fatalf("third open failure inside interval must be suppressed: ok=%t suppressed=%d", ok, suppressed)
+	}
+	if ok, suppressed := c.shouldWarnOpenFailure(t0.Add(reconnectOpenFailureWarnInterval + time.Second)); !ok || suppressed != 2 {
+		t.Fatalf("open failure after interval must warn with suppressed count: ok=%t suppressed=%d", ok, suppressed)
+	}
+
+	c.markReconnectSuccess(t0.Add(reconnectOpenFailureWarnInterval + 2*time.Second))
+	if ok, suppressed := c.shouldWarnOpenFailure(t0.Add(reconnectOpenFailureWarnInterval + 3*time.Second)); !ok || suppressed != 0 {
+		t.Fatalf("success must reset open failure warning state: ok=%t suppressed=%d", ok, suppressed)
+	}
+}
+
 func TestReconnectDelayWithJitterBounds(t *testing.T) {
 	base := 10 * time.Second
 	now := time.Unix(4000, 123)

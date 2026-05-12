@@ -20,11 +20,11 @@ func normalizeArchiveObservedStart(segmentStart time.Time, fallback time.Time, d
 	if durationMS <= 0 {
 		durationMS = 1
 	}
-	if !fallback.IsZero() {
-		return fallback.UTC().Add(-time.Duration(durationMS) * time.Millisecond)
-	}
 	if !segmentStart.IsZero() {
 		return segmentStart.UTC()
+	}
+	if !fallback.IsZero() {
+		return fallback.UTC().Add(-time.Duration(durationMS) * time.Millisecond)
 	}
 	return time.Now().UTC().Add(-time.Duration(durationMS) * time.Millisecond)
 }
@@ -55,7 +55,7 @@ func resolveStableArchiveInterval(
 				start = observedStart.UTC()
 				gapApplied = true
 			case delta <= -archiveReconnectGapMin:
-				start = observedStart.UTC()
+				start = prevEnd
 			default:
 				start = prevEnd
 			}
@@ -101,18 +101,42 @@ func resetFinalizedSegmentState(state *SegmentState, resetStartPTS bool) {
 	resetSegmentVideoStartFlags(state)
 }
 
-func discardCurrentSegment(state *SegmentState, resetStartPTS bool, resetVideoStartFlags bool, armDiscontinuity bool) {
+func discardCurrentSegment(state *SegmentState, sc *config.StreamConfig, resetStartPTS bool, resetVideoStartFlags bool, armDiscontinuity bool, reason string) {
 	if state == nil {
 		return
 	}
 	if state.TmpPath != "" {
-		_ = os.Remove(state.TmpPath)
+		path := state.TmpPath
+		var size int64
+		if info, err := os.Stat(path); err == nil {
+			size = info.Size()
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			uid := ""
+			if sc != nil {
+				uid = sc.StreamUID
+			}
+			logging.Warnf("HLS discarded segment remove failed uid=%s path=%s reason=%s err=%v", uid, path, strings.TrimSpace(reason), err)
+		} else if size > 0 || armDiscontinuity {
+			uid := ""
+			if sc != nil {
+				uid = sc.StreamUID
+			}
+			cleanReason := strings.TrimSpace(reason)
+			if cleanReason == "" {
+				cleanReason = "discarded segment"
+			}
+			logging.Infof("HLS discarded segment removed uid=%s path=%s bytes=%d reason=%s arm_discontinuity=%t",
+				uid, path, size, cleanReason, armDiscontinuity)
+		}
 	}
 	if state.Ctx != nil {
 		state.Ctx.Free()
 	}
 	resetRejectedSegmentState(state, resetStartPTS, resetVideoStartFlags)
 	if armDiscontinuity {
+		ReleasePendingBuffers(state)
+		ClearPacketFreshnessState(state)
 		state.PendingDiscontinuity = true
 		state.DiscontinuityResetDone = false
 		MarkTimelineDiscontinuity(state)
@@ -120,11 +144,11 @@ func discardCurrentSegment(state *SegmentState, resetStartPTS bool, resetVideoSt
 	}
 }
 
-func finalizeTransitionDrop(state *SegmentState, waitForVideoBoundary bool, rearmTransition bool) {
+func finalizeTransitionDrop(state *SegmentState, sc *config.StreamConfig, waitForVideoBoundary bool, rearmTransition bool) {
 	if state == nil {
 		return
 	}
-	discardCurrentSegment(state, true, true, true)
+	discardCurrentSegment(state, sc, true, true, true, "transition recovery")
 	ClearLocalMuxerTimestampFloors(state)
 	state.PendingAudioSwitchTransition = rearmTransition
 	state.PendingAudioSwitchRollback = false
@@ -142,36 +166,23 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 	}
 
 	relPath := filepath.ToSlash(filepath.Join(hourRel, filepath.Base(finalPath)))
+	if state.InvalidAVDropStreak > 0 {
+		logging.Infof("HLS segment publication recovered uid=%s path=%s previous_invalid_av_drops=%d dur=%.3f bytes=%d",
+			sc.StreamUID, finalPath, state.InvalidAVDropStreak, dur, dataSize)
+	}
 	clearInvalidAVSegmentState(state)
 	logging.Debugf("wrote %s (%d bytes) dur=%.3f", finalPath, dataSize, dur)
 
 	publishedAt := time.Now()
-	state.CompletedSegments++
-	state.LastCompletedAt = publishedAt
-	hlsbitrate.AddBitrateSampleAt(sc.StreamUID, dataSize, dur, publishedAt)
 
 	currentSignature := segmentCodecSignatureFromState(state)
 	signatureChanged := shouldForceDiscontinuityByCodecSignature(state, currentSignature)
 	if signatureChanged {
-		logging.Warnf("CloseCurrentSegment: forcing discontinuity due published codec signature change uid=%s path=%s prev=%s current=%s",
+		logging.Debugf("CloseCurrentSegment: forcing discontinuity due published codec signature change uid=%s path=%s prev=%s current=%s",
 			sc.StreamUID, finalPath, state.LastPublishedCodecSignature, currentSignature)
 	}
 
 	wasPending := state.PendingDiscontinuity || signatureChanged
-	if wasPending {
-		state.LivePlaylist = append(state.LivePlaylist, "#EXT-X-DISCONTINUITY")
-		state.PendingDiscontinuity = false
-	}
-	state.DiscontinuityResetDone = false
-	state.LivePlaylist = append(state.LivePlaylist, fmt.Sprintf("#EXTINF:%.3f,", dur), relPath)
-	beforeTrim := append([]string(nil), state.LivePlaylist...)
-	state.LivePlaylist = trimLivePlaylist(state, sc.SegmentDuration)
-	if sc.ArchiveDisabled {
-		removed := diffPlaylistSegments(beforeTrim, state.LivePlaylist)
-		removeLiveOnlySegments(sc, removed)
-	}
-	WriteLivePlaylist(state, sc)
-
 	idx := state.ArchiveIndex
 	release := func() {}
 	if idx == nil && strings.TrimSpace(sc.OutputDir) != "" {
@@ -189,10 +200,6 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 	}
 	if idx != nil {
 		defer release()
-		content, _ := GlobalLivePlaylistStore.Load(sc.StreamUID)
-		if err := idx.UpsertLiveState(context.Background(), state.MediaSequence, content); err != nil {
-			logging.Warnf("archive.index.live_state_write_err: uid=%s sequence=%d err=%v", sc.StreamUID, state.MediaSequence, err)
-		}
 	}
 
 	if !sc.ArchiveDisabled {
@@ -200,40 +207,74 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 		if durationMS <= 0 {
 			durationMS = 1
 		}
+		if idx == nil {
+			logging.Errorf("archive.index.unavailable: uid=%s path=%s", sc.StreamUID, relPath)
+			_ = os.Remove(finalPath)
+			state.PendingDiscontinuity = true
+			resetFinalizedSegmentState(state, true)
+			return
+		}
 		observedStart := normalizeArchiveObservedStart(state.SegmentStartTime, publishedAt, durationMS)
 		segmentStart, segmentEnd, gapApplied := resolveStableArchiveInterval(idx, state, observedStart, durationMS)
 		state.ArchiveGapPending = false
 
-		if idx != nil {
-			targetBackend := strings.TrimSpace(sc.ArchiveOffloadBackend)
-			writeResult, err := idx.InsertSegmentWithOptionalOffload(context.Background(), archiveindex.SegmentInsert{
-				StartTime:     segmentStart,
-				EndTime:       segmentEnd,
-				DurationMS:    durationMS,
-				Discontinuity: wasPending,
-				RelativePath:  relPath,
-				SizeBytes:     dataSize,
-				StorageState:  "local",
-			}, targetBackend)
-			if err != nil {
-				logging.Errorf("archive.index.write_err: uid=%s path=%s err=%v", sc.StreamUID, relPath, err)
-			} else {
-				if gapApplied {
-					logging.Infof("archive.timeline.gap_applied uid=%s gap_start=%s segment=%s",
-						sc.StreamUID, segmentStart.Format(time.RFC3339Nano), relPath)
-				}
-				if targetBackend != "" {
-					NotifyOffloadSegmentEnqueued(OffloadSegmentEnqueuedEvent{
-						StreamUID:     sc.StreamUID,
-						OutputDir:     sc.OutputDir,
-						SegmentID:     writeResult.SegmentID,
-						TargetBackend: targetBackend,
-						Created:       writeResult.OffloadJobCreated,
-					})
-				}
-			}
+		targetBackend := strings.TrimSpace(sc.ArchiveOffloadBackend)
+		writeResult, err := idx.InsertSegmentWithOptionalOffload(context.Background(), archiveindex.SegmentInsert{
+			StartTime:     segmentStart,
+			EndTime:       segmentEnd,
+			DurationMS:    durationMS,
+			Discontinuity: wasPending,
+			RelativePath:  relPath,
+			SizeBytes:     dataSize,
+			StorageState:  "local",
+		}, targetBackend)
+		if err != nil {
+			logging.Errorf("archive.index.write_err: uid=%s path=%s err=%v", sc.StreamUID, relPath, err)
+			_ = os.Remove(finalPath)
+			state.PendingDiscontinuity = true
+			resetFinalizedSegmentState(state, true)
+			return
+		}
+		if gapApplied {
+			logging.Debugf("archive.timeline.gap_applied uid=%s gap_start=%s segment=%s",
+				sc.StreamUID, segmentStart.Format(time.RFC3339Nano), relPath)
+		}
+		if targetBackend != "" {
+			NotifyOffloadSegmentEnqueued(OffloadSegmentEnqueuedEvent{
+				StreamUID:     sc.StreamUID,
+				OutputDir:     sc.OutputDir,
+				SegmentID:     writeResult.SegmentID,
+				TargetBackend: targetBackend,
+				Created:       writeResult.OffloadJobCreated,
+			})
 		}
 	}
+
+	state.CompletedSegments++
+	state.LastCompletedAt = publishedAt
+	hlsbitrate.AddBitrateSampleAt(sc.StreamUID, dataSize, dur, publishedAt)
+
+	if wasPending {
+		state.LivePlaylist = append(state.LivePlaylist, "#EXT-X-DISCONTINUITY")
+		state.PendingDiscontinuity = false
+	}
+	state.DiscontinuityResetDone = false
+	state.LivePlaylist = append(state.LivePlaylist, fmt.Sprintf("#EXTINF:%.3f,", dur), relPath)
+	beforeTrim := append([]string(nil), state.LivePlaylist...)
+	state.LivePlaylist = trimLivePlaylist(state, sc.SegmentDuration)
+	if sc.ArchiveDisabled {
+		removed := diffPlaylistSegments(beforeTrim, state.LivePlaylist)
+		removeLiveOnlySegments(sc, removed)
+	}
+	WriteLivePlaylist(state, sc)
+
+	if idx != nil {
+		content, _ := GlobalLivePlaylistStore.Load(sc.StreamUID)
+		if err := idx.UpsertLiveState(context.Background(), state.MediaSequence, content); err != nil {
+			logging.Warnf("archive.index.live_state_write_err: uid=%s sequence=%d err=%v", sc.StreamUID, state.MediaSequence, err)
+		}
+	}
+
 	if currentSignature != "" {
 		state.LastPublishedCodecSignature = currentSignature
 		state.HasLastPublishedCodecSignature = true
@@ -249,13 +290,27 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 	resetFinalizedSegmentState(state, true)
 }
 
-func finalizeAbortedSegment(state *SegmentState) {
+func finalizeAbortedSegment(state *SegmentState, sc *config.StreamConfig) {
 	if state == nil {
 		return
 	}
 	if state.TmpPath != "" {
-		logging.Warnf("AbortCurrentSegment: removing aborted segment %s", state.TmpPath)
-		_ = os.Remove(state.TmpPath)
+		path := state.TmpPath
+		var size int64
+		if info, err := os.Stat(path); err == nil {
+			size = info.Size()
+		}
+		uid := ""
+		if sc != nil {
+			uid = sc.StreamUID
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			logging.Warnf("AbortCurrentSegment: aborted segment remove failed uid=%s path=%s err=%v", uid, path, err)
+		} else if size > 0 {
+			logging.Infof("AbortCurrentSegment: aborted segment removed uid=%s path=%s bytes=%d reason=segment abort", uid, path, size)
+		} else {
+			logging.Debugf("AbortCurrentSegment: removed empty aborted segment uid=%s path=%s", uid, path)
+		}
 		state.TmpPath = ""
 	}
 

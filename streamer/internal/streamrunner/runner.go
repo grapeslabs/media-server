@@ -103,20 +103,21 @@ readLoop:
 			continue readLoop
 		}
 
-		if err := r.IFC.ReadFrame(pkt); err != nil {
+		readErr := r.IFC.ReadFrame(pkt)
+		if readErr != nil {
 			pkt.Unref()
-			if errors.Is(err, astiav.ErrEagain) {
+			if errors.Is(readErr, astiav.ErrEagain) {
 				continue readLoop
 			}
 			idle := time.Since(lastSuccessfulReadAt)
-			if shouldSoftReopenHTTPReadError(inputURL, r.SC != nil && r.SC.EnableRTSP, err) {
-				logging.Warnf(
+			if shouldSoftReopenHTTPReadError(inputURL, r.SC != nil && r.SC.EnableRTSP, readErr) {
+				logging.Debugf(
 					"ReadFrame reached HTTP EOF (uid:%s): %v idle=%.3fs - soft input reopen",
 					r.SC.StreamUID,
-					err,
+					readErr,
 					idle.Seconds(),
 				)
-				if !supervisor.performSoftInputReopen("read-frame-eof", err.Error()) {
+				if !supervisor.performSoftInputReopen("read-frame-eof", readErr.Error()) {
 					goto flush
 				}
 				lastSuccessfulReadAt = time.Now()
@@ -125,14 +126,14 @@ readLoop:
 			logging.Warnf(
 				"ReadFrame failed (uid:%s): %v idle=%.3fs active_transport=%s preferred_transport=%s - attempting reconnect",
 				r.SC.StreamUID,
-				err,
+				readErr,
 				idle.Seconds(),
 				reconnectTransportLabel(r.ActiveRTSPTransport),
 				reconnectTransportLabel(r.PreferredRTSPTransport),
 			)
 			if !supervisor.performReconnect(
 				"read-frame-failure",
-				err.Error(),
+				readErr.Error(),
 				"reconnected",
 				"read frame failure",
 				false,

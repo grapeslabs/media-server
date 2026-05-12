@@ -21,6 +21,7 @@ const (
 	cleanupRemoteDeleteRetryCap  = 3
 	cleanupRemoteRetryMarkerName = "cleanup.remote-delete.retry"
 	cleanupRemoteOrphanMarker    = "cleanup.orphan_remote"
+	cleanupOrphanGarbageMinAge   = 30 * time.Minute
 	offloadJobStatePending       = "pending"
 	offloadJobStateRetryWait     = "retry_wait"
 	offloadJobStateInProgress    = "in_progress"
@@ -43,11 +44,108 @@ func CleanupArchive(sc *config.StreamConfig, depthHours int) {
 	threshold := now.Truncate(time.Hour).Add(-time.Duration(depthHours) * time.Hour)
 
 	removedByIndex := cleanupIndexedSegments(sc, threshold)
+	removedTmp, removedOrphanTS := cleanupOrphanArchiveGarbage(sc, outputDir)
 
 	if removedByIndex > 0 {
 		logging.Infof("CleanupArchive: output=%s removed_segments=%d threshold=%s",
 			outputDir, removedByIndex, threshold.Format(time.RFC3339))
 	}
+	if removedTmp > 0 || removedOrphanTS > 0 {
+		logging.Infof("CleanupArchive: output=%s removed_orphan_tmp=%d removed_orphan_ts=%d",
+			outputDir, removedTmp, removedOrphanTS)
+	}
+}
+
+func cleanupOrphanArchiveGarbage(sc *config.StreamConfig, outputDir string) (removedTmp int, removedOrphanTS int) {
+	outputDir = strings.TrimSpace(outputDir)
+	if outputDir == "" {
+		return 0, 0
+	}
+	var idx *archiveindex.Store
+	if opened, err := archiveindex.Acquire(outputDir); err != nil {
+		logging.Warnf("CleanupArchive: orphan garbage index check disabled output=%s err=%v", outputDir, err)
+	} else {
+		idx = opened
+		defer func() {
+			if relErr := archiveindex.Release(outputDir); relErr != nil {
+				logging.Warnf("CleanupArchive: orphan garbage index release failed output=%s err=%v", outputDir, relErr)
+			}
+		}()
+	}
+
+	minAge := cleanupOrphanGarbageMinAge
+	if sc != nil && sc.SegmentDuration > 0 {
+		activeAge := time.Duration(sc.SegmentDuration*3) * time.Second
+		if activeAge > minAge {
+			minAge = activeAge
+		}
+	}
+	cutoff := time.Now().Add(-minAge)
+
+	err := filepath.WalkDir(outputDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			logging.Warnf("CleanupArchive: orphan garbage walk failed output=%s path=%s err=%v", outputDir, path, walkErr)
+			return nil
+		}
+		if d == nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		isTmp := strings.HasSuffix(name, ".tmp")
+		isTS := strings.HasSuffix(name, ".ts")
+		if !isTmp && !isTS {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			logging.Warnf("CleanupArchive: orphan garbage stat failed output=%s path=%s err=%v", outputDir, path, err)
+			return nil
+		}
+		if info.ModTime().After(cutoff) {
+			return nil
+		}
+		if isTS && archiveFileIndexed(idx, outputDir, path) {
+			return nil
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			logging.Warnf("CleanupArchive: orphan garbage remove failed output=%s path=%s err=%v", outputDir, path, err)
+			return nil
+		}
+		if isTmp {
+			removedTmp++
+		} else {
+			removedOrphanTS++
+		}
+		removeEmptyParents(filepath.Dir(path), outputDir)
+		return nil
+	})
+	if err != nil {
+		logging.Warnf("CleanupArchive: orphan garbage scan failed output=%s err=%v", outputDir, err)
+	}
+	return removedTmp, removedOrphanTS
+}
+
+func archiveFileIndexed(idx *archiveindex.Store, outputDir string, path string) bool {
+	if idx == nil {
+		return true
+	}
+	rel, err := filepath.Rel(outputDir, path)
+	if err != nil {
+		logging.Warnf("CleanupArchive: orphan garbage relative path failed output=%s path=%s err=%v", outputDir, path, err)
+		return true
+	}
+	if rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return true
+	}
+	seg, err := idx.FindSegmentByRelativePath(nil, filepath.ToSlash(rel))
+	if err != nil {
+		logging.Warnf("CleanupArchive: orphan garbage index lookup failed output=%s relative_path=%s err=%v", outputDir, filepath.ToSlash(rel), err)
+		return true
+	}
+	if seg == nil {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(seg.StorageState), "remote")
 }
 
 func cleanupIndexedSegments(sc *config.StreamConfig, threshold time.Time) int {

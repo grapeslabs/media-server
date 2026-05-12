@@ -184,6 +184,7 @@ func ForceCloseSegment(state *SegmentState, sc *config.StreamConfig, reason stri
 	state.SegmentAudioPkts = 0
 	state.SegmentFirstVideo = 0
 	state.SegmentLastVideo = 0
+	state.SegmentVideoMaxGap = 0
 	state.SegmentFirstAudio = 0
 	state.SegmentLastAudio = 0
 	ReleasePendingBuffers(state)

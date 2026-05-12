@@ -59,6 +59,17 @@ func TestNormalizeMuxerTimestampsVideoDoesNotStretchPtsToFrameStep(t *testing.T)
 	assertPtsNotLessThanDts(t, pts, dts)
 }
 
+func TestNormalizeMuxerTimestampsVideoUsesFrameStepWhenRepairingFloor(t *testing.T) {
+	pts, dts := normalizeMuxerTimestamps(1000, 1000, 2000, 2000, true, 3600)
+	if dts != 5600 {
+		t.Fatalf("dts = %d, want 5600", dts)
+	}
+	if pts != 5600 {
+		t.Fatalf("pts = %d, want 5600", pts)
+	}
+	assertPtsNotLessThanDts(t, pts, dts)
+}
+
 func TestNormalizeMuxerTimestampsAudioEnforcesMonotonicPts(t *testing.T) {
 	pts, dts := normalizeMuxerTimestamps(100, 90, 100, 90, false, 0)
 	if dts != 91 {
@@ -66,6 +77,17 @@ func TestNormalizeMuxerTimestampsAudioEnforcesMonotonicPts(t *testing.T) {
 	}
 	if pts != 101 {
 		t.Fatalf("pts = %d, want 101", pts)
+	}
+	assertPtsNotLessThanDts(t, pts, dts)
+}
+
+func TestNormalizeMuxerTimestampsAudioUsesFrameStepWhenRepairingFloor(t *testing.T) {
+	pts, dts := normalizeMuxerTimestamps(1000, 1000, 2000, 2000, false, 1920)
+	if dts != 3920 {
+		t.Fatalf("dts = %d, want 3920", dts)
+	}
+	if pts != 3920 {
+		t.Fatalf("pts = %d, want 3920", pts)
 	}
 	assertPtsNotLessThanDts(t, pts, dts)
 }

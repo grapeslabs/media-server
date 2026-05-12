@@ -297,7 +297,12 @@ func Load(path string) (*Config, error) {
 	}
 	decodedStreams := decodeRawStreams(decoded.Streams, md)
 	for _, key := range md.Undecoded() {
-		logging.Warnf("config warning: unknown key '%s' ignored", key.String())
+		keyText := key.String()
+		if isQuietLegacyUnknownConfigKey(keyText) {
+			logging.Debugf("config warning: unknown legacy key '%s' ignored", keyText)
+		} else {
+			logging.Warnf("config warning: unknown key '%s' ignored", keyText)
+		}
 	}
 
 	if err := validateServerConfig(cfg); err != nil {
@@ -661,7 +666,11 @@ func decodeRawStreams(primitives []toml.Primitive, md toml.MetaData) []indexedRa
 		if err := md.PrimitiveDecode(primitives[i], &anyMap); err == nil {
 			for k := range anyMap {
 				if _, ok := known[k]; !ok {
-					logging.Warnf("stream %d warning: unknown key '%s' ignored", humanIdx, k)
+					if isQuietLegacyUnknownStreamKey(k) {
+						logging.Debugf("stream %d warning: unknown legacy key '%s' ignored", humanIdx, k)
+					} else {
+						logging.Warnf("stream %d warning: unknown key '%s' ignored", humanIdx, k)
+					}
 				}
 			}
 		}
@@ -677,6 +686,20 @@ func decodeRawStreams(primitives []toml.Primitive, md toml.MetaData) []indexedRa
 		})
 	}
 	return out
+}
+
+func isQuietLegacyUnknownConfigKey(key string) bool {
+	key = strings.TrimSpace(key)
+	return key == "streams.additional_streams" || strings.HasPrefix(key, "streams.additional_streams.")
+}
+
+func isQuietLegacyUnknownStreamKey(key string) bool {
+	switch strings.TrimSpace(key) {
+	case "enable_http_ts", "http_ts_buffer_ms", "http_ts_client_queue_size", "transports", "additional_streams":
+		return true
+	default:
+		return false
+	}
 }
 
 func normalizeStreams(rawStreams []indexedRawStream, baseArchiveDir string, hlsDurabilitySyncMode string) []StreamConfig {

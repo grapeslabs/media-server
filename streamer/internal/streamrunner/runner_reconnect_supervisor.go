@@ -218,7 +218,8 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 		default:
 		}
 
-		waitBase := rs.reconnectCtl.currentDelay()
+		waitCap := reconnectBackoffCapForRunner(rs.r)
+		waitBase := capReconnectDelay(rs.reconnectCtl.currentDelay(), waitCap)
 		waitBase += reconnectFirstReadFailureSpreadDelay(rs.r.SC.StreamUID, trigger, hardReconnect, rs.reconnectCtl.attemptCount())
 		waitFor := reconnectDelayWithJitter(waitBase, time.Now())
 		if waitFor > 0 && !sleepOrDone(rs.r.Done, waitFor) {
@@ -227,15 +228,29 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 
 		if err := rs.r.reopenInput(rs.inputPacer, rs.sanitizedInput); err != nil {
 			rs.reconnectCtl.noteOpenFailure(time.Now())
-			nextWait := reconnectDelayWithJitter(rs.reconnectCtl.currentDelay(), time.Now())
-			logging.Warnf(
-				"reopenInput failed (uid:%s): %v - retrying in %s (attempt=%d rapid=%d)",
-				rs.r.SC.StreamUID,
-				err,
-				nextWait,
-				rs.reconnectCtl.attemptCount(),
-				rs.reconnectCtl.rapidCount(),
-			)
+			nextWait := reconnectDelayWithJitter(capReconnectDelay(rs.reconnectCtl.currentDelay(), waitCap), time.Now())
+			if shouldWarn, suppressed := rs.reconnectCtl.shouldWarnOpenFailure(time.Now()); shouldWarn {
+				if suppressed > 0 {
+					logging.Warnf(
+						"reopenInput failed (uid:%s): %v - retrying in %s (attempt=%d rapid=%d suppressed=%d)",
+						rs.r.SC.StreamUID,
+						err,
+						nextWait,
+						rs.reconnectCtl.attemptCount(),
+						rs.reconnectCtl.rapidCount(),
+						suppressed,
+					)
+				} else {
+					logging.Warnf(
+						"reopenInput failed (uid:%s): %v - retrying in %s (attempt=%d rapid=%d)",
+						rs.r.SC.StreamUID,
+						err,
+						nextWait,
+						rs.reconnectCtl.attemptCount(),
+						rs.reconnectCtl.rapidCount(),
+					)
+				}
+			}
 			continue
 		}
 
@@ -245,6 +260,24 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 		logging.Infof("%s (uid:%s)", successLog, rs.r.SC.StreamUID)
 		return true
 	}
+}
+
+func reconnectBackoffCapForRunner(r *StreamRunner) time.Duration {
+	if r == nil || r.SC == nil {
+		return 0
+	}
+	inputURL := strings.ToLower(strings.TrimSpace(r.SC.InputURL))
+	if strings.HasPrefix(inputURL, "http://") || strings.HasPrefix(inputURL, "https://") {
+		return reconnectHTTPBackoffMax
+	}
+	return 0
+}
+
+func capReconnectDelay(delay time.Duration, cap time.Duration) time.Duration {
+	if cap <= 0 || delay <= cap {
+		return delay
+	}
+	return cap
 }
 
 func shouldPreferTCPForBoundaryIntegrityRecovery(trigger string, reason string) bool {

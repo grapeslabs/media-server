@@ -1,33 +1,98 @@
 package hlswriter
 
 import (
-	"math"
 	"time"
 
 	"videostream/internal/config"
 )
 
+const segmentDurationMuxMismatchToleranceSec = 0.5
+const segmentVideoOnlyTargetSnapToleranceSec = 0.1
+const segmentAVEndSkewHardLimitSec = 0.75
+
+func segmentAVEndSkewDropLimit(sc *config.StreamConfig) float64 {
+	return segmentAVEndSkewHardLimitSec
+}
+
+func segmentMaxObservedEnd(state *SegmentState) float64 {
+	if state == nil {
+		return 0
+	}
+	maxEnd := 0.0
+	if state.SegmentVideoPkts > 0 && state.SegmentLastVideo > maxEnd {
+		maxEnd = state.SegmentLastVideo
+	}
+	if state.SegmentAudioPkts > 0 && state.SegmentLastAudio > maxEnd {
+		maxEnd = state.SegmentLastAudio
+	}
+	return maxEnd
+}
+
+func segmentDurationSnapWouldCutMedia(state *SegmentState, targetDur float64) bool {
+	if state == nil || targetDur <= 0 {
+		return false
+	}
+	maxObservedEnd := segmentMaxObservedEnd(state)
+	return maxObservedEnd > state.FirstPTS+targetDur+segmentDurationMuxMismatchToleranceSec
+}
+
 func segmentObservedMuxSpan(state *SegmentState) float64 {
 	if state == nil {
 		return 0
 	}
-	span := 0.0
+	minStart := 0.0
+	maxEnd := 0.0
+	seen := false
 	if state.SegmentVideoPkts > 0 {
-		videoSpan := state.SegmentLastVideo - state.SegmentFirstVideo
-		if videoSpan > span {
-			span = videoSpan
-		}
+		minStart = state.SegmentFirstVideo
+		maxEnd = state.SegmentLastVideo
+		seen = true
 	}
 	if state.SegmentAudioPkts > 0 {
-		audioSpan := state.SegmentLastAudio - state.SegmentFirstAudio
-		if audioSpan > span {
-			span = audioSpan
+		if !seen || state.SegmentFirstAudio < minStart {
+			minStart = state.SegmentFirstAudio
 		}
+		if !seen || state.SegmentLastAudio > maxEnd {
+			maxEnd = state.SegmentLastAudio
+		}
+		seen = true
 	}
+	if !seen {
+		return 0
+	}
+	span := maxEnd - minStart
 	if span < 0 {
 		return 0
 	}
 	return span
+}
+
+func segmentDurationAbsDiff(a, b float64) float64 {
+	diff := a - b
+	if diff < 0 {
+		return -diff
+	}
+	return diff
+}
+
+func segmentDurationNearVideoOnlyTarget(state *SegmentState, targetDur float64, candidateDur float64, muxSpan float64) bool {
+	if state == nil || targetDur <= 0 || candidateDur <= 0 || muxSpan <= 0 {
+		return false
+	}
+	if state.SegmentVideoPkts == 0 || state.SegmentAudioPkts > 0 {
+		return false
+	}
+	return segmentDurationAbsDiff(candidateDur, targetDur) <= segmentVideoOnlyTargetSnapToleranceSec &&
+		segmentDurationAbsDiff(muxSpan, targetDur) <= segmentVideoOnlyTargetSnapToleranceSec
+}
+
+func segmentDurationCanSnapVideoOnlyTarget(state *SegmentState, sc *config.StreamConfig, decision segmentDurationDecision, dur float64) bool {
+	if sc == nil || sc.SegmentDuration <= 0 || !decision.canSnapToTarget {
+		return false
+	}
+	targetDur := float64(sc.SegmentDuration)
+	return segmentDurationNearVideoOnlyTarget(state, targetDur, dur, decision.muxSpan) &&
+		!segmentDurationSnapWouldCutMedia(state, targetDur)
 }
 
 type segmentDurationDecision struct {
@@ -80,11 +145,14 @@ func deriveSegmentDuration(state *SegmentState, sc *config.StreamConfig, nextSta
 
 	if decision.muxSpan > segmentPtsEpsilon &&
 		decision.value > segmentPtsEpsilon {
-		ratio := decision.value / decision.muxSpan
-		if ratio < 1 {
-			ratio = 1 / ratio
-		}
-		if ratio >= 1.5 && math.Abs(decision.value-decision.muxSpan) >= 1.0 {
+		diff := decision.muxSpan - decision.value
+		nearVideoOnlyTarget := segmentDurationNearVideoOnlyTarget(state, targetDur, decision.value, decision.muxSpan)
+		if diff > segmentPtsEpsilon && !nearVideoOnlyTarget {
+			prevSource := decision.source
+			decision.value = decision.muxSpan
+			decision.source = "mux_span_override_" + prevSource
+			decision.canSnapToTarget = false
+		} else if -diff > segmentPtsEpsilon && !nearVideoOnlyTarget {
 			prevSource := decision.source
 			decision.value = decision.muxSpan
 			decision.source = "mux_span_override_" + prevSource

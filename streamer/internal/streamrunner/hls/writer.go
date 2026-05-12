@@ -100,6 +100,7 @@ func RunWriter(host WriterHost) {
 				segState.NeedInputReconnectInfo = ""
 				segState.InvalidAVDropStreak = 0
 				segState.LastInvalidAVDrop = time.Time{}
+				segState.LastInvalidAVDropLog = time.Time{}
 				segState.CorruptInputStreak = 0
 				segState.LastCorruptInputAt = time.Time{}
 				segState.LastCorruptInputLog = time.Time{}

@@ -53,7 +53,7 @@ func (rs *reconnectSupervisor) performSoftInputReopen(trigger string, reason str
 	if rs == nil || rs.r == nil {
 		return false
 	}
-	logging.Warnf(
+	logging.Debugf(
 		"soft input reopen (uid:%s): trigger=%s reason=%s",
 		rs.r.SC.StreamUID,
 		trigger,

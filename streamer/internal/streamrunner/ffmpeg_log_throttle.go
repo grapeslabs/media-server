@@ -27,6 +27,10 @@ func clearFFmpegThrottleByUID(streamUID string) {
 }
 
 func shouldLogFFmpegMessage(streamUID string, sourceLabel string, msg string) bool {
+	return ffmpegLogDecision(streamUID, sourceLabel, msg)
+}
+
+func ffmpegLogDecision(streamUID string, sourceLabel string, msg string) bool {
 	m := strings.TrimSpace(msg)
 	if m == "" {
 		return false
@@ -47,11 +51,10 @@ func shouldLogFFmpegMessage(streamUID string, sourceLabel string, msg string) bo
 		key = "h264_illegal_reordering_pic_nums"
 	} else if strings.Contains(ml, "reference count") && strings.Contains(ml, "overflow") {
 		key = "h264_reference_count_overflow"
+	} else if strings.Contains(ml, "connection timed out") {
+		key = "transport_connection_timed_out"
 	}
 	if key != "" {
-		if key == "h264_pps_missing" || key == "h264_sps_missing" || key == "no_frame" {
-			return false
-		}
 		scopeKey := strings.TrimSpace(streamUID)
 		if scopeKey == "" {
 			scopeKey = "unknown"
@@ -65,9 +68,11 @@ func shouldLogFFmpegMessage(streamUID string, sourceLabel string, msg string) bo
 		defer ffmpegLogMu.Unlock()
 		now := time.Now()
 		last := ffmpegLogLast[throttleKey]
-		limit := 2 * time.Second
+		limit := 5 * time.Second
 		if strings.HasPrefix(key, "h264") || key == "no_frame" {
-			limit = 5 * time.Second
+			limit = time.Minute
+		} else if strings.HasPrefix(key, "transport_") {
+			limit = 5 * time.Minute
 		}
 		if !last.IsZero() && now.Sub(last) < limit {
 			return false
@@ -81,6 +86,7 @@ func shouldLogFFmpegMessage(streamUID string, sourceLabel string, msg string) bo
 				}
 			}
 		}
+		return true
 	}
 	return true
 }

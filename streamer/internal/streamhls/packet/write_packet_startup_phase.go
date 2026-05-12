@@ -26,13 +26,6 @@ func handleWritePacketStartupPhase(
 	forceStartup = false
 	startupWaited = time.Duration(0)
 	if !isVideo && hasVideo && isAudioSyncSuppressed(segState, now) {
-		if segState.Ctx == nil {
-			return true, hasAudio, forceStartup, startupWaited
-		}
-		segState.AudioSyncSuppressedUntil = time.Time{}
-		hasAudio = hasMuxableAudioInStreams(segState, streams)
-		ApplyHLSDiscontinuityLocked(segState, sc, true, "audio resumed after temporary sync suppression")
-		bufferPendingAudio(segState, s, pkt)
 		return true, hasAudio, forceStartup, startupWaited
 	}
 	if !isVideo && !isCorrupt && !isMuxableAudioPacket(segState, s, pkt) {
@@ -81,7 +74,7 @@ func handleWritePacketStartupPhase(
 		if sc != nil {
 			uid = sc.StreamUID
 		}
-		logging.Warnf("HLS startup fallback (uid:%s): forcing start without audio sync after %.1fs",
+		logging.Debugf("HLS startup fallback (uid:%s): forcing start without audio sync after %.1fs",
 			uid, startupWaited.Seconds())
 	}
 

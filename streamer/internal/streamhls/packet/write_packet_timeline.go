@@ -276,7 +276,7 @@ func applyAudioAVSync(units int64, oldUnits int64, prevOut int64, tl *hlswriter.
 	return units
 }
 
-func normalizeTimeline(base int64, tl *hlswriter.TimelineState, num, den int64, expectedDelta int64) int64 {
+func normalizeTimeline(base int64, tl *hlswriter.TimelineState, num, den int64, expectedDelta int64, isAudio bool) int64 {
 	if tl == nil {
 		return 0
 	}
@@ -339,7 +339,11 @@ func normalizeTimeline(base int64, tl *hlswriter.TimelineState, num, den int64, 
 		}
 
 		out := prevOutNew + step
-		if orig > out {
+		forwardLimit := timingGapLimit(num, den, expectedDelta, isAudio)
+		if forwardLimit < step*3 {
+			forwardLimit = step * 3
+		}
+		if orig > out && orig-prevOutNew <= forwardLimit {
 			out = orig
 		}
 
@@ -364,7 +368,12 @@ func normalizeTimeline(base int64, tl *hlswriter.TimelineState, num, den int64, 
 		step = 1
 	}
 
-	if orig < prevIn {
+	forwardLimit := timingGapLimit(num, den, expectedDelta, isAudio)
+	if forwardLimit < step*3 {
+		forwardLimit = step * 3
+	}
+
+	if orig < prevIn || orig-prevIn > forwardLimit {
 		out = prevOut + step
 		tl.PtsOffset = out - orig
 	}

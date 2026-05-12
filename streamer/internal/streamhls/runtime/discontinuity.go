@@ -59,6 +59,7 @@ func ApplyHLSDiscontinuityLocked(segState *hlswriter.SegmentState, sc *config.St
 	segState.SegmentAudioPkts = 0
 	segState.SegmentFirstVideo = 0
 	segState.SegmentLastVideo = 0
+	segState.SegmentVideoMaxGap = 0
 	segState.SegmentFirstAudio = 0
 	segState.SegmentLastAudio = 0
 	segState.SegmentTransitionAudioSwitch = false
@@ -87,6 +88,6 @@ func ApplyHLSDiscontinuityLocked(segState *hlswriter.SegmentState, sc *config.St
 		if sc != nil {
 			uid = sc.StreamUID
 		}
-		logging.Warnf("HLS discontinuity scheduled (uid:%s): %s", uid, reason)
+		logging.Debugf("HLS discontinuity scheduled (uid:%s): %s", uid, reason)
 	}
 }

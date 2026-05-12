@@ -192,7 +192,7 @@ func applyWritePacketAVSyncPolicy(
 		return units, pts, timingDiscontinuity, updatedNeedDiscontinuity
 	}
 
-	units = normalizeTimeline(base, tl, num, den, expectedDelta)
+	units = normalizeTimeline(base, tl, num, den, expectedDelta, !isVideo)
 	videoPtsUnits := units
 	oldUnits := units
 	prevOut := int64(0)

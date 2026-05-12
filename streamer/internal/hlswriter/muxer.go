@@ -110,6 +110,7 @@ type SegmentHealthState struct {
 
 	InvalidAVDropStreak    int
 	LastInvalidAVDrop      time.Time
+	LastInvalidAVDropLog   time.Time
 	NeedInputReconnect     bool
 	NeedInputReconnectInfo string
 
@@ -216,6 +217,7 @@ type SegmentState struct {
 	SegmentTransitionAudioSwitch        bool
 	SegmentTransitionRollback           bool
 	SegmentEndedByAudioSwitch           bool
+	SegmentEndedByAVSplit               bool
 	PostMismatchRecoveryGuard           bool
 	SegmentAudioTimingDiscontinuity     bool
 	SegmentVideoOnlyFallbackBlocked     bool
@@ -234,6 +236,7 @@ type SegmentState struct {
 	SegmentAudioPkts                int64
 	SegmentFirstVideo               float64
 	SegmentLastVideo                float64
+	SegmentVideoMaxGap              float64
 	SegmentFirstAudio               float64
 	SegmentLastAudio                float64
 	SegmentFirstVideoWritten        bool
@@ -294,6 +297,7 @@ func clearInvalidAVSegmentState(state *SegmentState) {
 	}
 	state.InvalidAVDropStreak = 0
 	state.LastInvalidAVDrop = time.Time{}
+	state.LastInvalidAVDropLog = time.Time{}
 	state.NeedInputReconnect = false
 	state.NeedInputReconnectInfo = ""
 }

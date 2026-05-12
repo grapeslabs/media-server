@@ -65,12 +65,12 @@ func makeTestStreams(t *testing.T, defs []testStreamDef) (*astiav.FormatContext,
 func TestNormalizeTimelineMonotonicOnBackwardJump(t *testing.T) {
 	timeline := &hlswriter.TimelineState{}
 
-	first := normalizeTimeline(100, timeline, 1, 1000, 0)
+	first := normalizeTimeline(100, timeline, 1, 1000, 0, false)
 	if first != 100 {
 		t.Fatalf("first normalize = %d, want 100", first)
 	}
 
-	second := normalizeTimeline(90, timeline, 1, 1000, 30)
+	second := normalizeTimeline(90, timeline, 1, 1000, 30, false)
 	if second != 130 {
 		t.Fatalf("second normalize = %d, want 130", second)
 	}
@@ -82,13 +82,13 @@ func TestNormalizeTimelineMonotonicOnBackwardJump(t *testing.T) {
 func TestNormalizeTimelineHandlesTimeBaseChange(t *testing.T) {
 	timeline := &hlswriter.TimelineState{}
 
-	first := normalizeTimeline(9000, timeline, 1, 90000, 0)
-	second := normalizeTimeline(18000, timeline, 1, 90000, 9000)
+	first := normalizeTimeline(9000, timeline, 1, 90000, 0, false)
+	second := normalizeTimeline(18000, timeline, 1, 90000, 9000, false)
 	if second <= first {
 		t.Fatalf("timeline must stay monotonic before timebase switch: first=%d second=%d", first, second)
 	}
 
-	got := normalizeTimeline(9000, timeline, 1, 45000, 4500)
+	got := normalizeTimeline(9000, timeline, 1, 45000, 4500, false)
 	if got != 13500 {
 		t.Fatalf("normalize on tb change = %d, want 13500", got)
 	}
@@ -103,10 +103,23 @@ func TestNormalizeTimelineHandlesTimeBaseChange(t *testing.T) {
 func TestNormalizeTimelineNegativeBaseAdvancesByStep(t *testing.T) {
 	timeline := &hlswriter.TimelineState{}
 
-	_ = normalizeTimeline(1000, timeline, 1, 1000, 0)
-	got := normalizeTimeline(-1, timeline, 1, 1000, 25)
+	_ = normalizeTimeline(1000, timeline, 1, 1000, 0, false)
+	got := normalizeTimeline(-1, timeline, 1, 1000, 25, false)
 	if got != 1025 {
 		t.Fatalf("normalize negative base = %d, want 1025", got)
+	}
+}
+
+func TestNormalizeTimelineClampsLargeForwardJump(t *testing.T) {
+	timeline := &hlswriter.TimelineState{}
+
+	first := normalizeTimeline(900000, timeline, 1, 90000, 3600, false)
+	got := normalizeTimeline(54_000_000, timeline, 1, 90000, 3600, false)
+	if got != first+3600 {
+		t.Fatalf("large forward jump normalized to %d, want %d", got, first+3600)
+	}
+	if timeline.PtsOffset != got-54_000_000 {
+		t.Fatalf("PtsOffset = %d, want %d", timeline.PtsOffset, got-54_000_000)
 	}
 }
 
@@ -305,12 +318,20 @@ func TestProjectedPacketSecForSegmentStartKeepsOutputTimelineMonotonic(t *testin
 		},
 	}
 
-	sec, ok := projectedPacketSecForSegmentStart(segState, 0, 4000, 50, 1, 100, false)
+	sec, ok := projectedPacketSecForSegmentStart(segState, 0, 3000, 50, 1, 100, false)
 	if !ok {
 		t.Fatalf("expected projection to be available")
 	}
-	if sec != 40 {
-		t.Fatalf("projected sec = %.3f, want 40.000 for forward source timestamp", sec)
+	if sec != 30 {
+		t.Fatalf("projected sec = %.3f, want 30.000 for bounded forward source timestamp", sec)
+	}
+
+	sec, ok = projectedPacketSecForSegmentStart(segState, 0, 4000, 50, 1, 100, false)
+	if !ok {
+		t.Fatalf("expected projection to be available")
+	}
+	if sec != 9.5 {
+		t.Fatalf("large forward jump projected sec = %.3f, want 9.500 after previous output", sec)
 	}
 
 	sec, ok = projectedPacketSecForSegmentStart(segState, 0, 100, 50, 1, 100, false)
@@ -659,5 +680,33 @@ func TestAudioSyncSuppressionDurationBounds(t *testing.T) {
 	long := &config.StreamConfig{SegmentDuration: 60}
 	if got := audioSyncSuppressionDuration(long); got != 2*time.Minute {
 		t.Fatalf("long segment suppression = %s, want 2m", got)
+	}
+}
+
+func TestAudioAheadOfVideoTooFar(t *testing.T) {
+	segState := &hlswriter.SegmentState{
+		SegmentVideoPkts: 1,
+		SegmentLastVideo: 10.0,
+	}
+
+	if audioAheadOfVideoTooFar(segState, 10.75) {
+		t.Fatalf("audio exactly at lead limit must remain accepted")
+	}
+	if !audioAheadOfVideoTooFar(segState, 10.751) {
+		t.Fatalf("audio beyond lead limit must be rejected before publication")
+	}
+}
+
+func TestVideoAheadOfAudioTooFar(t *testing.T) {
+	segState := &hlswriter.SegmentState{
+		SegmentAudioPkts: 1,
+		SegmentLastAudio: 20.0,
+	}
+
+	if videoAheadOfAudioTooFar(segState, 20.75) {
+		t.Fatalf("video exactly at lead limit must remain in current segment")
+	}
+	if !videoAheadOfAudioTooFar(segState, 20.751) {
+		t.Fatalf("video beyond lead limit must split the active segment before publication")
 	}
 }

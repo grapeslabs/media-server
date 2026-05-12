@@ -462,6 +462,104 @@ func TestTryStartSegmentWithAudioSyncImplausibleLeadResetsAudioTimeline(t *testi
 	}
 }
 
+func TestTryStartSegmentWithAudioSyncDefersWhenAudioStartsTooFarAfterKeyframe(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	videoIdx := -1
+	audioIdx := -1
+	for idx, ss := range streams {
+		if ss == nil {
+			continue
+		}
+		switch ss.CachedMediaType {
+		case astiav.MediaTypeVideo:
+			videoIdx = idx
+		case astiav.MediaTypeAudio:
+			audioIdx = idx
+		}
+	}
+	if videoIdx < 0 || audioIdx < 0 {
+		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
+	}
+	streams[videoIdx].AdvanceIngestReadinessOnVideoPacket(true)
+
+	audioPkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+	audioPkt.SetPts(270000)
+	audioPkt.SetDts(270000)
+	audioPkt.SetDuration(1920)
+
+	cleanBoundary := newPacketWithPayload(t, []byte{
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+	})
+	cleanBoundary.SetPts(90000)
+	cleanBoundary.SetDts(90000)
+	cleanBoundary.SetDuration(3600)
+
+	segState := &hlswriter.SegmentState{
+		WaitingForAudioSync: true,
+		PendingKeyPTS:       1.0,
+		WaitingAudioSince:   time.Now().Add(-2 * time.Second),
+		PendingAudio: map[int][]*astiav.Packet{
+			audioIdx: {audioPkt},
+		},
+		PendingAudioTB: map[int]astiav.Rational{
+			audioIdx: streams[audioIdx].CachedTimeBase,
+		},
+		PendingVideo: map[int][]*astiav.Packet{
+			videoIdx: {cleanBoundary},
+		},
+		PendingVideoTB: map[int]astiav.Rational{
+			videoIdx: streams[videoIdx].CachedTimeBase,
+		},
+		PendingVideoAt: map[int][]time.Time{
+			videoIdx: {time.Now()},
+		},
+	}
+	defer releasePendingPackets(segState)
+	defer hlswriter.AbortCurrentSegment(segState)
+
+	sc := &config.StreamConfig{
+		StreamUID:       "uid_audio_late_wait_next_keyframe",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 10,
+	}
+	runner := &testRuntime{
+		running:  true,
+		sc:       sc,
+		segState: segState,
+		streams:  streams,
+	}
+
+	started := tryStartSegmentWithAudioSync(runner, segState, streams, sc)
+	if started {
+		t.Fatalf("must not open a segment from stale video when audio starts too far after the pending keyframe")
+	}
+	if segState.Ctx != nil {
+		t.Fatalf("segment context must stay closed")
+	}
+	if segState.PendingVideo != nil || segState.PendingVideoTB != nil || segState.PendingVideoAt != nil {
+		t.Fatalf("stale pending video must be dropped while waiting for the next keyframe")
+	}
+	if segState.PendingAudio == nil || len(segState.PendingAudio[audioIdx]) != 1 {
+		t.Fatalf("pending audio must be preserved for the next keyframe")
+	}
+	if segState.WaitingForAudioSync {
+		t.Fatalf("audio sync wait must reset so the next keyframe can become the new start candidate")
+	}
+	if !segState.WaitingForKeyframe || segState.WaitingKeyframeSince.IsZero() {
+		t.Fatalf("expected wait-for-keyframe state after stale video drop")
+	}
+	if segState.PendingKeyPTS != 0 {
+		t.Fatalf("pending key PTS = %.3f, want reset to 0", segState.PendingKeyPTS)
+	}
+}
+
 func mustNow() (tVal time.Time) {
 	return time.Now()
 }

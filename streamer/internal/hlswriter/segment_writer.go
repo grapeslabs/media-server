@@ -86,7 +86,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 		state.BasePTS = startPts
 		if state.PendingDiscontinuity {
 			hlsbitrate.ResetBitrateAt(sc.StreamUID, state.BaseWallTime)
-			logging.Infof("HLS wall-clock base reset after discontinuity uid=%s start=%.3f", sc.StreamUID, startPts)
+			logging.Debugf("HLS wall-clock base reset after discontinuity uid=%s start=%.3f", sc.StreamUID, startPts)
 			state.DiscontinuityResetDone = true
 		}
 	}
@@ -324,6 +324,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 	state.SegmentAudioPkts = 0
 	state.SegmentFirstVideo = 0
 	state.SegmentLastVideo = 0
+	state.SegmentVideoMaxGap = 0
 	state.SegmentFirstAudio = 0
 	state.SegmentLastAudio = 0
 	state.SegmentFirstVideoWritten = false
@@ -344,6 +345,7 @@ func StartNewSegment(startPts float64, inStreams map[int]*astiav.Stream, sc *con
 	state.PendingAudioSwitchTransition = false
 	state.PendingAudioSwitchRollback = false
 	state.SegmentEndedByAudioSwitch = false
+	state.SegmentEndedByAVSplit = false
 	state.SegmentAudioTimingDiscontinuity = false
 	state.SegmentAudioValidPackets = make(map[int]int64)
 	state.SegmentAudioInvalidPackets = make(map[int]int64)
@@ -393,6 +395,71 @@ func segmentBlocksVideoOnlyFallback(state *SegmentState) bool {
 	return state != nil && state.SegmentVideoOnlyFallbackBlocked
 }
 
+func segmentAudioSuppressedAtPublish(state *SegmentState, segmentStart time.Time) bool {
+	if state == nil || state.AudioSyncSuppressedUntil.IsZero() {
+		return false
+	}
+	if segmentStart.IsZero() {
+		return state.AudioSyncSuppressedUntil.After(time.Now())
+	}
+	return state.AudioSyncSuppressedUntil.After(segmentStart)
+}
+
+func segmentCanEnterVideoOnlyRecovery(state *SegmentState, sc *config.StreamConfig, segmentStart time.Time, now time.Time) bool {
+	if state == nil {
+		return false
+	}
+	if state.PendingDiscontinuity ||
+		state.SegmentTransitionAudioSwitch ||
+		state.SegmentTransitionRollback ||
+		state.SegmentEndedByAudioSwitch {
+		return true
+	}
+	if audioSwitchRecoveryActive(state, now) {
+		return true
+	}
+	return segmentInDirtyRecoveryWindow(state, segmentStart, now)
+}
+
+func suppressAudioForVideoOnlyRecovery(state *SegmentState, sc *config.StreamConfig, now time.Time) time.Duration {
+	if state == nil {
+		return 0
+	}
+	suppressFor := audioSyncSuppressionDuration(sc)
+	until := now.Add(suppressFor)
+	if until.After(state.AudioSyncSuppressedUntil) {
+		state.AudioSyncSuppressedUntil = until
+	}
+	return suppressFor
+}
+
+func logInvalidAVDrop(state *SegmentState, sc *config.StreamConfig, path string, reason string) {
+	uid := ""
+	if sc != nil {
+		uid = sc.StreamUID
+	}
+	streak := 0
+	if state != nil {
+		streak = state.InvalidAVDropStreak
+		now := time.Now()
+		if streak >= 3 && (state.LastInvalidAVDropLog.IsZero() || now.Sub(state.LastInvalidAVDropLog) >= 30*time.Second) {
+			state.LastInvalidAVDropLog = now
+			logging.Warnf("CloseCurrentSegment: dropping invalid A/V segment uid=%s path=%s streak=%d reason=%s",
+				uid, path, streak, reason)
+			return
+		}
+	}
+	logging.Debugf("CloseCurrentSegment: dropping invalid A/V segment uid=%s path=%s streak=%d reason=%s",
+		uid, path, streak, reason)
+}
+
+func invalidAVDropStreak(state *SegmentState) int {
+	if state == nil {
+		return 0
+	}
+	return state.InvalidAVDropStreak
+}
+
 func shortDirtyRecoveryTailReason(state *SegmentState, segmentStart time.Time, now time.Time) string {
 	if state == nil {
 		return ""
@@ -412,6 +479,9 @@ func shortDirtyRecoveryTailReason(state *SegmentState, segmentStart time.Time, n
 	}
 	if !state.LastTSCorrectionDiscontinuityAt.IsZero() && now.Sub(state.LastTSCorrectionDiscontinuityAt) <= corruptInputWindowLow {
 		return fmt.Sprintf("recent timestamp discontinuity %.3fs ago", now.Sub(state.LastTSCorrectionDiscontinuityAt).Seconds())
+	}
+	if state.SegmentEndedByAVSplit {
+		return "A/V split during short recovery tail"
 	}
 	if (state.SegmentTransitionAudioSwitch || state.SegmentTransitionRollback) &&
 		!state.AudioSyncSuppressedUntil.IsZero() &&
@@ -459,7 +529,7 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 	if writeTrailerErr != nil {
 		logging.Warnf("CloseCurrentSegment: dropping trailer-failed segment uid=%s path=%s err=%v",
 			sc.StreamUID, state.TmpPath, writeTrailerErr)
-		discardCurrentSegment(state, true, false, true)
+		discardCurrentSegment(state, sc, true, false, true, fmt.Sprintf("trailer failed: %v", writeTrailerErr))
 		return
 	}
 
@@ -470,7 +540,7 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		}
 		logging.Warnf("CloseCurrentSegment: dropping mux-failed segment uid=%s path=%s reason=%s",
 			sc.StreamUID, state.TmpPath, reason)
-		discardCurrentSegment(state, true, false, true)
+		discardCurrentSegment(state, sc, true, false, true, reason)
 		return
 	}
 
@@ -505,11 +575,11 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 	durationDecision := deriveSegmentDuration(state, sc, nextStartPts, dataSize, closeNow)
 	dur := durationDecision.value
 	if strings.Contains(durationDecision.source, "override") {
-		logging.Warnf("CloseCurrentSegment: duration override uid=%s path=%s source=%s dur=%.3f dur_pts=%.3f dur_mux=%.3f dur_wall=%.3f",
+		logging.Debugf("CloseCurrentSegment: duration override uid=%s path=%s source=%s dur=%.3f dur_pts=%.3f dur_mux=%.3f dur_wall=%.3f",
 			sc.StreamUID, state.TmpPath, durationDecision.source, dur, durationDecision.ptsSpan, durationDecision.muxSpan, durationDecision.wallSpan)
 	}
 	if updateWallclockVideoTimestampPreference(state, sc, state.TmpPath, dur, dataSize, state.SegmentStartTime, closeNow) {
-		discardCurrentSegment(state, false, false, true)
+		discardCurrentSegment(state, sc, false, false, true, "wall-clock timestamp preference changed")
 		return
 	}
 
@@ -535,13 +605,13 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 			suppressReconnectForTransitionDrop(state)
 		}
 		if reconnectReason != "" {
-			logging.Warnf("CloseCurrentSegment: dropping transition segment uid=%s path=%s dur=%.3fs reason=%s soft_recovery=%t reconnect_suppressed_reason=%s",
+			logging.Debugf("CloseCurrentSegment: dropping transition segment uid=%s path=%s dur=%.3fs reason=%s soft_recovery=%t reconnect_suppressed_reason=%s",
 				sc.StreamUID, state.TmpPath, dur, dropReason, keepSoftRecovery, reconnectReason)
 		} else {
-			logging.Warnf("CloseCurrentSegment: dropping transition segment uid=%s path=%s dur=%.3fs reason=%s",
+			logging.Debugf("CloseCurrentSegment: dropping transition segment uid=%s path=%s dur=%.3fs reason=%s",
 				sc.StreamUID, state.TmpPath, dur, dropReason)
 		}
-		finalizeTransitionDrop(state, waitForVideoBoundary, keepSoftRecovery)
+		finalizeTransitionDrop(state, sc, waitForVideoBoundary, keepSoftRecovery)
 		return
 	}
 
@@ -561,16 +631,15 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 				state.SegmentAudioPkts,
 			)
 			markInvalidAVSegment(state, reason)
-			logging.Warnf("CloseCurrentSegment: dropping non-boundary video segment uid=%s path=%s reason=%s",
-				sc.StreamUID, state.TmpPath, reason)
-			discardCurrentSegment(state, true, false, true)
+			logInvalidAVDrop(state, sc, state.TmpPath, reason)
+			discardCurrentSegment(state, sc, true, false, true, reason)
 			return
 		}
 	}
 
 	if dataSize == 0 {
 		logging.Debugf("CloseCurrentSegment: skipping tiny/empty segment %s dur=%.3f bytes=%d (will NOT write)", state.TmpPath, dur, dataSize)
-		discardCurrentSegment(state, true, false, false)
+		discardCurrentSegment(state, sc, true, false, false, "empty segment")
 		return
 	}
 
@@ -578,18 +647,18 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		hasMediaPackets := state.SegmentVideoPkts > 0 || state.SegmentAudioPkts > 0
 		if !hasMediaPackets {
 			logging.Debugf("CloseCurrentSegment: skipping short segment without media packets %s dur=%.3f bytes=%d (will NOT write)", state.TmpPath, dur, dataSize)
-			discardCurrentSegment(state, true, false, false)
+			discardCurrentSegment(state, sc, true, false, false, "short segment without media packets")
 			return
 		}
 		if reason := shortDirtyRecoveryTailReason(state, state.SegmentStartTime, closeNow); reason != "" {
-			logging.Warnf("CloseCurrentSegment: dropping short dirty recovery tail uid=%s path=%s dur=%.3f bytes=%d reason=%s video_pkts=%d audio_pkts=%d",
+			logging.Debugf("CloseCurrentSegment: dropping short dirty recovery tail uid=%s path=%s dur=%.3f bytes=%d reason=%s video_pkts=%d audio_pkts=%d",
 				sc.StreamUID, state.TmpPath, dur, dataSize, reason, state.SegmentVideoPkts, state.SegmentAudioPkts)
-			discardCurrentSegment(state, false, false, true)
+			discardCurrentSegment(state, sc, false, false, true, reason)
 			return
 		}
 		logging.Warnf("CloseCurrentSegment: dropping short non-empty segment uid=%s path=%s dur=%.3f bytes=%d video_pkts=%d audio_pkts=%d",
 			sc.StreamUID, state.TmpPath, dur, dataSize, state.SegmentVideoPkts, state.SegmentAudioPkts)
-		discardCurrentSegment(state, false, false, true)
+		discardCurrentSegment(state, sc, false, false, true, "short non-empty segment")
 		return
 	}
 
@@ -601,9 +670,8 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		if dur > maxAllowedDur {
 			reason := fmt.Sprintf("invalid segment duration (dur=%.3fs target=%ds)", dur, sc.SegmentDuration)
 			markInvalidAVSegment(state, reason)
-			logging.Warnf("CloseCurrentSegment: dropping segment with insane duration uid=%s path=%s dur=%.3fs target=%ds",
-				sc.StreamUID, state.TmpPath, dur, sc.SegmentDuration)
-			discardCurrentSegment(state, true, false, true)
+			logInvalidAVDrop(state, sc, state.TmpPath, reason)
+			discardCurrentSegment(state, sc, true, false, true, reason)
 			return
 		}
 	}
@@ -625,14 +693,22 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 			missingVideo := state.SegmentVideoPkts == 0
 			missingAudio := state.SegmentAudioPkts == 0
 			if missingVideo || missingAudio {
-				if missingAudio && !missingVideo && !audioRequired && !strictRecoveryGuard && !videoOnlyFallbackBlocked {
-					suppressFor := audioSyncSuppressionDuration(sc)
-					until := time.Now().Add(suppressFor)
-					if until.After(state.AudioSyncSuppressedUntil) {
-						state.AudioSyncSuppressedUntil = until
-					}
-					logging.Warnf("CloseCurrentSegment: audio missing, keeping video-only segment uid=%s path=%s video_pkts=%d audio_pkts=%d suppress_for=%s",
+				audioSuppressed := segmentAudioSuppressedAtPublish(state, state.SegmentStartTime)
+				videoOnlyRecovery := segmentCanEnterVideoOnlyRecovery(state, sc, state.SegmentStartTime, closeNow)
+				canPublishVideoOnly := missingAudio && !missingVideo &&
+					!strictRecoveryGuard &&
+					!videoOnlyFallbackBlocked &&
+					(!audioRequired || (!hasAudio && audioSuppressed))
+				if canPublishVideoOnly {
+					suppressFor := suppressAudioForVideoOnlyRecovery(state, sc, closeNow)
+					logging.Debugf("CloseCurrentSegment: audio missing, keeping video-only segment uid=%s path=%s video_pkts=%d audio_pkts=%d suppress_for=%s",
 						sc.StreamUID, state.TmpPath, state.SegmentVideoPkts, state.SegmentAudioPkts, suppressFor)
+				} else if missingAudio && !missingVideo && audioRequired && hasAudio && !strictRecoveryGuard && !videoOnlyFallbackBlocked && videoOnlyRecovery {
+					suppressFor := suppressAudioForVideoOnlyRecovery(state, sc, closeNow)
+					logging.Debugf("CloseCurrentSegment: dropping audio-declared recovery segment before video-only fallback uid=%s path=%s video_pkts=%d audio_pkts=%d suppress_for=%s",
+						sc.StreamUID, state.TmpPath, state.SegmentVideoPkts, state.SegmentAudioPkts, suppressFor)
+					discardCurrentSegment(state, sc, false, false, true, "audio-declared recovery segment before video-only fallback")
+					return
 				} else {
 					reason := fmt.Sprintf(
 						"invalid av segment (video_pkts=%d audio_pkts=%d audio_required=%t)",
@@ -641,18 +717,23 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 						audioRequired,
 					)
 					if missingAudio && !missingVideo && (audioRequired || strictRecoveryGuard || videoOnlyFallbackBlocked) {
-						logging.Warnf("CloseCurrentSegment: dropping video-only segment while audio fallback is blocked %s video_pkts=%d audio_pkts=%d audio_required=%t strict_recovery=%t fallback_blocked=%t",
-							state.TmpPath, state.SegmentVideoPkts, state.SegmentAudioPkts, audioRequired, strictRecoveryGuard, videoOnlyFallbackBlocked)
-					} else {
-						markInvalidAVSegment(state, reason)
-						logging.Warnf("CloseCurrentSegment: dropping invalid A/V segment %s video_pkts=%d audio_pkts=%d",
-							state.TmpPath, state.SegmentVideoPkts, state.SegmentAudioPkts)
+						reason = fmt.Sprintf("%s strict_recovery=%t fallback_blocked=%t",
+							reason, strictRecoveryGuard, videoOnlyFallbackBlocked)
 					}
-					discardCurrentSegment(state, false, false, true)
+					markInvalidAVSegment(state, reason)
+					logInvalidAVDrop(state, sc, state.TmpPath, reason)
+					discardCurrentSegment(state, sc, false, false, true, reason)
 					return
 				}
 			}
 			if !missingVideo && !missingAudio {
+				if state.SegmentVideoMaxGap > 1.0 {
+					reason := fmt.Sprintf("invalid video gap segment (gap=%.3fs)", state.SegmentVideoMaxGap)
+					markInvalidAVSegment(state, reason)
+					logInvalidAVDrop(state, sc, state.TmpPath, reason)
+					discardCurrentSegment(state, sc, false, false, true, reason)
+					return
+				}
 				startSkew := state.SegmentFirstVideo - state.SegmentFirstAudio
 				if startSkew < 0 {
 					startSkew = -startSkew
@@ -661,28 +742,23 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 				if endSkew < 0 {
 					endSkew = -endSkew
 				}
-				if startSkew > 0.75 || endSkew > 0.75 {
+				if startSkew > 0.75 || endSkew > segmentAVEndSkewDropLimit(sc) {
 					reason := fmt.Sprintf("invalid av skew segment (start=%.3fs end=%.3fs)", startSkew, endSkew)
 					markInvalidAVSegment(state, reason)
-					logging.Warnf("CloseCurrentSegment: dropping segment with A/V desync uid=%s path=%s start_skew=%.3fs end_skew=%.3fs",
-						sc.StreamUID, state.TmpPath, startSkew, endSkew)
-					discardCurrentSegment(state, false, false, true)
+					logInvalidAVDrop(state, sc, state.TmpPath, reason)
+					discardCurrentSegment(state, sc, false, false, true, reason)
 					return
+				}
+				if endSkew > 0.75 {
+					logging.Debugf("CloseCurrentSegment: publishing segment with bounded A/V end skew uid=%s path=%s start_skew=%.3fs end_skew=%.3fs dur=%.3fs",
+						sc.StreamUID, state.TmpPath, startSkew, endSkew, dur)
 				}
 			}
 		}
 	}
-	if sc.SegmentDuration > 0 && dur > 0 {
-		targetDur := float64(sc.SegmentDuration)
-		diff := dur - targetDur
-		if diff < 0 {
-			diff = -diff
-		}
-		if durationDecision.canSnapToTarget && diff <= 0.75 {
-			dur = targetDur
-		}
+	if segmentDurationCanSnapVideoOnlyTarget(state, sc, durationDecision, dur) {
+		dur = float64(sc.SegmentDuration)
 	}
-
 	if err := os.Rename(state.TmpPath, finalPath); err != nil {
 		rateLimitedLogForTmp(state.TmpPath, fmt.Sprintf("write segment rename failed: %v", err))
 		_ = os.Remove(state.TmpPath)
@@ -804,6 +880,11 @@ func resetDurabilityFallbackCacheForTests() {
 
 // stops the current segment without adding it to the playlist.
 func AbortCurrentSegment(state *SegmentState) {
+	AbortCurrentSegmentWithConfig(state, nil)
+}
+
+// AbortCurrentSegmentWithConfig stops the current segment and keeps discard logs stream-scoped.
+func AbortCurrentSegmentWithConfig(state *SegmentState, sc *config.StreamConfig) {
 	if state == nil {
 		return
 	}
@@ -828,5 +909,5 @@ func AbortCurrentSegment(state *SegmentState) {
 		state.File = nil
 	}
 
-	finalizeAbortedSegment(state)
+	finalizeAbortedSegment(state, sc)
 }

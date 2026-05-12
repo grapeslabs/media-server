@@ -156,6 +156,145 @@ func TestHandleWritePacketStartupPhaseIgnoresAudioWhileSuppressed(t *testing.T) 
 	}
 }
 
+func TestHandleAudioRejoinForActiveVideoOnlySegmentBuffersAudioForNextBoundary(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	videoIdx := -1
+	audioIdx := -1
+	for idx, ss := range streams {
+		if ss == nil {
+			continue
+		}
+		switch ss.CachedMediaType {
+		case astiav.MediaTypeVideo:
+			videoIdx = idx
+		case astiav.MediaTypeAudio:
+			audioIdx = idx
+		}
+	}
+	if videoIdx < 0 || audioIdx < 0 {
+		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
+	}
+
+	segState := &hlswriter.SegmentState{}
+	sc := &config.StreamConfig{
+		StreamUID:       "uid_audio_rejoin",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 10,
+	}
+	if err := hlswriter.StartNewSegment(10.0, map[int]*astiav.Stream{
+		videoIdx: streams[videoIdx].InputStream,
+	}, sc, segState); err != nil {
+		t.Fatalf("StartNewSegment() failed: %v", err)
+	}
+	segState.SegmentVideoPkts = 1
+	segState.SegmentFirstVideo = 10.0
+	segState.SegmentLastVideo = 12.0
+	segState.LastVideoSec = 12.0
+
+	pkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+	pkt.SetPts(1080000)
+	pkt.SetDts(1080000)
+	pkt.SetDuration(1920)
+	defer func() {
+		pkt.Unref()
+		pkt.Free()
+	}()
+	defer releasePendingPackets(segState)
+
+	if !handleAudioRejoinForActiveVideoOnlySegment(pkt, streams[audioIdx], segState, sc, true, time.Now()) {
+		t.Fatalf("expected active video-only segment to handle audio rejoin")
+	}
+	if segState.Ctx != nil {
+		t.Fatalf("active video-only segment must be closed before audio rejoin")
+	}
+	if got := len(segState.PendingAudio[audioIdx]); got != 1 {
+		t.Fatalf("pending audio packets = %d, want 1", got)
+	}
+	if !segState.PendingDiscontinuity {
+		t.Fatalf("audio rejoin must arm discontinuity for the next segment")
+	}
+	if !segState.WaitingForKeyframe || segState.WaitingKeyframeSince.IsZero() {
+		t.Fatalf("audio rejoin must wait for the next video boundary")
+	}
+	if segState.LastAudioSec != 0 {
+		t.Fatalf("unpublished rejoin audio must not update LastAudioSec, got %.3f", segState.LastAudioSec)
+	}
+}
+
+func TestCloseActiveSegmentForVideoAudioLeadKeepsBoundaryVideoForRestart(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	videoIdx := -1
+	audioIdx := -1
+	for idx, ss := range streams {
+		if ss == nil {
+			continue
+		}
+		switch ss.CachedMediaType {
+		case astiav.MediaTypeVideo:
+			videoIdx = idx
+		case astiav.MediaTypeAudio:
+			audioIdx = idx
+		}
+	}
+	if videoIdx < 0 || audioIdx < 0 {
+		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
+	}
+
+	segState := &hlswriter.SegmentState{}
+	sc := &config.StreamConfig{
+		StreamUID:       "uid_video_lead_split",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 10,
+	}
+	if err := hlswriter.StartNewSegment(10.0, map[int]*astiav.Stream{
+		videoIdx: streams[videoIdx].InputStream,
+		audioIdx: streams[audioIdx].InputStream,
+	}, sc, segState); err != nil {
+		t.Fatalf("StartNewSegment() failed: %v", err)
+	}
+	segState.SegmentAudioPkts = 1
+	segState.SegmentLastAudio = 10.0
+
+	pkt := newPacketWithPayload(t, []byte{
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+	})
+	pkt.SetPts(1080000)
+	pkt.SetDts(1080000)
+	pkt.SetDuration(3600)
+	defer func() {
+		pkt.Unref()
+		pkt.Free()
+	}()
+	defer releasePendingPackets(segState)
+
+	closeActiveSegmentForVideoAudioLead(segState, sc, 12.0, streams[videoIdx], pkt)
+
+	if segState.Ctx != nil {
+		t.Fatalf("active segment must be closed after video lead split")
+	}
+	if got := len(segState.PendingVideo[videoIdx]); got != 1 {
+		t.Fatalf("pending video packets = %d, want 1", got)
+	}
+	if !segState.PendingDiscontinuity {
+		t.Fatalf("video lead split must arm discontinuity")
+	}
+	if !segState.WaitingForKeyframe {
+		t.Fatalf("video lead split must wait for a boundary restart")
+	}
+}
+
 func TestHandleWritePacketDiscontinuityTransitionPolicyNoopWithoutNeed(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},

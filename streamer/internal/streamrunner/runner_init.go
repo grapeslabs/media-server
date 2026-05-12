@@ -195,13 +195,19 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp.ServerHandler, runtimeContainer runnerRuntimeContainer) (
 	*astiav.FormatContext, map[int]*StreamState, *gortsplib.ServerStream, *gortsplib.ServerStream, *hlswriter.SegmentState, string, error,
 ) {
-	sanitizedInputURL := logging.RedactURLCredentials(sc.InputURL)
+	streamUID := ""
+	inputURL := ""
+	if sc != nil {
+		streamUID = sc.StreamUID
+		inputURL = sc.InputURL
+	}
+	sanitizedInputURL := logging.RedactURLCredentials(inputURL)
 	ensureFFmpegLogCallbackInstalled()
 
-	preferredRTSPTransport := runtimeContainer.defaultRTSPTransportForInput(sc.InputURL)
-	ifc, activeRTSPTransport, openStats, err := runtimeContainer.openInputWithFallback(sc.InputURL, preferredRTSPTransport)
+	preferredRTSPTransport := runtimeContainer.defaultRTSPTransportForInput(inputURL)
+	ifc, activeRTSPTransport, openStats, err := runtimeContainer.openInputWithFallback(inputURL, preferredRTSPTransport)
 	if err != nil {
-		logging.Errorf("initStream failed: open input %s: %v", sanitizedInputURL, err)
+		logging.Errorf("initStream failed (uid:%s): open input %s: %v", streamUID, sanitizedInputURL, err)
 		return nil, nil, nil, nil, nil, "", fmt.Errorf("open input %s: %w", sanitizedInputURL, err)
 	}
 	logInputOpenStats(sc.StreamUID, "input opened", openStats)
@@ -240,7 +246,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 	}
 	if err := validateRecoverableInputProfile(snapshotInputProfileFromFormatContext(ifc)); err != nil {
 		runtimeContainer.closeInput(ifc)
-		logging.Errorf("initStream failed: %v", err)
+		logging.Errorf("initStream failed (uid:%s): %v", streamUID, err)
 		return nil, nil, nil, nil, nil, "", err
 	}
 
@@ -249,7 +255,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 			fr := ss.InputStream.AvgFrameRate()
 			fps := float64(fr.Num()) / float64(fr.Den())
 			if fps > 999 || fps <= 0 || math.IsNaN(fps) || math.IsInf(fps, 0) {
-				logging.Warnf("fixing insane fps %.2f to 30 (uid:%s idx:%d)", fps, sc.StreamUID, ss.InputStream.Index())
+				logging.Debugf("fixing insane fps %.2f to 30 (uid:%s idx:%d)", fps, sc.StreamUID, ss.InputStream.Index())
 				ss.InputStream.SetAvgFrameRate(astiav.NewRational(30, 1))
 				ss.InputStream.SetRFrameRate(astiav.NewRational(30, 1))
 				ss.FrameRateSanitized = true
@@ -257,7 +263,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 		}
 		if err := initBSF(ss); err != nil {
 			runtimeContainer.closeInput(ifc)
-			logging.Errorf("initStream failed: init bsf: %v", err)
+			logging.Errorf("initStream failed (uid:%s): init bsf: %v", streamUID, err)
 			return nil, nil, nil, nil, nil, "", fmt.Errorf("init bsf: %w", err)
 		}
 	}

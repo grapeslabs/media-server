@@ -176,7 +176,7 @@ func synthesizeVideoBaseFromWall(segState *hlswriter.SegmentState, sc *config.St
 		if sc != nil {
 			uid = sc.StreamUID
 		}
-		logging.Warnf("HLS video packet without DTS/PTS (uid:%s idx:%d): synthesizing timestamps from wall clock", uid, streamIdx)
+		logging.Debugf("HLS video packet without DTS/PTS (uid:%s idx:%d): synthesizing timestamps from wall clock", uid, streamIdx)
 	}
 	return base
 }

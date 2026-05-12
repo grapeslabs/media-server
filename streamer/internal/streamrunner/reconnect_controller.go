@@ -7,19 +7,23 @@ const (
 	reconnectRapidFailureWindow = 5 * time.Second
 	reconnectHardRapidStreak    = 3
 
-	reconnectBackoffBase = 500 * time.Millisecond
-	reconnectBackoffMax  = time.Hour
+	reconnectBackoffBase    = 500 * time.Millisecond
+	reconnectBackoffMax     = time.Hour
+	reconnectHTTPBackoffMax = 30 * time.Second
 
 	reconnectTimeoutReconnectCooldown = 2 * time.Minute
+	reconnectOpenFailureWarnInterval  = 5 * time.Minute
 )
 
 // reconnectController keeps reconnect burst state for a single StreamRunner.
 type reconnectController struct {
-	attempt       int
-	rapidStreak   int
-	lastFailure   time.Time
-	lastReconnect time.Time
+	attempt              int
+	rapidStreak          int
+	lastFailure          time.Time
+	lastReconnect        time.Time
 	lastTimeoutReconnect time.Time
+	lastOpenFailureWarn  time.Time
+	suppressedOpenWarns  int
 }
 
 func newReconnectController() reconnectController {
@@ -31,6 +35,8 @@ func (c *reconnectController) reset() {
 	c.rapidStreak = 0
 	c.lastFailure = time.Time{}
 	c.lastTimeoutReconnect = time.Time{}
+	c.lastOpenFailureWarn = time.Time{}
+	c.suppressedOpenWarns = 0
 }
 
 func (c *reconnectController) markHealthy() {
@@ -67,6 +73,8 @@ func (c *reconnectController) noteOpenFailure(now time.Time) {
 
 func (c *reconnectController) markReconnectSuccess(now time.Time) {
 	c.lastReconnect = now
+	c.lastOpenFailureWarn = time.Time{}
+	c.suppressedOpenWarns = 0
 }
 
 func (c *reconnectController) shouldHardReconnect() bool {
@@ -109,6 +117,17 @@ func (c *reconnectController) currentDelay() time.Duration {
 		return reconnectBackoffMax
 	}
 	return d
+}
+
+func (c *reconnectController) shouldWarnOpenFailure(now time.Time) (bool, int) {
+	if c.lastOpenFailureWarn.IsZero() || now.Sub(c.lastOpenFailureWarn) >= reconnectOpenFailureWarnInterval {
+		suppressed := c.suppressedOpenWarns
+		c.lastOpenFailureWarn = now
+		c.suppressedOpenWarns = 0
+		return true, suppressed
+	}
+	c.suppressedOpenWarns++
+	return false, 0
 }
 
 func reconnectDelayWithJitter(base time.Duration, now time.Time) time.Duration {

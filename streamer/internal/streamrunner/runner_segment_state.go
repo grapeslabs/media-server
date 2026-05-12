@@ -57,6 +57,7 @@ func resetTransientSegmentState(state *hlswriter.SegmentState) {
 	state.SegmentAudioPkts = 0
 	state.SegmentFirstVideo = 0
 	state.SegmentLastVideo = 0
+	state.SegmentVideoMaxGap = 0
 	state.SegmentFirstAudio = 0
 	state.SegmentLastAudio = 0
 	state.PendingAudioSwitchTransition = false
@@ -69,6 +70,7 @@ func resetTransientSegmentState(state *hlswriter.SegmentState) {
 	state.SegmentAudioInvalidPackets = nil
 	state.InvalidAVDropStreak = 0
 	state.LastInvalidAVDrop = time.Time{}
+	state.LastInvalidAVDropLog = time.Time{}
 	state.CorruptInputStreak = 0
 	state.LastCorruptInputAt = time.Time{}
 	state.LastCorruptInputLog = time.Time{}

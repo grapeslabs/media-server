@@ -238,6 +238,106 @@ func isCorruptPacket(pkt *astiav.Packet) bool {
 	return pkt != nil && pkt.Flags().Has(astiav.PacketFlagCorrupt)
 }
 
+func audioAheadOfVideoTooFar(segState *hlswriter.SegmentState, ptsSec float64) bool {
+	if segState == nil || segState.SegmentVideoPkts == 0 || segState.SegmentLastVideo <= 0 {
+		return false
+	}
+	return ptsSec-segState.SegmentLastVideo > activeAudioLeadCloseSec
+}
+
+func videoAheadOfAudioTooFar(segState *hlswriter.SegmentState, ptsSec float64) bool {
+	if segState == nil || segState.SegmentAudioPkts == 0 || segState.SegmentLastAudio <= 0 {
+		return false
+	}
+	return ptsSec-segState.SegmentLastAudio > activeAudioLeadCloseSec
+}
+
+func closeActiveSegmentForVideoAudioLead(segState *hlswriter.SegmentState, sc *config.StreamConfig, ptsSec float64, s *StreamState, pkt *astiav.Packet) {
+	if segState == nil || segState.Ctx == nil {
+		return
+	}
+	lead := ptsSec - segState.SegmentLastAudio
+	if lead < 0 {
+		lead = 0
+	}
+	suppressFor := audioSyncSuppressionDuration(sc)
+	now := time.Now()
+	until := now.Add(suppressFor)
+	if until.After(segState.AudioSyncSuppressedUntil) {
+		segState.AudioSyncSuppressedUntil = until
+	}
+	uid := ""
+	if sc != nil {
+		uid = sc.StreamUID
+	}
+	logging.Warnf("HLS A/V active segment split (uid:%s): video leads audio by %.3fs, closing synced segment and suppressing audio for %s",
+		uid, lead, suppressFor)
+	segState.SegmentEndedByAVSplit = true
+	hlswriter.CloseCurrentSegment(segState, sc, 0)
+	segState.PendingDiscontinuity = true
+	segState.DiscontinuityResetDone = false
+	hlswriter.MarkTimelineDiscontinuity(segState)
+	if s != nil && isVideoBoundaryStartPacket(pkt, s) {
+		bufferPendingVideo(segState, s, pkt)
+	}
+	segState.WaitingForKeyframe = true
+	if segState.WaitingKeyframeSince.IsZero() {
+		segState.WaitingKeyframeSince = now
+	}
+	segState.WaitingForAudioSync = false
+	segState.WaitingAudioSince = time.Time{}
+	segState.PendingKeyPTS = 0
+}
+
+func activeSegmentHasOutputStream(segState *hlswriter.SegmentState, s *StreamState) bool {
+	if segState == nil || s == nil || s.InputStream == nil || segState.Ctx == nil || segState.StreamMap == nil {
+		return false
+	}
+	_, ok := segState.StreamMap[s.InputStream.Index()]
+	return ok
+}
+
+func handleAudioRejoinForActiveVideoOnlySegment(
+	pkt *astiav.Packet,
+	s *StreamState,
+	segState *hlswriter.SegmentState,
+	sc *config.StreamConfig,
+	hasVideo bool,
+	now time.Time,
+) bool {
+	if segState == nil || s == nil || pkt == nil || s.InputStream == nil || s.CachedMediaType != astiav.MediaTypeAudio {
+		return false
+	}
+	if segState.Ctx == nil || activeSegmentHasOutputStream(segState, s) {
+		return false
+	}
+	if !hasVideo || segState.SegmentVideoPkts == 0 || isAudioSyncSuppressed(segState, now) {
+		return true
+	}
+	if !isMuxableAudioPacket(segState, s, pkt) {
+		return true
+	}
+
+	uid := ""
+	if sc != nil {
+		uid = sc.StreamUID
+	}
+	logging.Infof("HLS audio rejoin (uid:%s idx:%d): closing video-only segment before adding audio stream",
+		uid, s.InputStream.Index())
+	segState.SegmentEndedByAVSplit = true
+	hlswriter.CloseCurrentSegment(segState, sc, 0)
+	segState.PendingDiscontinuity = true
+	segState.DiscontinuityResetDone = false
+	hlswriter.MarkTimelineDiscontinuity(segState)
+	bufferPendingAudio(segState, s, pkt)
+	segState.WaitingForKeyframe = true
+	segState.WaitingKeyframeSince = now
+	segState.WaitingForAudioSync = false
+	segState.WaitingAudioSince = time.Time{}
+	segState.PendingKeyPTS = 0
+	return true
+}
+
 func dropCorruptPendingVideo(segState *hlswriter.SegmentState, streamIdx int, list []*astiav.Packet) []*astiav.Packet {
 	if segState == nil || len(list) == 0 {
 		return list
@@ -525,11 +625,14 @@ func hasUsableCachedVideoParamPrefix(s *StreamState) bool {
 }
 
 func normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts int64, isVideo bool, expectedDelta int64) (int64, int64) {
-	_ = expectedDelta
+	step := expectedDelta
+	if step < 1 {
+		step = 1
+	}
 	if curDts <= lastDts {
 		// Keep mux timeline strictly monotonic but avoid aggressive frame-step forcing
 		// that can over-correct valid VFR/irregular packet cadence.
-		curDts = lastDts + 1
+		curDts = lastDts + step
 	}
 	if curPts < curDts {
 		curPts = curDts
@@ -540,7 +643,11 @@ func normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts int64, isVideo bo
 		}
 		return curPts, curDts
 	}
-	if minPts := lastPts + 1; curPts < minPts {
+	minPts := lastPts + 1
+	if expectedDelta > 0 {
+		minPts = lastPts + step
+	}
+	if curPts < minPts {
 		curPts = minPts
 	}
 	if curDts > curPts {
@@ -724,17 +831,38 @@ func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hlswriter.
 	recordFirstVideo := false
 	firstVideoIsKey := false
 	firstVideoHasParamSets := false
+	statMedia := astiav.MediaTypeUnknown
+	statPtsSec := 0.0
+	hasStatMedia := false
 	if segState.OutStreamMedia != nil {
-		if mt, ok := segState.OutStreamMedia[outIdx]; ok && mt == astiav.MediaTypeVideo && segState.SegmentVideoPkts == 0 {
-			recordFirstVideo = true
-			codecID := s.EffectiveCodecID()
-			firstVideoIsKey = isVideoKeyPacket(pktToWrite, s)
-			paramSetLengthSize := s.NALULengthSize
-			if clonedFirstVideo {
-				paramSetLengthSize = 0
+		if mt, ok := segState.OutStreamMedia[outIdx]; ok {
+			hasStatMedia = true
+			statMedia = mt
+			if mt == astiav.MediaTypeVideo && segState.SegmentVideoPkts == 0 {
+				recordFirstVideo = true
+				codecID := s.EffectiveCodecID()
+				firstVideoIsKey = isVideoKeyPacket(pktToWrite, s)
+				paramSetLengthSize := s.NALULengthSize
+				if clonedFirstVideo {
+					paramSetLengthSize = 0
+				}
+				firstVideoHasParamSets = packetHasCompleteParamSets(pktToWrite.Data(), codecID, paramSetLengthSize)
 			}
-			firstVideoHasParamSets = packetHasCompleteParamSets(pktToWrite.Data(), codecID, paramSetLengthSize)
 		}
+	}
+	outTB := outStream.TimeBase()
+	tbNum := float64(outTB.Num())
+	tbDen := float64(outTB.Den())
+	if tbNum == 0 {
+		tbNum = 1
+	}
+	if tbDen == 0 {
+		tbDen = 1
+	}
+	statPtsSec = float64(pktToWrite.Pts()) * tbNum / tbDen
+	statEndSec := statPtsSec
+	if duration := pktToWrite.Duration(); duration > 0 {
+		statEndSec += float64(duration) * tbNum / tbDen
 	}
 
 	if err := ctx.WriteInterleavedFrame(pktToWrite); err != nil {
@@ -785,37 +913,29 @@ func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hlswriter.
 
 	segState.LastWriteTime = time.Now()
 	segState.BytesWritten += int64(pktToWrite.Size())
-	outTB := outStream.TimeBase()
-	tbNum := float64(outTB.Num())
-	tbDen := float64(outTB.Den())
-	if tbNum == 0 {
-		tbNum = 1
-	}
-	if tbDen == 0 {
-		tbDen = 1
-	}
-	ptsSec := float64(pktToWrite.Pts()) * tbNum / tbDen
-	if segState.OutStreamMedia != nil {
-		switch segState.OutStreamMedia[outIdx] {
+	if hasStatMedia {
+		switch statMedia {
 		case astiav.MediaTypeVideo:
 			if segState.SegmentVideoPkts == 0 {
 				segState.SegmentFirstVideoWritten = true
 				segState.SegmentFirstVideoIsKey = recordFirstVideo && firstVideoIsKey
 				segState.SegmentFirstVideoHasParamSets = recordFirstVideo && firstVideoHasParamSets
-				segState.SegmentFirstVideo = ptsSec
+				segState.SegmentFirstVideo = statPtsSec
+			} else if gap := statPtsSec - segState.SegmentLastVideo; gap > segState.SegmentVideoMaxGap {
+				segState.SegmentVideoMaxGap = gap
 			}
 			segState.SegmentVideoPkts++
-			segState.SegmentLastVideo = ptsSec
+			segState.SegmentLastVideo = statEndSec
 		case astiav.MediaTypeAudio:
 			if segState.SegmentAudioPkts == 0 {
-				segState.SegmentFirstAudio = ptsSec
+				segState.SegmentFirstAudio = statPtsSec
 			}
 			segState.SegmentAudioPkts++
-			segState.SegmentLastAudio = ptsSec
+			segState.SegmentLastAudio = statEndSec
 		}
 	}
-	if segState.HasStartPTS {
-		segmentDur := ptsSec - segState.StartPTS
+	if segState.HasStartPTS && hasStatMedia {
+		segmentDur := statPtsSec - segState.StartPTS
 		if segmentDur < 0 {
 			segmentDur = 0
 		}
@@ -898,7 +1018,7 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 			if base < 0 {
 				base = origDts
 			}
-			units := normalizeTimeline(base, tl, num, den, expectedDelta)
+			units := normalizeTimeline(base, tl, num, den, expectedDelta, true)
 			oldUnits := units
 			prevOut := int64(0)
 			if tl != nil && tl.LastOutDelta > 0 {
@@ -909,6 +1029,11 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 			pkt.SetDts(units)
 			ptsSec := float64(units) * float64(num) / float64(den)
 			if hasSegmentStartPTS(segState) && ptsSec < segState.StartPTS-1e-3 {
+				pkt.Unref()
+				pkt.Free()
+				continue
+			}
+			if audioAheadOfVideoTooFar(segState, ptsSec) {
 				pkt.Unref()
 				pkt.Free()
 				continue
@@ -1025,7 +1150,7 @@ func flushPendingVideo(segState *hlswriter.SegmentState, streams map[int]*Stream
 					clearNoTSVideoState(segState, idx)
 				}
 			}
-			units := normalizeTimeline(base, tl, num, den, expectedDelta)
+			units := normalizeTimeline(base, tl, num, den, expectedDelta, false)
 			dts := units
 			pts := dts
 			if !useWallClockVideoTS && origPts >= 0 && origDts >= 0 {

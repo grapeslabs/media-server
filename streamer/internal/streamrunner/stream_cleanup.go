@@ -16,7 +16,7 @@ func finalizeOrAbortSegment(seg *hlswriter.SegmentState, sc *config.StreamConfig
 		hlswriter.CloseCurrentSegment(seg, sc, 0)
 		return
 	}
-	hlswriter.AbortCurrentSegment(seg)
+	hlswriter.AbortCurrentSegmentWithConfig(seg, sc)
 }
 
 func closeOrAbortSegment(seg *hlswriter.SegmentState, sc *config.StreamConfig) {

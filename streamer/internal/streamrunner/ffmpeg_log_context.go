@@ -13,6 +13,7 @@ var (
 	ffmpegCodecCtxLabels  = map[*astiav.CodecContext]string{}
 	ffmpegFormatCtxLabels = map[*astiav.FormatContext]string{}
 	ffmpegFormatCtxRunner = map[*astiav.FormatContext]*StreamRunner{}
+	ffmpegClassLabels     = map[string]string{}
 )
 
 func mediaTypeLabel(mt astiav.MediaType) string {
@@ -42,6 +43,9 @@ func registerFFmpegCodecContext(cc *astiav.CodecContext, streamUID string, strea
 
 	ffmpegCtxMu.Lock()
 	ffmpegCodecCtxLabels[cc] = label
+	if key := ffmpegClasserKey(cc); key != "" {
+		ffmpegClassLabels[key] = label
+	}
 	ffmpegCtxMu.Unlock()
 }
 
@@ -57,6 +61,9 @@ func registerFFmpegFormatContext(fc *astiav.FormatContext, streamUID string) {
 
 	ffmpegCtxMu.Lock()
 	ffmpegFormatCtxLabels[fc] = label
+	if key := ffmpegClasserKey(fc); key != "" {
+		ffmpegClassLabels[key] = label
+	}
 	ffmpegCtxMu.Unlock()
 }
 
@@ -75,6 +82,9 @@ func unregisterFFmpegCodecContext(cc *astiav.CodecContext) {
 	}
 	ffmpegCtxMu.Lock()
 	delete(ffmpegCodecCtxLabels, cc)
+	if key := ffmpegClasserKey(cc); key != "" {
+		delete(ffmpegClassLabels, key)
+	}
 	ffmpegCtxMu.Unlock()
 }
 
@@ -84,6 +94,9 @@ func unregisterFFmpegFormatContext(fc *astiav.FormatContext) {
 	}
 	ffmpegCtxMu.Lock()
 	delete(ffmpegFormatCtxLabels, fc)
+	if key := ffmpegClasserKey(fc); key != "" {
+		delete(ffmpegClassLabels, key)
+	}
 	ffmpegCtxMu.Unlock()
 }
 
@@ -119,6 +132,20 @@ func ffmpegRunnerForClasser(c astiav.Classer) *StreamRunner {
 	return nil
 }
 
+func ffmpegClasserKey(c astiav.Classer) string {
+	if c == nil {
+		return ""
+	}
+	return ffmpegClassKey(c.Class())
+}
+
+func ffmpegClassKey(cl *astiav.Class) string {
+	if cl == nil {
+		return ""
+	}
+	return cl.String()
+}
+
 func ffmpegSourceLabel(c astiav.Classer) string {
 	if c == nil {
 		return ""
@@ -147,6 +174,26 @@ func ffmpegSourceLabel(c astiav.Classer) string {
 		return ""
 	}
 
+	ffmpegCtxMu.RLock()
+	for parent, depth := cl, 0; parent != nil && depth < 6; parent, depth = parent.Parent(), depth+1 {
+		if label := ffmpegClassLabels[ffmpegClassKey(parent)]; label != "" {
+			ffmpegCtxMu.RUnlock()
+			leaf := classLabel(cl)
+			if leaf != "" && !strings.Contains(label, leaf) {
+				return label + " " + leaf
+			}
+			return label
+		}
+	}
+	ffmpegCtxMu.RUnlock()
+
+	return classLabel(cl)
+}
+
+func classLabel(cl *astiav.Class) string {
+	if cl == nil {
+		return ""
+	}
 	item := strings.TrimSpace(cl.ItemName())
 	name := strings.TrimSpace(cl.Name())
 	switch {
@@ -185,6 +232,14 @@ func cleanupFFmpegRuntimeForUID(streamUID string, runner *StreamRunner) {
 	for cc, label := range ffmpegCodecCtxLabels {
 		if strings.HasPrefix(label, prefix) {
 			delete(ffmpegCodecCtxLabels, cc)
+			if key := ffmpegClasserKey(cc); key != "" {
+				delete(ffmpegClassLabels, key)
+			}
+		}
+	}
+	for key, label := range ffmpegClassLabels {
+		if strings.HasPrefix(label, prefix) {
+			delete(ffmpegClassLabels, key)
 		}
 	}
 	ffmpegCtxMu.Unlock()

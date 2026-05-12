@@ -17,6 +17,7 @@ const (
 	transitionPendingVideoTrimThreshold = 96
 	transitionPendingAudioTrimThreshold = 192
 	transitionPendingTrimMinWait        = 3 * time.Second
+	startupAVStartSkewLimitSec          = 0.75
 )
 
 func pendingAudioFirstSec(segState *hlswriter.SegmentState, streams map[int]*StreamState) (float64, bool) {
@@ -91,6 +92,25 @@ func dropPendingAudio(segState *hlswriter.SegmentState) {
 	}
 	segState.PendingAudio = nil
 	segState.PendingAudioTB = nil
+}
+
+func dropPendingVideo(segState *hlswriter.SegmentState) {
+	if segState == nil || segState.PendingVideo == nil {
+		return
+	}
+	for _, list := range segState.PendingVideo {
+		for _, pkt := range list {
+			if pkt == nil {
+				continue
+			}
+			pkt.Unref()
+			pkt.Free()
+		}
+	}
+	segState.PendingVideo = nil
+	segState.PendingVideoTB = nil
+	segState.PendingVideoAt = nil
+	segState.PendingVideoSignature = nil
 }
 
 func resetAudioTimelineState(segState *hlswriter.SegmentState, streams map[int]*StreamState) {
@@ -209,7 +229,7 @@ func maybeLogStartupBlocked(segState *hlswriter.SegmentState, sc *config.StreamC
 		if sc != nil {
 			uid = sc.StreamUID
 		}
-		logging.Warnf(
+		logging.Debugf(
 			"HLS startup blocked (uid:%s): %s waited=%.1fs pending_video=%d pending_audio=%d key=%t has_audio=%t",
 			uid,
 			reason,
@@ -237,7 +257,7 @@ func projectedPacketSecForSegmentStart(segState *hlswriter.SegmentState, streamI
 
 	if segState != nil && segState.Timeline != nil {
 		if tl := segState.Timeline[streamIdx]; tl != nil && tl.Init {
-			if units, ok := projectedTimelineOutputUnits(tl, base, expectedDelta, num, den); ok {
+			if units, ok := projectedTimelineOutputUnits(tl, base, expectedDelta, num, den, isAudio); ok {
 				return float64(units) * float64(num) / float64(den), true
 			}
 		}
@@ -245,7 +265,7 @@ func projectedPacketSecForSegmentStart(segState *hlswriter.SegmentState, streamI
 	return float64(base) * float64(num) / float64(den), true
 }
 
-func projectedTimelineOutputUnits(tl *hlswriter.TimelineState, base int64, expectedDelta int64, num, den int64) (int64, bool) {
+func projectedTimelineOutputUnits(tl *hlswriter.TimelineState, base int64, expectedDelta int64, num, den int64, isAudio bool) (int64, bool) {
 	if tl == nil || !tl.Init || base < 0 {
 		return 0, false
 	}
@@ -284,14 +304,22 @@ func projectedTimelineOutputUnits(tl *hlswriter.TimelineState, base int64, expec
 			}
 		}
 		out := prevOut + step
-		if base > out {
+		forwardLimit := timingGapLimit(num, den, expectedDelta, isAudio)
+		if forwardLimit < step*3 {
+			forwardLimit = step * 3
+		}
+		if base > out && base-prevOut <= forwardLimit {
 			out = base
 		}
 		return out, true
 	}
 
 	out := base + tl.PtsOffset
-	if base < tl.LastInPts || out <= tl.LastOutPts {
+	forwardLimit := timingGapLimit(num, den, expectedDelta, isAudio)
+	if forwardLimit < step*3 {
+		forwardLimit = step * 3
+	}
+	if base < tl.LastInPts || base-tl.LastInPts > forwardLimit || out <= tl.LastOutPts {
 		out = tl.LastOutPts + step
 	}
 	return out, true
@@ -566,7 +594,7 @@ func recoverTransitionConsistencyStall(segState *hlswriter.SegmentState, streams
 	if sc != nil {
 		uid = sc.StreamUID
 	}
-	logging.Warnf(
+	logging.Debugf(
 		"HLS transition mismatch recovery (uid:%s): clearing stale transition sequence after %.1fs (pending_video=%d->%d pending_audio=%d->%d trimmed=%t force_reset=%t), suppress audio sync for %s",
 		uid,
 		waited.Seconds(),
@@ -702,7 +730,7 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 			if sc != nil {
 				uid = sc.StreamUID
 			}
-			logging.Warnf("HLS audio sync fallback (uid:%s): %s -> start video-first segment, suppress audio sync for %s",
+			logging.Debugf("HLS audio sync fallback (uid:%s): %s -> start video-first segment, suppress audio sync for %s",
 				uid, reason, suppressFor)
 
 			if sc != nil {
@@ -781,6 +809,24 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 		}
 	}
 	if audioFirstSec > startSec && audioFirstSec-startSec <= maxAudioLeadSec {
+		if audioFirstSec-startSec > startupAVStartSkewLimitSec {
+			uid := ""
+			if sc != nil {
+				uid = sc.StreamUID
+			}
+			logging.Debugf("HLS audio sync: audio starts too far after pending keyframe (uid:%s key=%.3f audio=%.3f lead=%.3fs) -> wait for next keyframe",
+				uid, segState.PendingKeyPTS, audioFirstSec, audioFirstSec-segState.PendingKeyPTS)
+			dropPendingVideo(segState)
+			segState.WaitingForAudioSync = false
+			segState.WaitingAudioSince = time.Time{}
+			segState.WaitingForKeyframe = true
+			if segState.WaitingKeyframeSince.IsZero() {
+				segState.WaitingKeyframeSince = time.Now()
+			}
+			segState.PendingKeyPTS = 0
+			maybeReconnectOnKeyframeTimeout(r, segState, sc)
+			return false
+		}
 		startSec = audioFirstSec
 	} else if audioFirstSec > startSec+maxAudioLeadSec {
 		uid := ""
@@ -794,7 +840,7 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 		}
 		resetAudioTimelineState(segState, streams)
 		dropPendingAudioOnStart = true
-		logging.Warnf("HLS audio sync: implausible audio lead (uid:%s key=%.3f audio=%.3f lead=%.3fs) -> start video-first, drop pending audio, suppress for %s",
+		logging.Debugf("HLS audio sync: implausible audio lead (uid:%s key=%.3f audio=%.3f lead=%.3fs) -> start video-first, drop pending audio, suppress for %s",
 			uid, segState.PendingKeyPTS, audioFirstSec, audioFirstSec-segState.PendingKeyPTS, suppressFor)
 	}
 

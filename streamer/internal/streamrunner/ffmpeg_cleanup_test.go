@@ -20,7 +20,9 @@ func resetFFmpegCleanupState() {
 	ffmpegCodecCtxLabels = map[*astiav.CodecContext]string{}
 	ffmpegFormatCtxLabels = map[*astiav.FormatContext]string{}
 	ffmpegFormatCtxRunner = map[*astiav.FormatContext]*StreamRunner{}
+	ffmpegClassLabels = map[string]string{}
 	ffmpegCtxMu.Unlock()
+
 }
 
 func TestClearFFmpegThrottleByUID(t *testing.T) {

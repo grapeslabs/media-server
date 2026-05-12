@@ -145,6 +145,7 @@ func resetSegmentCounters(state *SegmentState) {
 	state.SegmentAudioPkts = 0
 	state.SegmentFirstVideo = 0
 	state.SegmentLastVideo = 0
+	state.SegmentVideoMaxGap = 0
 	state.SegmentFirstAudio = 0
 	state.SegmentLastAudio = 0
 	state.SegmentWriteFailed = false

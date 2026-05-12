@@ -31,6 +31,7 @@ func resetSegmentTransitionRuntime(state *SegmentState) {
 	state.SegmentTransitionAudioSwitch = false
 	state.SegmentTransitionRollback = false
 	state.SegmentEndedByAudioSwitch = false
+	state.SegmentEndedByAVSplit = false
 	state.SegmentAudioTimingDiscontinuity = false
 	state.SegmentAudioValidPackets = nil
 	state.SegmentAudioInvalidPackets = nil
