@@ -51,7 +51,6 @@ func (h *RTSPHandler) HandlePacket(pkt *astiav.Packet, s *StreamState, r *Stream
 		return
 	}
 	if err := clone.Ref(pkt); err != nil {
-		clone.Unref()
 		clone.Free()
 		logging.Warnf("RTSP: clone Ref failed: %v - dropping packet", err)
 		return
@@ -60,7 +59,6 @@ func (h *RTSPHandler) HandlePacket(pkt *astiav.Packet, s *StreamState, r *Stream
 
 	snapshot := cloneStreamStateSnapshot(s)
 	if snapshot == nil {
-		clone.Unref()
 		clone.Free()
 		return
 	}
@@ -81,7 +79,6 @@ func (h *RTSPHandler) HandlePacket(pkt *astiav.Packet, s *StreamState, r *Stream
 		return
 	}
 
-	clone.Unref()
 	clone.Free()
 
 	if isVideo {

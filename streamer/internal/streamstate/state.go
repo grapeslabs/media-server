@@ -102,7 +102,6 @@ func (s *StreamState) Close() {
 		s.BSFCtx = nil
 	}
 	if s.BSFPkt != nil {
-		s.BSFPkt.Unref()
 		s.BSFPkt.Free()
 		s.BSFPkt = nil
 	}

@@ -119,7 +119,6 @@ func (w *streamWorker) enterVideoRecovery(reason string) {
 		select {
 		case pkt := <-w.ch:
 			if pkt != nil {
-				pkt.Unref()
 				pkt.Free()
 				dropped++
 			}
@@ -348,7 +347,6 @@ func (h *TranscodeHandler) HandlePacket(pkt *astiav.Packet, s *StreamState, r Ru
 		return
 	}
 	if err := clone.Ref(pkt); err != nil {
-		clone.Unref()
 		clone.Free()
 		logging.Warnf("transcode: packet Ref failed: %v - dropping", err)
 		return
@@ -357,7 +355,6 @@ func (h *TranscodeHandler) HandlePacket(pkt *astiav.Packet, s *StreamState, r Ru
 	select {
 	case w.ch <- clone:
 	default:
-		clone.Unref()
 		clone.Free()
 		if isVideo {
 			w.enterVideoRecovery("queue full")
@@ -737,7 +734,6 @@ func (w *streamWorker) initCodec() error {
 
 	if isAudio {
 		if err := w.initAudioFilterGraph(c); err != nil {
-			encPkt.Unref()
 			encPkt.Free()
 			decFrm.Free()
 			if w.deps != nil {
@@ -871,7 +867,6 @@ func (w *streamWorker) freeCodec() {
 	c := w.codec
 
 	if c.encPkt != nil {
-		c.encPkt.Unref()
 		c.encPkt.Free()
 		c.encPkt = nil
 	}
@@ -880,7 +875,6 @@ func (w *streamWorker) freeCodec() {
 		c.decFrm = nil
 	}
 	if c.filterFrame != nil {
-		c.filterFrame.Unref()
 		c.filterFrame.Free()
 		c.filterFrame = nil
 	}
@@ -918,7 +912,6 @@ func (w *streamWorker) loop(next []Handler) {
 			}
 			if w.s != nil && w.s.CachedMediaType == astiav.MediaTypeVideo {
 				if w.consumeWaitingForKeyframe(pkt, "transcode: recovery - keyframe found in backlog, resuming (uid:%s)") {
-					pkt.Unref()
 					pkt.Free()
 					continue
 				}
@@ -931,7 +924,6 @@ func (w *streamWorker) loop(next []Handler) {
 				}
 			}
 			w.maybeHandleNoOutput(next)
-			pkt.Unref()
 			pkt.Free()
 		case <-w.stop:
 		drainLoop:
@@ -939,7 +931,6 @@ func (w *streamWorker) loop(next []Handler) {
 				select {
 				case pkt := <-w.ch:
 					if pkt != nil {
-						pkt.Unref()
 						pkt.Free()
 					}
 				default:

@@ -86,7 +86,6 @@ func dropPendingAudio(segState *hlswriter.SegmentState) {
 			if pkt == nil {
 				continue
 			}
-			pkt.Unref()
 			pkt.Free()
 		}
 	}
@@ -103,7 +102,6 @@ func dropPendingVideo(segState *hlswriter.SegmentState) {
 			if pkt == nil {
 				continue
 			}
-			pkt.Unref()
 			pkt.Free()
 		}
 	}
@@ -460,7 +458,6 @@ func purgeStalePendingTransitionBacklog(segState *hlswriter.SegmentState, stream
 				if pkt == nil {
 					continue
 				}
-				pkt.Unref()
 				pkt.Free()
 			}
 			delete(segState.PendingAudio, idx)
@@ -477,7 +474,6 @@ func purgeStalePendingTransitionBacklog(segState *hlswriter.SegmentState, stream
 			if pkt == nil {
 				continue
 			}
-			pkt.Unref()
 			pkt.Free()
 		}
 		segState.PendingAudio[idx] = list[stableStart:]
@@ -496,7 +492,6 @@ func purgeStalePendingTransitionBacklog(segState *hlswriter.SegmentState, stream
 				if pkt == nil {
 					continue
 				}
-				pkt.Unref()
 				pkt.Free()
 			}
 			delete(segState.PendingVideo, idx)
@@ -519,7 +514,6 @@ func purgeStalePendingTransitionBacklog(segState *hlswriter.SegmentState, stream
 			if pkt == nil {
 				continue
 			}
-			pkt.Unref()
 			pkt.Free()
 		}
 		segState.PendingVideo[idx] = list[startIdx:]

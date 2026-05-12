@@ -200,7 +200,6 @@ func preparePendingTransitionAudioForStart(segState *hlswriter.SegmentState, str
 			if pkt == nil {
 				continue
 			}
-			pkt.Unref()
 			pkt.Free()
 		}
 		segState.PendingAudio[idx] = list[stableStart:]

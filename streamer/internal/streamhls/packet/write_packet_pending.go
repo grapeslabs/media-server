@@ -28,7 +28,6 @@ func bufferPendingAudio(segState *hlswriter.SegmentState, s *StreamState, pkt *a
 		return
 	}
 	if err := clone.Ref(pkt); err != nil {
-		clone.Unref()
 		clone.Free()
 		return
 	}
@@ -49,7 +48,6 @@ func bufferPendingAudio(segState *hlswriter.SegmentState, s *StreamState, pkt *a
 		drop := segState.PendingAudio[idx][0]
 		segState.PendingAudio[idx] = segState.PendingAudio[idx][1:]
 		if drop != nil {
-			drop.Unref()
 			drop.Free()
 		}
 	}
@@ -68,7 +66,6 @@ func bufferPendingVideo(segState *hlswriter.SegmentState, s *StreamState, pkt *a
 		return
 	}
 	if err := clone.Ref(pkt); err != nil {
-		clone.Unref()
 		clone.Free()
 		return
 	}
@@ -103,7 +100,6 @@ func bufferPendingVideo(segState *hlswriter.SegmentState, s *StreamState, pkt *a
 			segState.PendingVideoSignature[idx] = sigs[1:]
 		}
 		if drop != nil {
-			drop.Unref()
 			drop.Free()
 		}
 	}
@@ -130,7 +126,6 @@ func dropLatestPendingVideo(segState *hlswriter.SegmentState, streamIdx int) {
 		}
 	}
 	if last != nil {
-		last.Unref()
 		last.Free()
 	}
 	if len(segState.PendingVideo[streamIdx]) == 0 {
@@ -206,7 +201,6 @@ func dropLeadingPendingVideoUntilBoundary(segState *hlswriter.SegmentState, stre
 	}
 	for i := 0; i < dropUpTo; i++ {
 		if list[i] != nil {
-			list[i].Unref()
 			list[i].Free()
 		}
 	}
@@ -372,7 +366,6 @@ func dropCorruptPendingVideo(segState *hlswriter.SegmentState, streamIdx int, li
 	keptSigs := make([]string, 0, len(list))
 	for i, pkt := range list {
 		if isCorruptPacket(pkt) {
-			pkt.Unref()
 			pkt.Free()
 			continue
 		}
@@ -478,7 +471,6 @@ func preparePendingTransitionVideoForStart(segState *hlswriter.SegmentState, str
 		}
 		for i := 0; i < dropUpTo; i++ {
 			if list[i] != nil {
-				list[i].Unref()
 				list[i].Free()
 			}
 		}
@@ -612,7 +604,6 @@ func prependVideoParamSetsIfNeeded(pkt *astiav.Packet, s *StreamState, segState 
 		return nil, false
 	}
 	if err := clone.FromData(merged); err != nil {
-		clone.Unref()
 		clone.Free()
 		return nil, false
 	}
@@ -781,7 +772,6 @@ func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hlswriter.
 	}
 	if clonedFirstVideo {
 		defer func() {
-			pktToWrite.Unref()
 			pktToWrite.Free()
 		}()
 	}
@@ -977,23 +967,31 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 	}
 	retainedAudio := make(map[int][]*astiav.Packet)
 	retainedAudioTB := make(map[int]astiav.Rational)
+	toWriteAudio := make(map[int][]*astiav.Packet)
+	toWriteAudioTB := make(map[int]astiav.Rational)
 	for idx, list := range segState.PendingAudio {
 		ss := streams[idx]
 		if ss == nil || ss.CachedMediaType != astiav.MediaTypeAudio {
 			for _, pkt := range list {
 				if pkt != nil {
-					pkt.Unref()
 					pkt.Free()
 				}
+			}
+			delete(segState.PendingAudio, idx)
+			if segState.PendingAudioTB != nil {
+				delete(segState.PendingAudioTB, idx)
 			}
 			continue
 		}
 		if !isHLSSyncableAudioCodec(resolveTargetCodecForAudio(segState, ss)) {
 			for _, pkt := range list {
 				if pkt != nil {
-					pkt.Unref()
 					pkt.Free()
 				}
+			}
+			delete(segState.PendingAudio, idx)
+			if segState.PendingAudioTB != nil {
+				delete(segState.PendingAudioTB, idx)
 			}
 			continue
 		}
@@ -1004,6 +1002,10 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 					retainedAudioTB[idx] = v
 				}
 			}
+			delete(segState.PendingAudio, idx)
+			if segState.PendingAudioTB != nil {
+				delete(segState.PendingAudioTB, idx)
+			}
 			continue
 		}
 		if _, ok := segState.StreamMap[idx]; !ok {
@@ -1013,13 +1015,34 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 					retainedAudioTB[idx] = v
 				}
 			}
+			delete(segState.PendingAudio, idx)
+			if segState.PendingAudioTB != nil {
+				delete(segState.PendingAudioTB, idx)
+			}
+			continue
+		}
+		toWriteAudio[idx] = list
+		if segState.PendingAudioTB != nil {
+			if v, ok := segState.PendingAudioTB[idx]; ok {
+				toWriteAudioTB[idx] = v
+			}
+			delete(segState.PendingAudioTB, idx)
+		}
+		delete(segState.PendingAudio, idx)
+	}
+	for idx, list := range toWriteAudio {
+		ss := streams[idx]
+		if ss == nil || ss.CachedMediaType != astiav.MediaTypeAudio {
+			for _, pkt := range list {
+				if pkt != nil {
+					pkt.Free()
+				}
+			}
 			continue
 		}
 		tb := ss.CachedTimeBase
-		if segState.PendingAudioTB != nil {
-			if v, ok := segState.PendingAudioTB[idx]; ok {
-				tb = v
-			}
+		if v, ok := toWriteAudioTB[idx]; ok {
+			tb = v
 		}
 		num := int64(tb.Num())
 		den := int64(tb.Den())
@@ -1040,7 +1063,6 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 				recordTransitionAudioPacketValidation(segState, idx, valid)
 				if !valid {
 					segState.SegmentAudioTimingDiscontinuity = true
-					pkt.Unref()
 					pkt.Free()
 					continue
 				}
@@ -1063,7 +1085,6 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 			pkt.SetDts(units)
 			ptsSec := float64(units) * float64(num) / float64(den)
 			if hasSegmentStartPTS(segState) && ptsSec < segState.StartPTS-1e-3 {
-				pkt.Unref()
 				pkt.Free()
 				continue
 			}
@@ -1076,7 +1097,6 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 			}
 			segState.LastAudioSec = ptsSec
 			writePacketToMuxer(pkt, ss, segState, sc, false)
-			pkt.Unref()
 			pkt.Free()
 		}
 	}
@@ -1093,38 +1113,80 @@ func flushPendingVideo(segState *hlswriter.SegmentState, streams map[int]*Stream
 	if segState == nil || segState.PendingVideo == nil || segState.Ctx == nil {
 		return
 	}
+	type pendingVideoWrite struct {
+		packets []*astiav.Packet
+		ts      []time.Time
+		tb      astiav.Rational
+	}
+	queuedVideo := make(map[int]pendingVideoWrite)
 	for idx, list := range segState.PendingVideo {
 		ss := streams[idx]
 		if ss == nil || ss.CachedMediaType != astiav.MediaTypeVideo {
 			for _, pkt := range list {
 				if pkt != nil {
-					pkt.Unref()
 					pkt.Free()
 				}
+			}
+			delete(segState.PendingVideo, idx)
+			if segState.PendingVideoTB != nil {
+				delete(segState.PendingVideoTB, idx)
+			}
+			if segState.PendingVideoAt != nil {
+				delete(segState.PendingVideoAt, idx)
+			}
+			if segState.PendingVideoSignature != nil {
+				delete(segState.PendingVideoSignature, idx)
 			}
 			continue
 		}
 		list = dropCorruptPendingVideo(segState, idx, list)
 		if len(list) == 0 {
+			delete(segState.PendingVideo, idx)
+			if segState.PendingVideoTB != nil {
+				delete(segState.PendingVideoTB, idx)
+			}
+			if segState.PendingVideoAt != nil {
+				delete(segState.PendingVideoAt, idx)
+			}
+			if segState.PendingVideoSignature != nil {
+				delete(segState.PendingVideoSignature, idx)
+			}
 			continue
 		}
-		segState.PendingVideo[idx] = list
 		needBoundary := segState.SegmentVideoPkts == 0 || segState.SegmentTransitionAudioSwitch || segState.SegmentEndedByAudioSwitch
 		if needBoundary {
 			list = dropLeadingPendingVideoUntilBoundary(segState, idx, ss, list)
 			if len(list) == 0 {
+				delete(segState.PendingVideo, idx)
+				if segState.PendingVideoTB != nil {
+					delete(segState.PendingVideoTB, idx)
+				}
+				if segState.PendingVideoAt != nil {
+					delete(segState.PendingVideoAt, idx)
+				}
+				if segState.PendingVideoSignature != nil {
+					delete(segState.PendingVideoSignature, idx)
+				}
 				continue
 			}
-			segState.PendingVideo[idx] = list
 		}
 		if segState.SegmentVideoPkts == 0 {
 			first := list[0]
 			if first == nil || !videoConfigReadyForStart(segState, ss, first) {
 				for _, pkt := range list {
 					if pkt != nil {
-						pkt.Unref()
 						pkt.Free()
 					}
+				}
+				delete(segState.PendingVideo, idx)
+				if segState.PendingVideoTB != nil {
+					delete(segState.PendingVideoTB, idx)
+				}
+				if segState.PendingVideoAt != nil {
+					delete(segState.PendingVideoAt, idx)
+				}
+				if segState.PendingVideoSignature != nil {
+					delete(segState.PendingVideoSignature, idx)
 				}
 				continue
 			}
@@ -1135,8 +1197,34 @@ func flushPendingVideo(segState *hlswriter.SegmentState, streams map[int]*Stream
 				tb = v
 			}
 		}
-		num := int64(tb.Num())
-		den := int64(tb.Den())
+		queuedVideo[idx] = pendingVideoWrite{
+			packets: list,
+			ts:      segState.PendingVideoAt[idx],
+			tb:      tb,
+		}
+		delete(segState.PendingVideo, idx)
+		if segState.PendingVideoTB != nil {
+			delete(segState.PendingVideoTB, idx)
+		}
+		if segState.PendingVideoAt != nil {
+			delete(segState.PendingVideoAt, idx)
+		}
+		if segState.PendingVideoSignature != nil {
+			delete(segState.PendingVideoSignature, idx)
+		}
+	}
+	for idx, pending := range queuedVideo {
+		ss := streams[idx]
+		if ss == nil || ss.CachedMediaType != astiav.MediaTypeVideo {
+			for _, pkt := range pending.packets {
+				if pkt != nil {
+					pkt.Free()
+				}
+			}
+			continue
+		}
+		num := int64(pending.tb.Num())
+		den := int64(pending.tb.Den())
 		if num == 0 && den == 0 {
 			num = 1
 			den = 90000
@@ -1149,8 +1237,8 @@ func flushPendingVideo(segState *hlswriter.SegmentState, streams map[int]*Stream
 			shiftUnits = int64(math.Round(segState.VideoTimeShiftSec * float64(den) / float64(num)))
 		}
 		tl := getTimelineState(segState, idx)
-		tsList := segState.PendingVideoAt[idx]
-		for _, pkt := range list {
+		tsList := pending.ts
+		for _, pkt := range pending.packets {
 			if pkt == nil {
 				continue
 			}
@@ -1208,7 +1296,6 @@ func flushPendingVideo(segState *hlswriter.SegmentState, streams map[int]*Stream
 			}
 			segState.LastVideoSec = ptsSec
 			writePacketToMuxer(pkt, ss, segState, sc, true)
-			pkt.Unref()
 			pkt.Free()
 		}
 	}

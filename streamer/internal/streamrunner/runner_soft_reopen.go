@@ -31,19 +31,23 @@ func (r *StreamRunner) cleanupInputOnlyForSoftReopen() {
 		return
 	}
 	logging.Debugf("soft input reopen cleanup START (uid:%s)", r.SC.StreamUID)
+
+	r.StreamsMu.Lock()
+	streamCount := len(r.Streams)
+	oldStreams := r.Streams
+	r.Streams = nil
+	r.Generation.Add(1)
+	r.StreamsMu.Unlock()
+
+	r.HLSWriteMu.Lock()
 	if r.IFC != nil {
 		closeFFmpegInput(r.IFC)
 		r.IFC = nil
 	}
-
-	r.StreamsMu.Lock()
-	streamCount := len(r.Streams)
-	for _, s := range r.Streams {
+	for _, s := range oldStreams {
 		s.Close()
 	}
-	r.Streams = nil
-	r.Generation.Add(1)
-	r.StreamsMu.Unlock()
+	r.HLSWriteMu.Unlock()
 
 	cleanupFFmpegRuntimeForUID(r.SC.StreamUID, r)
 	logging.Debugf("soft input reopen cleanup COMPLETE: freed %d streams (uid:%s)", streamCount, r.SC.StreamUID)

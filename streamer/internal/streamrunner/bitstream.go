@@ -109,7 +109,6 @@ func buildPendingVideoAUPacket(s *StreamState, streamIndex int) (*astiav.Packet,
 		return nil, fmt.Errorf("alloc pending video AU packet failed")
 	}
 	if err := out.FromData(s.PendingVideoAUData); err != nil {
-		out.Unref()
 		out.Free()
 		return nil, err
 	}
@@ -213,13 +212,11 @@ func dispatchFilteredPacket(pkt *astiav.Packet, s *StreamState, segState *hlswri
 				return errors.New("alloc clone failed")
 			}
 			if err := clone.Ref(pkt); err != nil {
-				clone.Unref()
 				clone.Free()
 				return err
 			}
 			clone.SetStreamIndex(streamIndex)
 			h.HandlePacket(clone, s, r)
-			clone.Unref()
 			clone.Free()
 		}
 		return nil
@@ -235,18 +232,15 @@ func dispatchFilteredPacket(pkt *astiav.Packet, s *StreamState, segState *hlswri
 		return nil
 	}
 	if err := clone.Ref(pkt); err != nil {
-		clone.Unref()
 		clone.Free()
 		logging.Warnf("HLS: clone Ref failed: %v - skipping write", err)
 		return nil
 	}
 	clone.SetStreamIndex(streamIndex)
 	if err := streamhls.WritePacket(clone, s, runnerhls.NewRuntime(r)); err != nil {
-		clone.Unref()
 		clone.Free()
 		return err
 	}
-	clone.Unref()
 	clone.Free()
 	return nil
 }
@@ -302,12 +296,10 @@ func filterBitStreamWithContext(ctx bitStreamFilterContext, pkt *astiav.Packet, 
 		}
 		if out != nil {
 			if err := dispatchFilteredPacket(out, s, segState, r); err != nil {
-				out.Unref()
 				out.Free()
 				s.BSFPkt.Unref()
 				return err
 			}
-			out.Unref()
 			out.Free()
 		}
 		if !consumed {

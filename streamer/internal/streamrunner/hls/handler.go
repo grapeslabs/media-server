@@ -79,7 +79,6 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, h
 	}
 
 	if err := clone.Ref(pkt); err != nil {
-		clone.Unref()
 		clone.Free()
 		logging.Warnf("HLS: clone Ref failed: %v - skipping write", err)
 		return
@@ -102,7 +101,6 @@ func (h *Handler) HandlePacket(pkt *astiav.Packet, s *streamstate.StreamState, h
 		return
 	}
 
-	clone.Unref()
 	clone.Free()
 
 	if isVideo {

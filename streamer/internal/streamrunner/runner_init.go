@@ -219,8 +219,10 @@ func NewStreamRunner(sc *config.StreamConfig, server *gortsplib.Server, handler 
 	}
 	runner.HLSWriterProgressNs.Store(time.Now().UnixNano())
 
+	runner.WritersWG.Add(1)
 	go runner.hlsWriter()
 	if sc.EnableRTSP {
+		runner.WritersWG.Add(1)
 		go runner.rtspWriter()
 	}
 
@@ -335,7 +337,6 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 						s.BSFCtx = nil
 					}
 					if s.BSFPkt != nil {
-						s.BSFPkt.Unref()
 						s.BSFPkt.Free()
 						s.BSFPkt = nil
 					}
@@ -366,7 +367,6 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 						s.BSFCtx = nil
 					}
 					if s.BSFPkt != nil {
-						s.BSFPkt.Unref()
 						s.BSFPkt.Free()
 						s.BSFPkt = nil
 					}
@@ -387,7 +387,6 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 						s.BSFCtx = nil
 					}
 					if s.BSFPkt != nil {
-						s.BSFPkt.Unref()
 						s.BSFPkt.Free()
 						s.BSFPkt = nil
 					}

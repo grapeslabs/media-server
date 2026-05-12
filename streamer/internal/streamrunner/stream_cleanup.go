@@ -30,9 +30,11 @@ func (r *StreamRunner) CleanupStreamRunnerResources() {
 	drained := 0
 	for {
 		select {
-		case pg := <-r.HLSChan:
+		case pg, ok := <-r.HLSChan:
+			if !ok {
+				goto afterDrain
+			}
 			if pg.Pkt != nil {
-				pg.Pkt.Unref()
 				pg.Pkt.Free()
 				drained++
 			}
@@ -48,9 +50,11 @@ afterDrain:
 	drainedRTSP := 0
 	for {
 		select {
-		case pg := <-r.RTSPChan:
+		case pg, ok := <-r.RTSPChan:
+			if !ok {
+				goto afterRTSPDrain
+			}
 			if pg.Pkt != nil {
-				pg.Pkt.Unref()
 				pg.Pkt.Free()
 				drainedRTSP++
 			}

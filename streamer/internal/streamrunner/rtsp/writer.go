@@ -42,7 +42,6 @@ func RunWriter(host WriterHost) {
 					return
 				}
 				if pg.Pkt != nil {
-					pg.Pkt.Unref()
 					pg.Pkt.Free()
 				}
 			default:
@@ -66,7 +65,6 @@ func RunWriter(host WriterHost) {
 				continue
 			}
 			if pg.Gen != host.GenerationValue() {
-				pg.Pkt.Unref()
 				pg.Pkt.Free()
 				continue
 			}
@@ -82,7 +80,6 @@ func RunWriter(host WriterHost) {
 				handler.HandlePacket(pg.Pkt, state, host)
 			}
 
-			pg.Pkt.Unref()
 			pg.Pkt.Free()
 		}
 	}

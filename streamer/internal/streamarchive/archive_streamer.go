@@ -341,7 +341,6 @@ func runArchiveStream(host Host, sc *config.StreamConfig, segments []archiveSegm
 		return
 	}
 	defer func() {
-		pkt.Unref()
 		pkt.Free()
 	}()
 

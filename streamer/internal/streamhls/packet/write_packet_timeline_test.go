@@ -351,7 +351,7 @@ func TestHasMuxableAudioInStreamsRespectsSuppressionWindow(t *testing.T) {
 	}
 }
 
-func TestBuildSegmentInputStreamsKeepsSyncableAudioDuringSuppression(t *testing.T) {
+func TestBuildSegmentInputStreamsExcludesSyncableAudioDuringSuppression(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
 		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
@@ -386,15 +386,15 @@ func TestBuildSegmentInputStreamsKeepsSyncableAudioDuringSuppression(t *testing.
 	if !hasVideo {
 		t.Fatalf("video stream must remain in segment input set")
 	}
-	if !hasAAC {
-		t.Fatalf("aac audio must stay in segment inputs during suppression")
+	if hasAAC {
+		t.Fatalf("aac audio must be excluded from segment inputs during suppression")
 	}
 	if hasPCM {
 		t.Fatalf("unsupported audio (pcm_alaw) must stay out of segment inputs")
 	}
 }
 
-func TestBuildSegmentInputStreamsKeepsStaleSyncableAudioCandidate(t *testing.T) {
+func TestBuildSegmentInputStreamsExcludesStaleSyncableAudioCandidate(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
 		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
@@ -419,8 +419,8 @@ func TestBuildSegmentInputStreamsKeepsStaleSyncableAudioCandidate(t *testing.T) 
 	}
 
 	inStreams := buildSegmentInputStreams(segState, streams, &config.StreamConfig{SegmentDuration: 10})
-	if _, ok := inStreams[audioIdx]; !ok {
-		t.Fatalf("stale AAC stream must remain available for audio rejoin")
+	if _, ok := inStreams[audioIdx]; ok {
+		t.Fatalf("stale AAC stream must be excluded from segment inputs")
 	}
 }
 

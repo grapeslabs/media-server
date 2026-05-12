@@ -34,9 +34,11 @@ func RunWriter(host WriterHost) {
 	defer func() {
 		for {
 			select {
-			case pg := <-queue:
+			case pg, ok := <-queue:
+				if !ok {
+					return
+				}
 				if pg.Pkt != nil {
-					pg.Pkt.Unref()
 					pg.Pkt.Free()
 				}
 			default:
@@ -59,7 +61,6 @@ func RunWriter(host WriterHost) {
 			host.UpdateWriterProgressNs(time.Now().UnixNano())
 
 			if pg.Gen != host.GenerationValue() {
-				pg.Pkt.Unref()
 				pg.Pkt.Free()
 				continue
 			}
@@ -69,7 +70,6 @@ func RunWriter(host WriterHost) {
 				s = host.LookupStreamState(pg.Pkt.StreamIndex())
 			}
 			if s == nil {
-				pg.Pkt.Unref()
 				pg.Pkt.Free()
 				continue
 			}
@@ -79,14 +79,12 @@ func RunWriter(host WriterHost) {
 			host.LockHLSWrite()
 			if pg.Gen != host.GenerationValue() {
 				host.UnlockHLSWrite()
-				pg.Pkt.Unref()
 				pg.Pkt.Free()
 				continue
 			}
 			segState := host.EnsureSegmentState()
 			if segState == nil {
 				host.UnlockHLSWrite()
-				pg.Pkt.Unref()
 				pg.Pkt.Free()
 				continue
 			}
@@ -133,7 +131,6 @@ func RunWriter(host WriterHost) {
 				host.RequestInputReconnect(reconnectReason)
 			}
 
-			pg.Pkt.Unref()
 			pg.Pkt.Free()
 		}
 	}

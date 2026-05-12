@@ -12,7 +12,6 @@ func freePacketLists(lists map[int][]*astiav.Packet) {
 			if p == nil {
 				continue
 			}
-			p.Unref()
 			p.Free()
 		}
 	}

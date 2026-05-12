@@ -57,6 +57,8 @@ type StreamRunner struct {
 	HLSStop             chan struct{}
 	RTSPChan            chan runnerrtsp.PacketWithGen
 	RTSPStop            chan struct{}
+	WriterStopOnce      sync.Once
+	WritersWG           sync.WaitGroup
 	HLSWriteMu          sync.Mutex
 	State               int32
 	Generation          atomic.Int64

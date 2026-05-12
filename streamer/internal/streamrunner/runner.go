@@ -21,7 +21,6 @@ func reinitBSFForStream(s *StreamState) error {
 		s.BSFCtx = nil
 	}
 	if s.BSFPkt != nil {
-		s.BSFPkt.Unref()
 		s.BSFPkt.Free()
 		s.BSFPkt = nil
 	}
@@ -51,12 +50,8 @@ func (r *StreamRunner) Run() error {
 		return fmt.Errorf("alloc packet failed")
 	}
 	defer func() {
-		pkt.Unref()
 		pkt.Free()
-		if r.RTSPStop != nil {
-			close(r.RTSPStop)
-		}
-		close(r.HLSStop)
+		r.stopWriters()
 	}()
 
 	r.setState(StateRunning)
@@ -290,9 +285,25 @@ readLoop:
 
 flush:
 	r.setState(StateStopping)
+	r.stopWriters()
+	r.WritersWG.Wait()
 	r.CleanupStreamRunnerResources()
 	logging.Infof("stream stopped cleanly (uid: %s)", r.SC.StreamUID)
 	return nil
+}
+
+func (r *StreamRunner) stopWriters() {
+	if r == nil {
+		return
+	}
+	r.WriterStopOnce.Do(func() {
+		if r.RTSPStop != nil {
+			close(r.RTSPStop)
+		}
+		if r.HLSStop != nil {
+			close(r.HLSStop)
+		}
+	})
 }
 
 func reconnectTransportLabel(raw string) string {
