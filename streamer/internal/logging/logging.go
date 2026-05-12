@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // Level controls minimal severity that should be emitted.
@@ -23,6 +24,8 @@ var currentLevel atomic.Int32
 
 func init() {
 	currentLevel.Store(int32(LevelInfo))
+	log.SetFlags(0)
+	log.SetPrefix("")
 }
 
 func (l Level) String() string {
@@ -146,19 +149,37 @@ func logln(level Level, args ...any) {
 	if !Enabled(level) {
 		return
 	}
-	prefix := "[" + strings.ToUpper(level.String()) + "]"
-	out := make([]any, 0, len(args)+1)
-	out = append(out, prefix)
-	out = append(out, args...)
-	log.Println(out...)
-	reportToSentry(level, strings.TrimSpace(fmt.Sprintln(args...)))
+	message := strings.TrimSpace(fmt.Sprintln(args...))
+	log.Print(formatLine(level, message))
+	reportToSentry(level, message)
 }
 
 func logf(level Level, format string, args ...any) {
 	if !Enabled(level) {
 		return
 	}
-	prefix := "[" + strings.ToUpper(level.String()) + "] "
-	log.Printf(prefix+format, args...)
-	reportToSentry(level, fmt.Sprintf(format, args...))
+	message := fmt.Sprintf(format, args...)
+	log.Print(formatLine(level, message))
+	reportToSentry(level, message)
+}
+
+func formatLine(level Level, message string) string {
+	return fmt.Sprintf("%s %s %s", time.Now().Format(time.RFC3339), severityName(level), strings.TrimSpace(message))
+}
+
+func severityName(level Level) string {
+	switch level {
+	case LevelDebug:
+		return "DEBUG"
+	case LevelInfo:
+		return "INFO"
+	case LevelWarn:
+		return "WARNING"
+	case LevelError:
+		return "ERROR"
+	case LevelCritical:
+		return "CRITICAL"
+	default:
+		return "UNKNOWN"
+	}
 }

@@ -204,7 +204,7 @@ func TestLogInvalidAVDropEscalatesPersistentSkew(t *testing.T) {
 
 	state.InvalidAVDropStreak = 3
 	logInvalidAVDrop(state, sc, "/tmp/recovery.ts.tmp", "invalid av skew segment (start=0.040s end=9.139s)")
-	if got := logBuf.String(); !strings.Contains(got, "[WARN]") {
+	if got := logBuf.String(); !strings.Contains(got, " WARNING ") {
 		t.Fatalf("expected persistent invalid recovery skew to escalate to WARN, got %q", got)
 	}
 }
@@ -974,7 +974,7 @@ func TestCloseCurrentSegmentDropsAVSplitShortRecoveryTailLogsRemovalAtInfo(t *te
 		!strings.Contains(got, "A/V split during short recovery tail") {
 		t.Fatalf("A/V split short recovery tail must log removal at info, got %q", got)
 	}
-	if strings.Contains(got, "[WARN]") {
+	if strings.Contains(got, " WARNING ") {
 		t.Fatalf("A/V split short recovery tail removal must not be warn, got %q", got)
 	}
 }

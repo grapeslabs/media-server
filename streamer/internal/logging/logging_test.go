@@ -1,8 +1,11 @@
 package logging
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -69,6 +72,77 @@ func TestSetLevelAndEnabled(t *testing.T) {
 	}
 	if err := SetLevelFromString("unsupported"); err == nil {
 		t.Fatal("expected error for unsupported level")
+	}
+}
+
+func TestLogLineFormatUsesTimestampSeverityMessage(t *testing.T) {
+	prevLevel := GetLevel()
+	prevWriter := log.Writer()
+	prevFlags := log.Flags()
+	prevPrefix := log.Prefix()
+	defer func() {
+		SetLevel(prevLevel)
+		log.SetOutput(prevWriter)
+		log.SetFlags(prevFlags)
+		log.SetPrefix(prevPrefix)
+	}()
+
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	SetLevel(LevelDebug)
+
+	Infof("stream %s started", "stream_259")
+	Warn("HLS timing discontinuity detected", "uid=stream_259")
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected two log lines, got %d:\n%s", len(lines), buf.String())
+	}
+	assertFormattedLogLine(t, lines[0], "INFO", "stream stream_259 started")
+	assertFormattedLogLine(t, lines[1], "WARNING", "HLS timing discontinuity detected uid=stream_259")
+	for _, line := range lines {
+		if strings.Contains(line, "[INFO]") || strings.Contains(line, "[WARN]") || strings.Contains(line, "[WARNING]") {
+			t.Fatalf("log line must not use bracket severity prefix: %q", line)
+		}
+	}
+}
+
+func TestLogLineFormatHonorsFiltering(t *testing.T) {
+	prevLevel := GetLevel()
+	prevWriter := log.Writer()
+	prevFlags := log.Flags()
+	prevPrefix := log.Prefix()
+	defer func() {
+		SetLevel(prevLevel)
+		log.SetOutput(prevWriter)
+		log.SetFlags(prevFlags)
+		log.SetPrefix(prevPrefix)
+	}()
+
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	log.SetPrefix("")
+	SetLevel(LevelError)
+
+	Info("hidden")
+	Error("visible")
+
+	out := strings.TrimSpace(buf.String())
+	if strings.Contains(out, "hidden") {
+		t.Fatalf("filtered info log must not be emitted: %q", out)
+	}
+	assertFormattedLogLine(t, out, "ERROR", "visible")
+}
+
+func assertFormattedLogLine(t *testing.T, line, wantSeverity, wantMessage string) {
+	t.Helper()
+
+	re := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} ` + regexp.QuoteMeta(wantSeverity) + ` ` + regexp.QuoteMeta(wantMessage) + `$`)
+	if !re.MatchString(line) {
+		t.Fatalf("unexpected log format:\n got: %q\nwant: <RFC3339> %s %s", line, wantSeverity, wantMessage)
 	}
 }
 
