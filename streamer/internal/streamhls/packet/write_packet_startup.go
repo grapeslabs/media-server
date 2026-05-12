@@ -114,6 +114,14 @@ func dropPendingVideo(segState *hlswriter.SegmentState) {
 }
 
 func resetAudioTimelineState(segState *hlswriter.SegmentState, streams map[int]*StreamState) {
+	resetAudioTimelineStateWithGlobalFloor(segState, streams, false)
+}
+
+func resetAudioTimelineStatePreservingGlobalFloor(segState *hlswriter.SegmentState, streams map[int]*StreamState) {
+	resetAudioTimelineStateWithGlobalFloor(segState, streams, true)
+}
+
+func resetAudioTimelineStateWithGlobalFloor(segState *hlswriter.SegmentState, streams map[int]*StreamState, preserveGlobalFloor bool) {
 	if segState == nil {
 		return
 	}
@@ -131,11 +139,13 @@ func resetAudioTimelineState(segState *hlswriter.SegmentState, streams map[int]*
 		if segState.LastPtsUnits != nil {
 			delete(segState.LastPtsUnits, idx)
 		}
-		if segState.LastGlobalMuxerDts != nil {
-			delete(segState.LastGlobalMuxerDts, idx)
-		}
-		if segState.LastGlobalMuxerPts != nil {
-			delete(segState.LastGlobalMuxerPts, idx)
+		if !preserveGlobalFloor {
+			if segState.LastGlobalMuxerDts != nil {
+				delete(segState.LastGlobalMuxerDts, idx)
+			}
+			if segState.LastGlobalMuxerPts != nil {
+				delete(segState.LastGlobalMuxerPts, idx)
+			}
 		}
 		if segState.StreamMap != nil {
 			if out := segState.StreamMap[idx]; out != nil {

@@ -289,6 +289,21 @@ func closeActiveSegmentForVideoAudioLead(segState *hlswriter.SegmentState, sc *c
 	segState.PendingKeyPTS = 0
 }
 
+func logVideoAudioLead(segState *hlswriter.SegmentState, sc *config.StreamConfig, ptsSec float64) {
+	if segState == nil {
+		return
+	}
+	lead := ptsSec - segState.SegmentLastAudio
+	if lead < 0 {
+		lead = 0
+	}
+	uid := ""
+	if sc != nil {
+		uid = sc.StreamUID
+	}
+	logging.Debugf("HLS A/V lead observed (uid:%s): video leads audio by %.3fs", uid, lead)
+}
+
 func activeSegmentHasOutputStream(segState *hlswriter.SegmentState, s *StreamState) bool {
 	if segState == nil || s == nil || s.InputStream == nil || segState.Ctx == nil || segState.StreamMap == nil {
 		return false
@@ -311,7 +326,7 @@ func handleAudioRejoinForActiveVideoOnlySegment(
 	if segState.Ctx == nil || activeSegmentHasOutputStream(segState, s) {
 		return false
 	}
-	if !hasVideo || segState.SegmentVideoPkts == 0 || isAudioSyncSuppressed(segState, now) {
+	if !hasVideo || segState.SegmentVideoPkts == 0 {
 		return true
 	}
 	if !isMuxableAudioPacket(segState, s, pkt) {
@@ -324,7 +339,7 @@ func handleAudioRejoinForActiveVideoOnlySegment(
 	}
 	logging.Infof("HLS audio rejoin (uid:%s idx:%d): closing video-only segment before adding audio stream",
 		uid, s.InputStream.Index())
-	segState.SegmentEndedByAVSplit = true
+	segState.AudioSyncSuppressedUntil = time.Time{}
 	hlswriter.CloseCurrentSegment(segState, sc, 0)
 	segState.PendingDiscontinuity = true
 	segState.DiscontinuityResetDone = false
@@ -864,7 +879,6 @@ func writePacketToMuxer(pkt *astiav.Packet, s *StreamState, segState *hlswriter.
 	if duration := pktToWrite.Duration(); duration > 0 {
 		statEndSec += float64(duration) * tbNum / tbDen
 	}
-
 	if err := ctx.WriteInterleavedFrame(pktToWrite); err != nil {
 		now := time.Now()
 		segState.MuxWriteErrStreak++
@@ -961,6 +975,8 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 	if segState == nil || segState.PendingAudio == nil || segState.Ctx == nil {
 		return
 	}
+	retainedAudio := make(map[int][]*astiav.Packet)
+	retainedAudioTB := make(map[int]astiav.Rational)
 	for idx, list := range segState.PendingAudio {
 		ss := streams[idx]
 		if ss == nil || ss.CachedMediaType != astiav.MediaTypeAudio {
@@ -977,6 +993,24 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 				if pkt != nil {
 					pkt.Unref()
 					pkt.Free()
+				}
+			}
+			continue
+		}
+		if segState.StreamMap == nil {
+			retainedAudio[idx] = list
+			if segState.PendingAudioTB != nil {
+				if v, ok := segState.PendingAudioTB[idx]; ok {
+					retainedAudioTB[idx] = v
+				}
+			}
+			continue
+		}
+		if _, ok := segState.StreamMap[idx]; !ok {
+			retainedAudio[idx] = list
+			if segState.PendingAudioTB != nil {
+				if v, ok := segState.PendingAudioTB[idx]; ok {
+					retainedAudioTB[idx] = v
 				}
 			}
 			continue
@@ -1033,11 +1067,6 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 				pkt.Free()
 				continue
 			}
-			if audioAheadOfVideoTooFar(segState, ptsSec) {
-				pkt.Unref()
-				pkt.Free()
-				continue
-			}
 			if segState.LastPtsUnits == nil {
 				segState.LastPtsUnits = make(map[int]int64)
 			}
@@ -1050,6 +1079,11 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 			pkt.Unref()
 			pkt.Free()
 		}
+	}
+	if len(retainedAudio) > 0 {
+		segState.PendingAudio = retainedAudio
+		segState.PendingAudioTB = retainedAudioTB
+		return
 	}
 	segState.PendingAudio = nil
 	segState.PendingAudioTB = nil

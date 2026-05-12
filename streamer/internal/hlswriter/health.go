@@ -3,6 +3,7 @@ package hlswriter
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 	"videostream/internal/config"
 	"videostream/internal/logging"
@@ -130,6 +131,7 @@ func ForceCloseSegment(state *SegmentState, sc *config.StreamConfig, reason stri
 		return
 	}
 	defer resetSegmentTransitionRuntime(state)
+	emptyStall := state.BytesWritten == 0 && strings.Contains(reason, "segment stalled: no data")
 	uid := ""
 	if sc != nil {
 		uid = sc.StreamUID
@@ -200,6 +202,11 @@ func ForceCloseSegment(state *SegmentState, sc *config.StreamConfig, reason stri
 	state.LastTSCorrectionDiscontinuityAt = time.Time{}
 	MarkTimelineDiscontinuity(state)
 	state.PendingDiscontinuity = true
+	if emptyStall {
+		state.NeedInputReconnect = false
+		state.NeedInputReconnectInfo = ""
+		return
+	}
 	state.NeedInputReconnect = true
 	state.NeedInputReconnectInfo = fmt.Sprintf("forced segment close: %s", reason)
 }

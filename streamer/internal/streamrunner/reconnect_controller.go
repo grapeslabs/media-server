@@ -9,6 +9,7 @@ const (
 
 	reconnectBackoffBase    = 500 * time.Millisecond
 	reconnectBackoffMax     = time.Hour
+	reconnectHTTPBackoffMin = time.Second
 	reconnectHTTPBackoffMax = 30 * time.Second
 
 	reconnectTimeoutReconnectCooldown = 2 * time.Minute

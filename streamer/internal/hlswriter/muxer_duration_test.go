@@ -57,40 +57,6 @@ func TestUpdateWallclockVideoTimestampPreferenceNoDataDoesNothing(t *testing.T) 
 	}
 }
 
-func TestUpdateWallclockVideoTimestampPreferenceDropsDirtyRecoveryMismatch(t *testing.T) {
-	state := &SegmentState{
-		PendingDiscontinuity: true,
-	}
-	sc := &config.StreamConfig{StreamUID: "uid_wall_drop"}
-
-	now := time.Unix(40_000, 0)
-	start := now.Add(-22 * time.Second)
-
-	if !updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 11.0, 1024, start, now) {
-		t.Fatalf("dirty recovery mismatch must request segment drop")
-	}
-	if state.PreferWallclockVideoTS {
-		t.Fatalf("dirty recovery mismatch must not enable wall-clock salvage mode")
-	}
-}
-
-func TestUpdateWallclockVideoTimestampPreferenceDropsStrictRecoveryMismatchBelowLegacyRatio(t *testing.T) {
-	state := &SegmentState{
-		PostMismatchRecoveryGuard: true,
-	}
-	sc := &config.StreamConfig{StreamUID: "uid_wall_strict_drop"}
-
-	now := time.Unix(45_000, 0)
-	start := now.Add(-14 * time.Second)
-
-	if !updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 11.692, 1024, start, now) {
-		t.Fatalf("strict recovery mismatch must request segment drop below legacy 1.2 ratio threshold")
-	}
-	if state.PreferWallclockVideoTS {
-		t.Fatalf("strict recovery mismatch must not enable wall-clock salvage mode")
-	}
-}
-
 func TestDeriveSegmentDurationUsesNextStartForNormalRotation(t *testing.T) {
 	state := &SegmentState{
 		FirstPTS:         100,
@@ -157,7 +123,7 @@ func TestDeriveSegmentDurationUsesMuxSpanOverrideWhenNextStartTooShort(t *testin
 	}
 }
 
-func TestDeriveSegmentDurationUsesMuxSpanWhenNextStartHidesExtraMedia(t *testing.T) {
+func TestDeriveSegmentDurationKeepsNextStartWhenMuxSpanDriftIsModerate(t *testing.T) {
 	now := time.Unix(75_000, 0)
 	state := &SegmentState{
 		FirstPTS:          100,
@@ -173,18 +139,18 @@ func TestDeriveSegmentDurationUsesMuxSpanWhenNextStartHidesExtraMedia(t *testing
 	sc := &config.StreamConfig{SegmentDuration: 10}
 
 	got := deriveSegmentDuration(state, sc, 110.0, 4096, now)
-	if math.Abs(got.value-13.9) > 1e-6 {
-		t.Fatalf("duration = %.3f, want 13.900", got.value)
+	if math.Abs(got.value-10.0) > 1e-6 {
+		t.Fatalf("duration = %.3f, want 10.000", got.value)
 	}
-	if !strings.HasPrefix(got.source, "mux_span_override_") {
-		t.Fatalf("source = %q, want mux_span_override_*", got.source)
+	if got.source != "next_start_pts" {
+		t.Fatalf("source = %q, want next_start_pts", got.source)
 	}
-	if got.canSnapToTarget {
-		t.Fatalf("unexpected canSnapToTarget=true after mux-span override")
+	if !got.canSnapToTarget {
+		t.Fatalf("expected canSnapToTarget=true for next-start duration")
 	}
 }
 
-func TestDeriveSegmentDurationUsesMuxSpanWhenNextStartExtendsPastMedia(t *testing.T) {
+func TestDeriveSegmentDurationKeepsNextStartWhenItModeratelyExtendsPastMedia(t *testing.T) {
 	now := time.Unix(77_000, 0)
 	state := &SegmentState{
 		FirstPTS:          200,
@@ -200,14 +166,14 @@ func TestDeriveSegmentDurationUsesMuxSpanWhenNextStartExtendsPastMedia(t *testin
 	sc := &config.StreamConfig{SegmentDuration: 10}
 
 	got := deriveSegmentDuration(state, sc, 212.5, 4096, now)
-	if math.Abs(got.value-10.04) > 1e-6 {
-		t.Fatalf("duration = %.3f, want 10.040", got.value)
+	if math.Abs(got.value-12.5) > 1e-6 {
+		t.Fatalf("duration = %.3f, want 12.500", got.value)
 	}
-	if got.source != "mux_span_override_next_start_pts" {
-		t.Fatalf("source = %q, want mux_span_override_next_start_pts", got.source)
+	if got.source != "next_start_pts" {
+		t.Fatalf("source = %q, want next_start_pts", got.source)
 	}
-	if got.canSnapToTarget {
-		t.Fatalf("unexpected canSnapToTarget=true after factual mux-span override")
+	if !got.canSnapToTarget {
+		t.Fatalf("expected canSnapToTarget=true for next-start duration")
 	}
 }
 
@@ -235,7 +201,7 @@ func TestDeriveSegmentDurationKeepsVideoOnlyNearTargetSnapCandidate(t *testing.T
 	}
 }
 
-func TestDeriveSegmentDurationUsesMuxSpanForSmallFactualDrift(t *testing.T) {
+func TestDeriveSegmentDurationKeepsNextStartForSmallMuxDrift(t *testing.T) {
 	now := time.Unix(77_500, 0)
 	state := &SegmentState{
 		FirstPTS:          300,
@@ -251,14 +217,14 @@ func TestDeriveSegmentDurationUsesMuxSpanForSmallFactualDrift(t *testing.T) {
 	sc := &config.StreamConfig{SegmentDuration: 10}
 
 	got := deriveSegmentDuration(state, sc, 310.0, 4096, now)
-	if math.Abs(got.value-10.144) > 1e-6 {
-		t.Fatalf("duration = %.3f, want factual mux span 10.144", got.value)
+	if math.Abs(got.value-10.0) > 1e-6 {
+		t.Fatalf("duration = %.3f, want 10.000", got.value)
 	}
-	if got.source != "mux_span_override_next_start_pts" {
-		t.Fatalf("source = %q, want mux_span_override_next_start_pts", got.source)
+	if got.source != "next_start_pts" {
+		t.Fatalf("source = %q, want next_start_pts", got.source)
 	}
-	if got.canSnapToTarget {
-		t.Fatalf("unexpected canSnapToTarget=true after factual mux-span override")
+	if !got.canSnapToTarget {
+		t.Fatalf("expected canSnapToTarget=true for next-start duration")
 	}
 }
 

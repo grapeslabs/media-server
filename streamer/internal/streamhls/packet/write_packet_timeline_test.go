@@ -123,73 +123,6 @@ func TestNormalizeTimelineClampsLargeForwardJump(t *testing.T) {
 	}
 }
 
-func TestApplyWritePacketAVSyncPolicyKeepsMuxTimelineMonotonicOnValidDiscontinuity(t *testing.T) {
-	fc, streams := makeTestStreams(t, []testStreamDef{
-		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
-	})
-	defer fc.Free()
-
-	var video *StreamState
-	for _, ss := range streams {
-		video = ss
-	}
-	if video == nil {
-		t.Fatalf("video stream state not initialized")
-	}
-
-	idx := video.InputStream.Index()
-	segState := &hlswriter.SegmentState{
-		Timeline: map[int]*hlswriter.TimelineState{
-			idx: {
-				Init:         true,
-				TimeBaseNum:  1,
-				TimeBaseDen:  90000,
-				LastInPts:    900000,
-				LastOutPts:   900000,
-				LastOutDelta: 3600,
-			},
-		},
-	}
-
-	pkt := newPacketWithPayload(t, []byte{0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x20})
-	defer func() {
-		pkt.Unref()
-		pkt.Free()
-	}()
-	pkt.SetPts(450000)
-	pkt.SetDts(450000)
-
-	units, ptsSec, timingDiscontinuity, needDiscontinuity := applyWritePacketAVSyncPolicy(
-		pkt,
-		video,
-		segState,
-		&config.StreamConfig{StreamUID: "test", SegmentDuration: 10},
-		true,
-		true,
-		false,
-		1,
-		90000,
-		time.Now(),
-		false,
-	)
-
-	if !timingDiscontinuity {
-		t.Fatalf("expected timing discontinuity to be detected")
-	}
-	if !needDiscontinuity {
-		t.Fatalf("expected playlist discontinuity to be scheduled")
-	}
-	if units <= 900000 {
-		t.Fatalf("normalized units = %d, want > previous output 900000", units)
-	}
-	if pkt.Dts() != units || pkt.Pts() != units {
-		t.Fatalf("packet timestamps = pts:%d dts:%d, want normalized %d", pkt.Pts(), pkt.Dts(), units)
-	}
-	if ptsSec <= 10.0 {
-		t.Fatalf("ptsSec = %.3f, want monotonic continuation after 10s", ptsSec)
-	}
-}
-
 func TestExpectedDeltaForPacketVideoReturnsZeroWhenRateAndDurationMissing(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDHevc, timeBase: astiav.NewRational(1, 90000)},
@@ -418,7 +351,7 @@ func TestHasMuxableAudioInStreamsRespectsSuppressionWindow(t *testing.T) {
 	}
 }
 
-func TestBuildSegmentInputStreamsDropsSyncableAudioDuringSuppression(t *testing.T) {
+func TestBuildSegmentInputStreamsKeepsSyncableAudioDuringSuppression(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
 		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
@@ -453,15 +386,15 @@ func TestBuildSegmentInputStreamsDropsSyncableAudioDuringSuppression(t *testing.
 	if !hasVideo {
 		t.Fatalf("video stream must remain in segment input set")
 	}
-	if hasAAC {
-		t.Fatalf("aac audio must be temporarily excluded during suppression")
+	if !hasAAC {
+		t.Fatalf("aac audio must stay in segment inputs during suppression")
 	}
 	if hasPCM {
 		t.Fatalf("unsupported audio (pcm_alaw) must stay out of segment inputs")
 	}
 }
 
-func TestBuildSegmentInputStreamsDropsStaleSyncableAudio(t *testing.T) {
+func TestBuildSegmentInputStreamsKeepsStaleSyncableAudioCandidate(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
 		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
@@ -486,8 +419,8 @@ func TestBuildSegmentInputStreamsDropsStaleSyncableAudio(t *testing.T) {
 	}
 
 	inStreams := buildSegmentInputStreams(segState, streams, &config.StreamConfig{SegmentDuration: 10})
-	if _, ok := inStreams[audioIdx]; ok {
-		t.Fatalf("stale AAC stream must be excluded from new segment input set")
+	if _, ok := inStreams[audioIdx]; !ok {
+		t.Fatalf("stale AAC stream must remain available for audio rejoin")
 	}
 }
 

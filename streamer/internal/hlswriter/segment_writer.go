@@ -480,7 +480,7 @@ func shortDirtyRecoveryTailReason(state *SegmentState, segmentStart time.Time, n
 	if !state.LastTSCorrectionDiscontinuityAt.IsZero() && now.Sub(state.LastTSCorrectionDiscontinuityAt) <= corruptInputWindowLow {
 		return fmt.Sprintf("recent timestamp discontinuity %.3fs ago", now.Sub(state.LastTSCorrectionDiscontinuityAt).Seconds())
 	}
-	if state.SegmentEndedByAVSplit {
+	if state.SegmentEndedByAVSplit && state.SegmentVideoPkts > 0 && state.SegmentAudioPkts > 0 {
 		return "A/V split during short recovery tail"
 	}
 	if (state.SegmentTransitionAudioSwitch || state.SegmentTransitionRollback) &&
@@ -693,22 +693,10 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 			missingVideo := state.SegmentVideoPkts == 0
 			missingAudio := state.SegmentAudioPkts == 0
 			if missingVideo || missingAudio {
-				audioSuppressed := segmentAudioSuppressedAtPublish(state, state.SegmentStartTime)
-				videoOnlyRecovery := segmentCanEnterVideoOnlyRecovery(state, sc, state.SegmentStartTime, closeNow)
-				canPublishVideoOnly := missingAudio && !missingVideo &&
-					!strictRecoveryGuard &&
-					!videoOnlyFallbackBlocked &&
-					(!audioRequired || (!hasAudio && audioSuppressed))
+				canPublishVideoOnly := missingAudio && !missingVideo
 				if canPublishVideoOnly {
-					suppressFor := suppressAudioForVideoOnlyRecovery(state, sc, closeNow)
-					logging.Debugf("CloseCurrentSegment: audio missing, keeping video-only segment uid=%s path=%s video_pkts=%d audio_pkts=%d suppress_for=%s",
-						sc.StreamUID, state.TmpPath, state.SegmentVideoPkts, state.SegmentAudioPkts, suppressFor)
-				} else if missingAudio && !missingVideo && audioRequired && hasAudio && !strictRecoveryGuard && !videoOnlyFallbackBlocked && videoOnlyRecovery {
-					suppressFor := suppressAudioForVideoOnlyRecovery(state, sc, closeNow)
-					logging.Debugf("CloseCurrentSegment: dropping audio-declared recovery segment before video-only fallback uid=%s path=%s video_pkts=%d audio_pkts=%d suppress_for=%s",
-						sc.StreamUID, state.TmpPath, state.SegmentVideoPkts, state.SegmentAudioPkts, suppressFor)
-					discardCurrentSegment(state, sc, false, false, true, "audio-declared recovery segment before video-only fallback")
-					return
+					logging.Debugf("CloseCurrentSegment: audio missing, keeping video-only segment uid=%s path=%s video_pkts=%d audio_pkts=%d",
+						sc.StreamUID, state.TmpPath, state.SegmentVideoPkts, state.SegmentAudioPkts)
 				} else {
 					reason := fmt.Sprintf(
 						"invalid av segment (video_pkts=%d audio_pkts=%d audio_required=%t)",
@@ -741,13 +729,6 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 				endSkew := state.SegmentLastVideo - state.SegmentLastAudio
 				if endSkew < 0 {
 					endSkew = -endSkew
-				}
-				if startSkew > 0.75 || endSkew > segmentAVEndSkewDropLimit(sc) {
-					reason := fmt.Sprintf("invalid av skew segment (start=%.3fs end=%.3fs)", startSkew, endSkew)
-					markInvalidAVSegment(state, reason)
-					logInvalidAVDrop(state, sc, state.TmpPath, reason)
-					discardCurrentSegment(state, sc, false, false, true, reason)
-					return
 				}
 				if endSkew > 0.75 {
 					logging.Debugf("CloseCurrentSegment: publishing segment with bounded A/V end skew uid=%s path=%s start_skew=%.3fs end_skew=%.3fs dur=%.3fs",

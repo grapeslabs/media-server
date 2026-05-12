@@ -979,93 +979,6 @@ func TestCloseCurrentSegmentDropsAVSplitShortRecoveryTailLogsRemovalAtInfo(t *te
 	}
 }
 
-func TestCloseCurrentSegmentDropsAudioTailEndSkew(t *testing.T) {
-	sc := newLifecycleTestConfig(t, t.Name(), false)
-	state, _, _ := startLifecycleTestSegment(t, sc, true, 180.0)
-	tmpPath := state.TmpPath
-	writeLifecycleSegmentPayload(t, state)
-	seedSegmentForSuccessfulClose(state, 4.0, true)
-	state.SegmentFirstVideo = 180.0
-	state.SegmentLastVideo = 180.04
-	state.SegmentFirstAudio = 180.04
-	state.SegmentLastAudio = 182.04
-	state.LastPTS = 182.04
-
-	CloseCurrentSegment(state, sc, 0)
-
-	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
-		t.Fatalf("audio-tail-skewed segment must remove temp file, err=%v", err)
-	}
-	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
-		t.Fatalf("audio-tail-skewed segment must not publish final file, err=%v", err)
-	}
-	if state.CompletedSegments != 0 {
-		t.Fatalf("CompletedSegments = %d, want 0 after audio-tail skew drop", state.CompletedSegments)
-	}
-
-	entries := loadArchiveEntries(t, state, sc)
-	if len(entries) != 0 {
-		t.Fatalf("archive entries = %d, want 0 after audio-tail skew drop", len(entries))
-	}
-}
-
-func TestCloseCurrentSegmentDropsVideoOnlySegmentWhenAudioExpectationRequired(t *testing.T) {
-	sc := newLifecycleTestConfig(t, t.Name(), true)
-	state, _, audioInputIdx := startLifecycleTestSegment(t, sc, true, 48.0)
-	tmpPath := state.TmpPath
-	writeLifecycleSegmentPayload(t, state)
-	seedSegmentForSuccessfulClose(state, 4.0, false)
-	state.SegmentAudioExpectation = map[int]SegmentAudioExpectation{
-		audioInputIdx: SegmentAudioExpectationRequired,
-	}
-
-	CloseCurrentSegment(state, sc, 52.0)
-
-	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
-		t.Fatalf("dropped required-audio segment must remove temp file, err=%v", err)
-	}
-	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
-		t.Fatalf("dropped required-audio segment must not publish final file, err=%v", err)
-	}
-	if !state.PendingDiscontinuity {
-		t.Fatalf("dropping required-audio video-only segment must arm discontinuity")
-	}
-	if state.NeedInputReconnect || state.NeedInputReconnectInfo != "" {
-		t.Fatalf("required-audio drop must stay soft, got reconnect=%t info=%q", state.NeedInputReconnect, state.NeedInputReconnectInfo)
-	}
-}
-
-func TestCloseCurrentSegmentDropsAudioDeclaredRecoveryBeforeVideoOnlyFallback(t *testing.T) {
-	sc := newLifecycleTestConfig(t, t.Name(), true)
-	state, _, audioInputIdx := startLifecycleTestSegment(t, sc, true, 68.0)
-	tmpPath := state.TmpPath
-	writeLifecycleSegmentPayload(t, state)
-	seedSegmentForSuccessfulClose(state, 4.0, false)
-	state.PendingDiscontinuity = true
-	state.SegmentAudioExpectation = map[int]SegmentAudioExpectation{
-		audioInputIdx: SegmentAudioExpectationRequired,
-	}
-
-	CloseCurrentSegment(state, sc, 72.0)
-
-	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
-		t.Fatalf("audio-declared recovery segment must remove temp file, err=%v", err)
-	}
-	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
-		t.Fatalf("audio-declared recovery segment must not publish final file, err=%v", err)
-	}
-	if !state.PendingDiscontinuity {
-		t.Fatalf("dropping audio-declared recovery segment must keep discontinuity armed")
-	}
-	if state.AudioSyncSuppressedUntil.IsZero() || !state.AudioSyncSuppressedUntil.After(time.Now()) {
-		t.Fatalf("dropping audio-declared recovery segment must suppress audio for next segment, got %s",
-			state.AudioSyncSuppressedUntil.Format(time.RFC3339Nano))
-	}
-	if state.CompletedSegments != 0 {
-		t.Fatalf("CompletedSegments = %d, want 0 before video-only fallback segment", state.CompletedSegments)
-	}
-}
-
 func TestCloseCurrentSegmentKeepsSuppressedRequiredAudioVideoOnlySegment(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), true)
 	state, _, _ := startLifecycleTestSegment(t, sc, false, 76.0)
@@ -1095,35 +1008,6 @@ func TestCloseCurrentSegmentKeepsSuppressedRequiredAudioVideoOnlySegment(t *test
 	}
 }
 
-func TestCloseCurrentSegmentDropsVideoOnlySegmentWhenPostMismatchRecoveryGuardActive(t *testing.T) {
-	sc := newLifecycleTestConfig(t, t.Name(), true)
-	state, _, _ := startLifecycleTestSegment(t, sc, false, 58.0)
-	tmpPath := state.TmpPath
-	writeLifecycleSegmentPayload(t, state)
-	seedSegmentForSuccessfulClose(state, 4.0, false)
-	state.PostMismatchRecoveryGuard = true
-
-	CloseCurrentSegment(state, sc, 62.0)
-
-	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
-		t.Fatalf("dropped strict-recovery video-only segment must remove temp file, err=%v", err)
-	}
-	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
-		t.Fatalf("dropped strict-recovery video-only segment must not publish final file, err=%v", err)
-	}
-	if !state.PendingDiscontinuity {
-		t.Fatalf("dropping strict-recovery video-only segment must arm discontinuity")
-	}
-	if state.CompletedSegments != 0 {
-		t.Fatalf("CompletedSegments = %d, want 0 after strict-recovery drop", state.CompletedSegments)
-	}
-
-	entries := loadArchiveEntries(t, state, sc)
-	if len(entries) != 0 {
-		t.Fatalf("archive entries = %d, want 0 after strict-recovery drop", len(entries))
-	}
-}
-
 func TestCloseCurrentSegmentKeepsVideoOnlySegmentWhenAudioExpectationOptional(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), true)
 	state, _, audioInputIdx := startLifecycleTestSegment(t, sc, true, 60.0)
@@ -1148,42 +1032,6 @@ func TestCloseCurrentSegmentKeepsVideoOnlySegmentWhenAudioExpectationOptional(t 
 	}
 	if state.NeedInputReconnect || state.NeedInputReconnectInfo != "" {
 		t.Fatalf("optional-audio video-only segment must not request reconnect, got reconnect=%t info=%q", state.NeedInputReconnect, state.NeedInputReconnectInfo)
-	}
-}
-
-func TestCloseCurrentSegmentDropsDirtyRecoveryWallclockMismatch(t *testing.T) {
-	sc := newLifecycleTestConfig(t, t.Name(), true)
-	state, _, _ := startLifecycleTestSegment(t, sc, true, 170.633333)
-	tmpPath := state.TmpPath
-	writeLifecycleSegmentPayload(t, state)
-	seedSegmentForSuccessfulClose(state, 11.855, true)
-	state.PendingDiscontinuity = true
-	state.SegmentStartTime = time.Now().Add(-22 * time.Second)
-	state.FirstPTS = 170.633333
-	state.LastPTS = 182.488333
-	state.StartPTS = state.FirstPTS
-
-	CloseCurrentSegment(state, sc, 0)
-
-	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
-		t.Fatalf("dirty recovery wall-clock mismatch must remove temp file, err=%v", err)
-	}
-	if _, err := os.Stat(strings.TrimSuffix(tmpPath, tmpSuffix)); !os.IsNotExist(err) {
-		t.Fatalf("dirty recovery wall-clock mismatch must not publish final file, err=%v", err)
-	}
-	if !state.PendingDiscontinuity {
-		t.Fatalf("dirty recovery wall-clock drop must keep discontinuity armed")
-	}
-	if state.CompletedSegments != 0 {
-		t.Fatalf("CompletedSegments = %d, want 0 after dirty recovery wall-clock drop", state.CompletedSegments)
-	}
-	if state.PreferWallclockVideoTS {
-		t.Fatalf("dirty recovery wall-clock drop must not enable wall-clock salvage mode")
-	}
-
-	entries := loadArchiveEntries(t, state, sc)
-	if len(entries) != 0 {
-		t.Fatalf("archive entries = %d, want 0 after dirty recovery wall-clock drop", len(entries))
 	}
 }
 
@@ -1344,7 +1192,7 @@ func TestNormalizeArchiveObservedStartPrefersSegmentStart(t *testing.T) {
 	}
 }
 
-func TestResolveStableArchiveIntervalClampsRollbackToPreviousEnd(t *testing.T) {
+func TestResolveStableArchiveIntervalKeepsObservedStart(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), false)
 	idx, err := archiveindex.Acquire(sc.OutputDir)
 	if err != nil {
@@ -1373,12 +1221,12 @@ func TestResolveStableArchiveIntervalClampsRollbackToPreviousEnd(t *testing.T) {
 	observedStart := prevEnd.Add(-6 * time.Second)
 	gotStart, gotEnd, gapApplied := resolveStableArchiveInterval(idx, &SegmentState{}, observedStart, 4000)
 	if gapApplied {
-		t.Fatalf("gapApplied = true, want false for rollback clamp")
+		t.Fatalf("gapApplied = true, want false for observed archive interval")
 	}
-	if !gotStart.Equal(prevEnd) {
-		t.Fatalf("start = %s, want previous end %s", gotStart.Format(time.RFC3339Nano), prevEnd.Format(time.RFC3339Nano))
+	if !gotStart.Equal(observedStart) {
+		t.Fatalf("start = %s, want observed start %s", gotStart.Format(time.RFC3339Nano), observedStart.Format(time.RFC3339Nano))
 	}
-	if wantEnd := prevEnd.Add(4 * time.Second); !gotEnd.Equal(wantEnd) {
+	if wantEnd := observedStart.Add(4 * time.Second); !gotEnd.Equal(wantEnd) {
 		t.Fatalf("end = %s, want %s", gotEnd.Format(time.RFC3339Nano), wantEnd.Format(time.RFC3339Nano))
 	}
 }

@@ -73,6 +73,31 @@ func (rs *reconnectSupervisor) readCompletedSegments() int64 {
 	return rs.r.SegState.CompletedSegments
 }
 
+func (rs *reconnectSupervisor) readRecoverySignals() (completed int64, inStartupRecovery bool, activeSegmentProgress bool) {
+	if rs == nil || rs.r == nil {
+		return
+	}
+	rs.r.HLSWriteMu.Lock()
+	defer rs.r.HLSWriteMu.Unlock()
+	if rs.r.SegState == nil {
+		return
+	}
+	state := rs.r.SegState
+	completed = state.CompletedSegments
+	inStartupRecovery = state.PendingDiscontinuity ||
+		state.WaitingForAudioSync ||
+		state.WaitingForKeyframe ||
+		!state.StartupWaitSince.IsZero() ||
+		!state.WaitingKeyframeSince.IsZero()
+	activeSegmentProgress = state.Ctx != nil ||
+		!state.SegmentStartTime.IsZero() ||
+		!state.LastWriteTime.IsZero() ||
+		state.BytesWritten > 0 ||
+		state.SegmentVideoPkts > 0 ||
+		state.SegmentAudioPkts > 0
+	return
+}
+
 func (rs *reconnectSupervisor) applyHardReconnectReset() {
 	if rs == nil || rs.r == nil {
 		return
@@ -100,7 +125,7 @@ func (rs *reconnectSupervisor) observeRecoveryProgress(now time.Time) {
 	if rs == nil || !rs.trackRecoveryProgress {
 		return
 	}
-	completed := rs.readCompletedSegments()
+	completed, inStartupRecovery, activeSegmentProgress := rs.readRecoverySignals()
 	if completed < rs.lastCompletedSegments {
 		rs.lastCompletedSegments = completed
 	}
@@ -119,6 +144,9 @@ func (rs *reconnectSupervisor) observeRecoveryProgress(now time.Time) {
 		}
 	}
 	if rs.awaitingRecovery && !rs.recoveryDeadline.IsZero() && now.After(rs.recoveryDeadline) {
+		if inStartupRecovery || activeSegmentProgress {
+			return
+		}
 		reason := fmt.Sprintf("no completed segment for %.0fs after reconnect attempt=%d", rs.recoveryProgressTimeout.Seconds(), rs.recoveryAttempts)
 		if rs.reconnectCtl.shouldHardReconnect() {
 			rs.r.RequestInputReconnectHard(reason)

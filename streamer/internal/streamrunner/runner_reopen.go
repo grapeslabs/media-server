@@ -61,6 +61,7 @@ func (r *StreamRunner) reopenInput(inputPacer *inputPacer, sanitizedInputURL str
 		}
 	}
 	for _, ss := range newStreams {
+		sanitizeVideoStreamStateMetadata(ss, r.SC.StreamUID, previousInputProfile)
 		if err := initBSF(ss); err != nil {
 			for _, s := range newStreams {
 				s.Close()

@@ -270,7 +270,6 @@ func runtimeAudioExpectationForStream(segState *hlswriter.SegmentState, ss *Stre
 func buildSegmentInputStreams(segState *hlswriter.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig) map[int]*astiav.Stream {
 	inStreams := make(map[int]*astiav.Stream, len(streams))
 	now := time.Now()
-	suppressAudio := isAudioSyncSuppressed(segState, now)
 	for idx, ss := range streams {
 		if ss == nil || ss.InputStream == nil {
 			continue
@@ -308,18 +307,6 @@ func buildSegmentInputStreams(segState *hlswriter.SegmentState, streams map[int]
 			}
 			expectation := runtimeAudioExpectationForStream(segState, ss, now, sc)
 			setSegmentAudioExpectation(segState, idx, expectation)
-			if suppressAudio {
-				continue
-			}
-			if expectation != hlswriter.SegmentAudioExpectationRequired {
-				if segState != nil {
-					until := now.Add(audioSyncSuppressionDuration(sc))
-					if until.After(segState.AudioSyncSuppressedUntil) {
-						segState.AudioSyncSuppressedUntil = until
-					}
-				}
-				continue
-			}
 		}
 		inStreams[idx] = ss.InputStream
 	}

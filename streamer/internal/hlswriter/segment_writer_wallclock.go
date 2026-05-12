@@ -71,11 +71,6 @@ func updateWallclockVideoTimestampPreference(state *SegmentState, sc *config.Str
 		mismatch = true
 	}
 	if mismatch {
-		if shouldDropWallclockMismatchDuringRecovery(state, segmentStart) {
-			logging.Debugf("CloseCurrentSegment: dropping wall-clock-salvaged recovery segment uid=%s path=%s pts_dur=%.3f wall_dur=%.3f",
-				uid, path, dur, wallDur)
-			return true
-		}
 		logging.Debugf("CloseCurrentSegment: wall-clock/media duration mismatch uid=%s path=%s pts_dur=%.3f wall_dur=%.3f",
 			uid, path, dur, wallDur)
 		return false

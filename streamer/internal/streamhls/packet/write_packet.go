@@ -265,16 +265,10 @@ afterAudioCodecProbe:
 	if !isVideo && segState != nil && segState.Ctx != nil && hasSegmentStartPTS(segState) && pts < segState.StartPTS-1e-3 {
 		return nil
 	}
-	if !isVideo && segState != nil && segState.Ctx != nil && hasVideo &&
-		segState.SegmentVideoPkts > 0 &&
-		audioAheadOfVideoTooFar(segState, pts) {
-		return nil
-	}
 	if isVideo && segState != nil && segState.Ctx != nil && hasAudio &&
 		segState.SegmentAudioPkts > 0 &&
 		videoAheadOfAudioTooFar(segState, pts) {
-		closeActiveSegmentForVideoAudioLead(segState, sc, pts, s, pkt)
-		return nil
+		logVideoAudioLead(segState, sc, pts)
 	}
 	if segState != nil && !isCorrupt {
 		if isVideo {

@@ -14,8 +14,6 @@ import (
 	"videostream/internal/logging"
 )
 
-const archiveReconnectGapMin = time.Second
-
 func normalizeArchiveObservedStart(segmentStart time.Time, fallback time.Time, durationMS int64) time.Time {
 	if durationMS <= 0 {
 		durationMS = 1
@@ -35,31 +33,14 @@ func resolveStableArchiveInterval(
 	observedStart time.Time,
 	durationMS int64,
 ) (start time.Time, end time.Time, gapApplied bool) {
+	_ = idx
+	_ = state
 	if durationMS <= 0 {
 		durationMS = 1
 	}
 	start = observedStart.UTC()
 	if start.IsZero() {
 		start = time.Now().UTC()
-	}
-
-	if idx != nil {
-		latest, err := idx.QueryLatestSegments(context.Background(), 1)
-		if err != nil {
-			logging.Warnf("archive.index.timeline_query_err: err=%v", err)
-		} else if len(latest) > 0 {
-			prevEnd := latest[len(latest)-1].EndTime.UTC()
-			delta := observedStart.Sub(prevEnd)
-			switch {
-			case delta >= archiveReconnectGapMin:
-				start = observedStart.UTC()
-				gapApplied = true
-			case delta <= -archiveReconnectGapMin:
-				start = prevEnd
-			default:
-				start = prevEnd
-			}
-		}
 	}
 
 	end = start.Add(time.Duration(durationMS) * time.Millisecond)

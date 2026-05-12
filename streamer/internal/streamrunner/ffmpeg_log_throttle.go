@@ -53,6 +53,8 @@ func ffmpegLogDecision(streamUID string, sourceLabel string, msg string) bool {
 		key = "h264_reference_count_overflow"
 	} else if strings.Contains(ml, "connection timed out") {
 		key = "transport_connection_timed_out"
+	} else if strings.Contains(ml, "connection refused") {
+		key = "transport_connection_refused"
 	}
 	if key != "" {
 		scopeKey := strings.TrimSpace(streamUID)

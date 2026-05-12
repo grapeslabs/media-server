@@ -125,13 +125,6 @@ func applyWritePacketAVSyncPolicy(
 			base = tl.LastInPts + step
 		}
 	} else if gap, inDelta, limit := detectTimingDiscontinuity(tl, base, expectedDelta, num, den, !isVideo); gap {
-		timingDiscontinuity = true
-		if tl != nil {
-			tl.DiscActive = true
-			tl.DiscClearCount = 0
-			tl.DiscActivatedAt = now
-			tl.DiscStablePackets = 0
-		}
 		if tl != nil && tl.Init && !validSourceTimestamp {
 			base = tl.LastInPts + step
 		}
@@ -141,19 +134,8 @@ func applyWritePacketAVSyncPolicy(
 		if sc != nil {
 			uid = sc.StreamUID
 		}
-		logging.Warnf("HLS timing discontinuity detected (uid:%s idx:%d media:%v delta=%.3fs limit=%.3fs)",
+		logging.Debugf("HLS input timestamp gap normalized (uid:%s idx:%d media:%v delta=%.3fs limit=%.3fs)",
 			uid, s.InputStream.Index(), s.CachedMediaType, deltaSec, limitSec)
-		absDelta := inDelta
-		if absDelta < 0 {
-			absDelta = -absDelta
-		}
-		majorLimit := limit * 8
-		if majorLimit <= 0 {
-			majorLimit = limit
-		}
-		if (validSourceTimestamp || absDelta > majorLimit) && (isVideo || !hasVideo) {
-			updatedNeedDiscontinuity = true
-		}
 	}
 	if !isVideo && segState.SegmentTransitionAudioSwitch && timingDiscontinuity {
 		segState.SegmentAudioTimingDiscontinuity = true

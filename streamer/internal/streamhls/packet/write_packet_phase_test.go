@@ -148,8 +148,8 @@ func TestHandleWritePacketStartupPhaseIgnoresAudioWhileSuppressed(t *testing.T) 
 	if !handled {
 		t.Fatalf("expected audio packet to be handled during suppression window")
 	}
-	if segState.PendingAudio != nil {
-		t.Fatalf("suppressed audio must not be buffered for immediate segment restart")
+	if segState.PendingAudio == nil || len(segState.PendingAudio[audioIdx]) != 1 {
+		t.Fatalf("suppressed audio must be buffered so it can rejoin the next segment")
 	}
 	if segState.AudioSyncSuppressedUntil.IsZero() || !segState.AudioSyncSuppressedUntil.After(time.Now()) {
 		t.Fatalf("audio suppression window must remain active")
@@ -345,70 +345,6 @@ func TestHandleWritePacketDiscontinuityTransitionPolicyNoopWithoutNeed(t *testin
 	}
 	if segState.PendingDiscontinuity {
 		t.Fatalf("pending discontinuity must remain false")
-	}
-}
-
-func TestApplyWritePacketAVSyncPolicyRaisesNeedDiscontinuityOnLargeGap(t *testing.T) {
-	fc, streams := makeTestStreams(t, []testStreamDef{
-		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
-	})
-	defer fc.Free()
-
-	videoIdx := -1
-	for idx, ss := range streams {
-		if ss != nil && ss.CachedMediaType == astiav.MediaTypeVideo {
-			videoIdx = idx
-			break
-		}
-	}
-	if videoIdx < 0 {
-		t.Fatalf("video stream not found")
-	}
-
-	segState := &hlswriter.SegmentState{
-		Timeline: map[int]*hlswriter.TimelineState{
-			videoIdx: {
-				Init:         true,
-				TimeBaseNum:  1,
-				TimeBaseDen:  90000,
-				LastInPts:    90000,
-				LastOutPts:   90000,
-				LastOutDelta: 9000,
-			},
-		},
-	}
-
-	pkt := newPacketWithPayload(t, []byte{
-		0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F,
-		0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
-		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
-	})
-	pkt.SetPts(9000000)
-	pkt.SetDts(9000000)
-	pkt.SetDuration(9000)
-	defer func() {
-		pkt.Unref()
-		pkt.Free()
-	}()
-
-	_, _, timingDiscontinuity, needDiscontinuity := applyWritePacketAVSyncPolicy(
-		pkt,
-		streams[videoIdx],
-		segState,
-		&config.StreamConfig{StreamUID: "uid_avsync_gap"},
-		true,
-		true,
-		false,
-		1,
-		90000,
-		time.Now(),
-		false,
-	)
-	if !timingDiscontinuity {
-		t.Fatalf("expected timing discontinuity on large timeline gap")
-	}
-	if !needDiscontinuity {
-		t.Fatalf("expected discontinuity request to be raised on major video gap")
 	}
 }
 

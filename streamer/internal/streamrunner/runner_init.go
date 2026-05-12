@@ -30,6 +30,56 @@ const (
 	rtspPacketQueueCapacity = 480
 )
 
+func previousVideoTrackForStream(previous inputProfileSnapshot, index int, codec astiav.CodecID) (inputProfileTrack, bool) {
+	for _, track := range previous.VideoTracks {
+		if track.Index == index && track.CodecID == codec {
+			return track, true
+		}
+	}
+	for _, track := range previous.VideoTracks {
+		if track.CodecID == codec {
+			return track, true
+		}
+	}
+	return inputProfileTrack{}, false
+}
+
+func sanitizeVideoStreamStateMetadata(ss *StreamState, uid string, previous inputProfileSnapshot) {
+	if ss == nil || ss.InputStream == nil || ss.InputStream.CodecParameters() == nil {
+		return
+	}
+	cp := ss.InputStream.CodecParameters()
+	if cp.MediaType() != astiav.MediaTypeVideo {
+		return
+	}
+
+	fr := ss.InputStream.AvgFrameRate()
+	fps := float64(fr.Num()) / float64(fr.Den())
+	if fps > 999 || fps <= 0 || math.IsNaN(fps) || math.IsInf(fps, 0) {
+		logging.Debugf("fixing insane fps %.2f to 30 (uid:%s idx:%d)", fps, uid, ss.InputStream.Index())
+		ss.InputStream.SetAvgFrameRate(astiav.NewRational(30, 1))
+		ss.InputStream.SetRFrameRate(astiav.NewRational(30, 1))
+		ss.FrameRateSanitized = true
+	}
+
+	if cp.Width() > 0 && cp.Height() > 0 {
+		return
+	}
+	prev, ok := previousVideoTrackForStream(previous, ss.InputStream.Index(), cp.CodecID())
+	if !ok || prev.Width <= 0 || prev.Height <= 0 {
+		return
+	}
+	logging.Debugf(
+		"retaining known video geometry on reopen (uid:%s idx:%d): %dx%d",
+		uid,
+		ss.InputStream.Index(),
+		prev.Width,
+		prev.Height,
+	)
+	cp.SetWidth(prev.Width)
+	cp.SetHeight(prev.Height)
+}
+
 var ffmpegLogCallbackOnce sync.Once
 
 func ensureFFmpegLogCallbackInstalled() {
@@ -251,16 +301,7 @@ func initStream(sc *config.StreamConfig, server *gortsplib.Server, handler *rtsp
 	}
 
 	for _, ss := range streams {
-		if ss.InputStream.CodecParameters().MediaType() == astiav.MediaTypeVideo {
-			fr := ss.InputStream.AvgFrameRate()
-			fps := float64(fr.Num()) / float64(fr.Den())
-			if fps > 999 || fps <= 0 || math.IsNaN(fps) || math.IsInf(fps, 0) {
-				logging.Debugf("fixing insane fps %.2f to 30 (uid:%s idx:%d)", fps, sc.StreamUID, ss.InputStream.Index())
-				ss.InputStream.SetAvgFrameRate(astiav.NewRational(30, 1))
-				ss.InputStream.SetRFrameRate(astiav.NewRational(30, 1))
-				ss.FrameRateSanitized = true
-			}
-		}
+		sanitizeVideoStreamStateMetadata(ss, sc.StreamUID, inputProfileSnapshot{})
 		if err := initBSF(ss); err != nil {
 			runtimeContainer.closeInput(ifc)
 			logging.Errorf("initStream failed (uid:%s): init bsf: %v", streamUID, err)

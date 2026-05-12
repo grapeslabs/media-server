@@ -970,8 +970,8 @@ func TestBuildSegmentInputStreamsSetsRuntimeAudioExpectation(t *testing.T) {
 	sc := &config.StreamConfig{SegmentDuration: 10}
 
 	inStreams := buildSegmentInputStreams(segState, streams, sc)
-	if _, ok := inStreams[audioIdx]; ok {
-		t.Fatalf("audio stream must stay out of segment inputs until runtime sees real audio")
+	if _, ok := inStreams[audioIdx]; !ok {
+		t.Fatalf("audio stream must stay available for runtime audio rejoin")
 	}
 	if got := segState.SegmentAudioExpectation[audioIdx]; got != hlswriter.SegmentAudioExpectationOptional {
 		t.Fatalf("audio expectation = %v, want optional without recent packets", got)
@@ -1019,8 +1019,8 @@ func TestBuildSegmentInputStreamsKeepsRequiredAudioStickyDuringSuppressedRecover
 	sc := &config.StreamConfig{SegmentDuration: 10}
 
 	inStreams := buildSegmentInputStreams(segState, streams, sc)
-	if _, ok := inStreams[audioIdx]; ok {
-		t.Fatalf("audio stream must stay out of segment inputs while sync suppression is active")
+	if _, ok := inStreams[audioIdx]; !ok {
+		t.Fatalf("audio stream must remain in segment inputs while sync suppression is active")
 	}
 	if got := segState.SegmentAudioExpectation[audioIdx]; got != hlswriter.SegmentAudioExpectationRequired {
 		t.Fatalf("audio expectation = %v, want required for suppressed dirty recovery with recent real audio", got)
@@ -1056,8 +1056,8 @@ func TestBuildSegmentInputStreamsKeepsRequiredAudioAfterMismatchRecoveryGuard(t 
 	sc := &config.StreamConfig{SegmentDuration: 10}
 
 	inStreams := buildSegmentInputStreams(segState, streams, sc)
-	if _, ok := inStreams[audioIdx]; ok {
-		t.Fatalf("audio stream must stay out of segment inputs while sync suppression is active")
+	if _, ok := inStreams[audioIdx]; !ok {
+		t.Fatalf("audio stream must remain in segment inputs while sync suppression is active")
 	}
 	if got := segState.SegmentAudioExpectation[audioIdx]; got != hlswriter.SegmentAudioExpectationRequired {
 		t.Fatalf("audio expectation = %v, want required for post-mismatch recovery guard", got)

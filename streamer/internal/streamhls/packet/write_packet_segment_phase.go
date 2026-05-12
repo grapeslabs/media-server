@@ -83,14 +83,17 @@ func handleWritePacketSegmentLifecycleAndWrite(
 	if !segState.RotationReq && sc != nil && isVideo && pts-segState.StartPTS >= float64(sc.SegmentDuration) {
 		segState.RotationReq = true
 	}
-
 	if segState.RotationReq {
 		if isVideo && !isKey {
 			maybeReconnectOnKeyframeTimeout(r, segState, sc)
+			writePacketToMuxer(pkt, s, segState, sc, isVideo)
+			if segState.PendingAudio != nil {
+				flushPendingAudio(segState, streams, sc)
+			}
 			return nil
 		}
 		if hasVideo && !isVideo {
-			bufferPendingAudio(segState, s, pkt)
+			writePacketToMuxer(pkt, s, segState, sc, isVideo)
 			return nil
 		}
 	}
@@ -100,10 +103,6 @@ func handleWritePacketSegmentLifecycleAndWrite(
 
 		if newStart > segState.StartPTS {
 			hlswriter.CloseCurrentSegment(segState, sc, newStart)
-			if shouldDeferImmediateSegmentRestart(segState) {
-				segState.RotationReq = false
-				return nil
-			}
 
 			inStreams := buildSegmentInputStreams(segState, streams, sc)
 			if len(inStreams) == 0 {
@@ -122,6 +121,7 @@ func handleWritePacketSegmentLifecycleAndWrite(
 			segState.WaitingKeyframeSince = time.Time{}
 			segState.PendingKeyPTS = 0
 
+			resetAudioTimelineStatePreservingGlobalFloor(segState, streams)
 			if err := hlswriter.StartNewSegment(newStart, inStreams, sc, segState); err != nil {
 				segState.StartPTS = newStart
 				segState.HasStartPTS = true

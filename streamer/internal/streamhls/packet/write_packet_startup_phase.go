@@ -25,9 +25,6 @@ func handleWritePacketStartupPhase(
 ) (handled bool, updatedHasAudio bool, forceStartup bool, startupWaited time.Duration) {
 	forceStartup = false
 	startupWaited = time.Duration(0)
-	if !isVideo && hasVideo && isAudioSyncSuppressed(segState, now) {
-		return true, hasAudio, forceStartup, startupWaited
-	}
 	if !isVideo && !isCorrupt && !isMuxableAudioPacket(segState, s, pkt) {
 		if hasVideo && (segState.WaitingForAudioSync || segState.WaitingForKeyframe || segState.Ctx == nil) {
 			bufferPendingAudio(segState, s, pkt)

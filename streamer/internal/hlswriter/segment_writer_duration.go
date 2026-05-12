@@ -1,6 +1,7 @@
 package hlswriter
 
 import (
+	"math"
 	"time"
 
 	"videostream/internal/config"
@@ -145,14 +146,11 @@ func deriveSegmentDuration(state *SegmentState, sc *config.StreamConfig, nextSta
 
 	if decision.muxSpan > segmentPtsEpsilon &&
 		decision.value > segmentPtsEpsilon {
-		diff := decision.muxSpan - decision.value
-		nearVideoOnlyTarget := segmentDurationNearVideoOnlyTarget(state, targetDur, decision.value, decision.muxSpan)
-		if diff > segmentPtsEpsilon && !nearVideoOnlyTarget {
-			prevSource := decision.source
-			decision.value = decision.muxSpan
-			decision.source = "mux_span_override_" + prevSource
-			decision.canSnapToTarget = false
-		} else if -diff > segmentPtsEpsilon && !nearVideoOnlyTarget {
+		ratio := decision.value / decision.muxSpan
+		if ratio < 1 {
+			ratio = 1 / ratio
+		}
+		if ratio >= 1.5 && math.Abs(decision.value-decision.muxSpan) >= 1.0 {
 			prevSource := decision.source
 			decision.value = decision.muxSpan
 			decision.source = "mux_span_override_" + prevSource
