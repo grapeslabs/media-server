@@ -205,8 +205,12 @@ func ForceCloseSegment(state *SegmentState, sc *config.StreamConfig, reason stri
 	if emptyStall {
 		state.NeedInputReconnect = false
 		state.NeedInputReconnectInfo = ""
+		state.NeedInputHardReconnect = false
+		state.NeedInputHardReconnectInfo = ""
 		return
 	}
 	state.NeedInputReconnect = true
 	state.NeedInputReconnectInfo = fmt.Sprintf("forced segment close: %s", reason)
+	state.NeedInputHardReconnect = false
+	state.NeedInputHardReconnectInfo = ""
 }

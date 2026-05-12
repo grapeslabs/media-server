@@ -75,6 +75,7 @@ func RunWriter(host WriterHost) {
 			}
 
 			reconnectReason := ""
+			hardReconnectReason := ""
 			host.LockHLSWrite()
 			if pg.Gen != host.GenerationValue() {
 				host.UnlockHLSWrite()
@@ -91,7 +92,24 @@ func RunWriter(host WriterHost) {
 			}
 			_ = streamhls.WritePacketLocked(pg.Pkt, s, NewRuntime(host))
 			host.UpdateWriterProgressNs(time.Now().UnixNano())
-			if segState.NeedInputReconnect {
+			if segState.NeedInputHardReconnect {
+				hardReconnectReason = strings.TrimSpace(segState.NeedInputHardReconnectInfo)
+				if hardReconnectReason == "" {
+					hardReconnectReason = "unrecoverable HLS segment transition"
+				}
+				segState.NeedInputHardReconnect = false
+				segState.NeedInputHardReconnectInfo = ""
+				segState.NeedInputReconnect = false
+				segState.NeedInputReconnectInfo = ""
+				segState.InvalidAVDropStreak = 0
+				segState.LastInvalidAVDrop = time.Time{}
+				segState.LastInvalidAVDropLog = time.Time{}
+				segState.CorruptInputStreak = 0
+				segState.LastCorruptInputAt = time.Time{}
+				segState.LastCorruptInputLog = time.Time{}
+				segState.LastCorruptInputMedia = 0
+				segState.LastCorruptInputStream = 0
+			} else if segState.NeedInputReconnect {
 				reconnectReason = strings.TrimSpace(segState.NeedInputReconnectInfo)
 				if reconnectReason == "" {
 					reconnectReason = "repeated invalid A/V segments"
@@ -109,7 +127,9 @@ func RunWriter(host WriterHost) {
 			}
 			host.UnlockHLSWrite()
 
-			if reconnectReason != "" {
+			if hardReconnectReason != "" {
+				host.RequestInputReconnectHard(hardReconnectReason)
+			} else if reconnectReason != "" {
 				host.RequestInputReconnect(reconnectReason)
 			}
 

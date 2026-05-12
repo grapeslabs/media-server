@@ -600,6 +600,11 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 			strings.Contains(transitionReconnectReason, "transition") ||
 			strings.Contains(transitionReconnectReason, "codec")
 		keepSoftRecovery := !state.NeedInputReconnect || softReconnectReason
+		if reconnectReason != "" {
+			state.NeedInputHardReconnect = true
+			state.NeedInputHardReconnectInfo = reconnectReason
+			keepSoftRecovery = false
+		}
 		waitForVideoBoundary := segmentRequiresVideoParamSets(state)
 		if keepSoftRecovery {
 			suppressReconnectForTransitionDrop(state)

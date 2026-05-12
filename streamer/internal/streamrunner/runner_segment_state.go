@@ -62,12 +62,24 @@ func resetTransientSegmentState(state *hlswriter.SegmentState) {
 	state.SegmentLastAudio = 0
 	state.PendingAudioSwitchTransition = false
 	state.PendingAudioSwitchRollback = false
+	state.LastAudioCodecSwitchAt = time.Time{}
+	state.LastAudioCodecSwitchStream = 0
+	state.LastAudioCodecSwitchFrom = 0
+	state.LastAudioCodecSwitchTo = 0
+	state.AudioCodecFlapSuppressUntil = time.Time{}
 	state.SegmentTransitionAudioSwitch = false
 	state.SegmentTransitionRollback = false
 	state.SegmentEndedByAudioSwitch = false
+	state.SegmentEndedByAVSplit = false
+	state.PostMismatchRecoveryGuard = false
 	state.SegmentAudioTimingDiscontinuity = false
 	state.SegmentAudioValidPackets = nil
 	state.SegmentAudioInvalidPackets = nil
+	state.SegmentStartCodecSignature = ""
+	state.SegmentStartSignatureChanged = false
+	state.SegmentActiveVideoFormatChanged = false
+	state.SegmentVideoTSCorrections = 0
+	state.SegmentAudioTSCorrections = 0
 	state.InvalidAVDropStreak = 0
 	state.LastInvalidAVDrop = time.Time{}
 	state.LastInvalidAVDropLog = time.Time{}
@@ -78,6 +90,8 @@ func resetTransientSegmentState(state *hlswriter.SegmentState) {
 	state.LastCorruptInputStream = 0
 	state.NeedInputReconnect = false
 	state.NeedInputReconnectInfo = ""
+	state.NeedInputHardReconnect = false
+	state.NeedInputHardReconnectInfo = ""
 	state.MuxWriteErrStreak = 0
 	state.LastMuxWriteErrLog = time.Time{}
 	hlswriter.ResetTransitionDropState(state)

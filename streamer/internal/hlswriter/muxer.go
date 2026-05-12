@@ -108,11 +108,13 @@ type SegmentHealthState struct {
 	LastStartSegmentFail    time.Time
 	LastStartSegmentFailLog time.Time
 
-	InvalidAVDropStreak    int
-	LastInvalidAVDrop      time.Time
-	LastInvalidAVDropLog   time.Time
-	NeedInputReconnect     bool
-	NeedInputReconnectInfo string
+	InvalidAVDropStreak        int
+	LastInvalidAVDrop          time.Time
+	LastInvalidAVDropLog       time.Time
+	NeedInputReconnect         bool
+	NeedInputReconnectInfo     string
+	NeedInputHardReconnect     bool
+	NeedInputHardReconnectInfo string
 
 	CorruptInputStreak       int
 	LastCorruptInputAt       time.Time
@@ -300,6 +302,8 @@ func clearInvalidAVSegmentState(state *SegmentState) {
 	state.LastInvalidAVDropLog = time.Time{}
 	state.NeedInputReconnect = false
 	state.NeedInputReconnectInfo = ""
+	state.NeedInputHardReconnect = false
+	state.NeedInputHardReconnectInfo = ""
 }
 
 func MarkCorruptInputPacket(state *SegmentState, sc *config.StreamConfig, media astiav.MediaType, streamIdx int) {

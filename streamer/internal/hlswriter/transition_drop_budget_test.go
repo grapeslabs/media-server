@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestCloseCurrentSegmentKeepsSoftRecoveryAfterTransitionDropBudgetExhausted(t *testing.T) {
+func TestCloseCurrentSegmentRequestsHardReconnectAfterTransitionDropBudgetExhausted(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), true)
 	state, _, _ := startLifecycleTestSegment(t, sc, false, 200.0)
 	tmpPath := state.TmpPath
@@ -23,21 +23,21 @@ func TestCloseCurrentSegmentKeepsSoftRecoveryAfterTransitionDropBudgetExhausted(
 	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
 		t.Fatalf("budget-exhausted transition drop must remove temp file, err=%v", err)
 	}
-	if state.NeedInputReconnect {
-		t.Fatalf("transition-drop budget exhaustion must stay soft, reconnect info=%q", state.NeedInputReconnectInfo)
+	if !state.NeedInputHardReconnect {
+		t.Fatalf("transition-drop budget exhaustion must request hard reconnect")
 	}
-	if state.NeedInputReconnectInfo != "" {
-		t.Fatalf("NeedInputReconnectInfo = %q, want empty", state.NeedInputReconnectInfo)
+	if state.NeedInputHardReconnectInfo == "" {
+		t.Fatalf("NeedInputHardReconnectInfo must describe the transition-drop budget")
 	}
-	if !state.PendingAudioSwitchTransition {
-		t.Fatalf("budget-exhausted drop must keep transition recovery armed")
+	if state.PendingAudioSwitchTransition {
+		t.Fatalf("budget-exhausted drop must stop soft transition recovery")
 	}
 	if !state.PendingDiscontinuity {
 		t.Fatalf("transition drop must keep discontinuity armed")
 	}
 }
 
-func TestCloseCurrentSegmentKeepsSoftRecoveryAfterTransitionRecoveryStall(t *testing.T) {
+func TestCloseCurrentSegmentRequestsHardReconnectAfterTransitionRecoveryStall(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), true)
 	state, _, _ := startLifecycleTestSegment(t, sc, false, 240.0)
 	tmpPath := state.TmpPath
@@ -54,14 +54,14 @@ func TestCloseCurrentSegmentKeepsSoftRecoveryAfterTransitionRecoveryStall(t *tes
 	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
 		t.Fatalf("stalled transition drop must remove temp file, err=%v", err)
 	}
-	if state.NeedInputReconnect {
-		t.Fatalf("stalled transition recovery must stay soft, reconnect info=%q", state.NeedInputReconnectInfo)
+	if !state.NeedInputHardReconnect {
+		t.Fatalf("stalled transition recovery must request hard reconnect")
 	}
-	if state.NeedInputReconnectInfo != "" {
-		t.Fatalf("NeedInputReconnectInfo = %q, want empty", state.NeedInputReconnectInfo)
+	if state.NeedInputHardReconnectInfo == "" {
+		t.Fatalf("NeedInputHardReconnectInfo must describe the transition recovery stall")
 	}
-	if !state.PendingAudioSwitchTransition {
-		t.Fatalf("stalled transition recovery must keep transition recovery armed")
+	if state.PendingAudioSwitchTransition {
+		t.Fatalf("stalled transition recovery must stop soft transition recovery")
 	}
 }
 
@@ -92,7 +92,7 @@ func TestCloseCurrentSegmentKeepsSoftRecoveryDuringRecentAudioSwitchStallWindow(
 	}
 }
 
-func TestCloseCurrentSegmentKeepsSoftRecoveryDuringRecentAudioSwitchBudgetExhaustion(t *testing.T) {
+func TestCloseCurrentSegmentRequestsHardReconnectDuringRecentAudioSwitchBudgetExhaustion(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), true)
 	state, _, _ := startLifecycleTestSegment(t, sc, false, 280.0)
 	tmpPath := state.TmpPath
@@ -110,11 +110,14 @@ func TestCloseCurrentSegmentKeepsSoftRecoveryDuringRecentAudioSwitchBudgetExhaus
 	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
 		t.Fatalf("soft budget-exhausted transition drop must remove temp file, err=%v", err)
 	}
-	if state.NeedInputReconnect {
-		t.Fatalf("recent audio-switch recovery must stay soft on drop-budget exhaustion, got reconnect info=%q", state.NeedInputReconnectInfo)
+	if !state.NeedInputHardReconnect {
+		t.Fatalf("recent audio-switch budget exhaustion must request hard reconnect")
 	}
-	if !state.PendingAudioSwitchTransition {
-		t.Fatalf("soft budget-exhausted recovery must keep transition re-armed")
+	if state.NeedInputHardReconnectInfo == "" {
+		t.Fatalf("NeedInputHardReconnectInfo must describe the transition-drop budget")
+	}
+	if state.PendingAudioSwitchTransition {
+		t.Fatalf("budget-exhausted audio-switch recovery must stop soft transition recovery")
 	}
 	if !state.PendingDiscontinuity {
 		t.Fatalf("transition drop must keep discontinuity armed")

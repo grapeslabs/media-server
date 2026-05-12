@@ -95,15 +95,29 @@ func seedReconnectSegmentState(t *testing.T) (*StreamRunner, int64) {
 	segState.LastInvalidAVDrop = time.Now()
 	segState.NeedInputReconnect = true
 	segState.NeedInputReconnectInfo = "unstable muxer state"
+	segState.NeedInputHardReconnect = true
+	segState.NeedInputHardReconnectInfo = "stale hard reconnect"
 	segState.CorruptInputStreak = 3
 	segState.LastCorruptInputAt = time.Now()
 	segState.LastCorruptInputLog = time.Now()
 	segState.LastCorruptInputMedia = astiav.MediaTypeAudio
 	segState.LastCorruptInputStream = 5
+	segState.LastAudioCodecSwitchAt = time.Now()
+	segState.LastAudioCodecSwitchStream = 1
+	segState.LastAudioCodecSwitchFrom = astiav.CodecIDMp2
+	segState.LastAudioCodecSwitchTo = astiav.CodecIDAac
+	segState.AudioCodecFlapSuppressUntil = time.Now().Add(time.Minute)
 	segState.AudioTransitionBaseAudioSignature = "a:base"
 	segState.AudioTransitionBaseVideoSignature = "v:base"
 	segState.AudioTransitionTargetAudioSignature = "a:target"
 	segState.AudioTransitionTargetVideoSignature = "v:target"
+	segState.SegmentStartCodecSignature = "a:base|v:base"
+	segState.SegmentStartSignatureChanged = true
+	segState.SegmentActiveVideoFormatChanged = true
+	segState.SegmentVideoTSCorrections = 2
+	segState.SegmentAudioTSCorrections = 3
+	segState.SegmentEndedByAVSplit = true
+	segState.PostMismatchRecoveryGuard = true
 	segState.TransitionDropStreak = 2
 	segState.TransitionDropSince = time.Now().Add(-4 * time.Second)
 	segState.LastTransitionDropAt = time.Now().Add(-time.Second)
@@ -191,11 +205,25 @@ func TestResetSegmentStateForReconnect(t *testing.T) {
 	if runner.SegState.PendingAudioSwitchTransition || runner.SegState.PendingAudioSwitchRollback || runner.SegState.SegmentTransitionAudioSwitch || runner.SegState.SegmentTransitionRollback {
 		t.Fatalf("reconnect reset must clear transition flags")
 	}
-	if runner.SegState.SegmentEndedByAudioSwitch || runner.SegState.SegmentAudioTimingDiscontinuity {
+	if !runner.SegState.LastAudioCodecSwitchAt.IsZero() ||
+		runner.SegState.LastAudioCodecSwitchStream != 0 ||
+		runner.SegState.LastAudioCodecSwitchFrom != 0 ||
+		runner.SegState.LastAudioCodecSwitchTo != 0 ||
+		!runner.SegState.AudioCodecFlapSuppressUntil.IsZero() {
+		t.Fatalf("reconnect reset must clear audio codec-switch recovery memory")
+	}
+	if runner.SegState.SegmentEndedByAudioSwitch || runner.SegState.SegmentEndedByAVSplit || runner.SegState.PostMismatchRecoveryGuard || runner.SegState.SegmentAudioTimingDiscontinuity {
 		t.Fatalf("reconnect reset must clear transition end markers")
 	}
 	if runner.SegState.SegmentAudioValidPackets != nil || runner.SegState.SegmentAudioInvalidPackets != nil {
 		t.Fatalf("reconnect reset must clear transition packet counters")
+	}
+	if runner.SegState.SegmentStartCodecSignature != "" ||
+		runner.SegState.SegmentStartSignatureChanged ||
+		runner.SegState.SegmentActiveVideoFormatChanged ||
+		runner.SegState.SegmentVideoTSCorrections != 0 ||
+		runner.SegState.SegmentAudioTSCorrections != 0 {
+		t.Fatalf("reconnect reset must clear segment transition validation state")
 	}
 	if runner.SegState.InvalidAVDropStreak != 0 || !runner.SegState.LastInvalidAVDrop.IsZero() {
 		t.Fatalf("reconnect reset must clear invalid-input streak state")
@@ -208,6 +236,9 @@ func TestResetSegmentStateForReconnect(t *testing.T) {
 	}
 	if runner.SegState.NeedInputReconnect || runner.SegState.NeedInputReconnectInfo != "" {
 		t.Fatalf("reconnect reset must clear reconnect request state")
+	}
+	if runner.SegState.NeedInputHardReconnect || runner.SegState.NeedInputHardReconnectInfo != "" {
+		t.Fatalf("reconnect reset must clear hard reconnect request state")
 	}
 	if runner.SegState.AudioTransitionBaseAudioSignature != "" || runner.SegState.AudioTransitionBaseVideoSignature != "" {
 		t.Fatalf("reconnect reset must clear base transition signatures")
@@ -253,9 +284,21 @@ func TestResetSegmentStateForReconnect(t *testing.T) {
 			SegmentTransitionAudioSwitch:        true,
 			SegmentTransitionRollback:           true,
 			SegmentEndedByAudioSwitch:           true,
+			SegmentEndedByAVSplit:               true,
+			PostMismatchRecoveryGuard:           true,
 			SegmentAudioTimingDiscontinuity:     true,
 			SegmentAudioValidPackets:            map[int]int64{1: 2},
 			SegmentAudioInvalidPackets:          map[int]int64{1: 1},
+			LastAudioCodecSwitchAt:              time.Now(),
+			LastAudioCodecSwitchStream:          1,
+			LastAudioCodecSwitchFrom:            astiav.CodecIDMp2,
+			LastAudioCodecSwitchTo:              astiav.CodecIDAac,
+			AudioCodecFlapSuppressUntil:         time.Now().Add(time.Minute),
+			SegmentStartCodecSignature:          "a:base|v:base",
+			SegmentStartSignatureChanged:        true,
+			SegmentActiveVideoFormatChanged:     true,
+			SegmentVideoTSCorrections:           2,
+			SegmentAudioTSCorrections:           3,
 			AudioTransitionBaseAudioSignature:   "a:base",
 			AudioTransitionBaseVideoSignature:   "v:base",
 			AudioTransitionTargetAudioSignature: "a:target",
@@ -270,6 +313,23 @@ func TestResetSegmentStateForReconnect(t *testing.T) {
 	}
 	if transitionRunner.SegState.SegmentEndedByAudioSwitch || transitionRunner.SegState.SegmentAudioTimingDiscontinuity {
 		t.Fatalf("reconnect reset must clear transition end markers")
+	}
+	if !transitionRunner.SegState.LastAudioCodecSwitchAt.IsZero() ||
+		transitionRunner.SegState.LastAudioCodecSwitchStream != 0 ||
+		transitionRunner.SegState.LastAudioCodecSwitchFrom != 0 ||
+		transitionRunner.SegState.LastAudioCodecSwitchTo != 0 ||
+		!transitionRunner.SegState.AudioCodecFlapSuppressUntil.IsZero() {
+		t.Fatalf("reconnect reset must clear audio codec-switch recovery memory")
+	}
+	if transitionRunner.SegState.SegmentEndedByAVSplit || transitionRunner.SegState.PostMismatchRecoveryGuard {
+		t.Fatalf("reconnect reset must clear transition recovery guards")
+	}
+	if transitionRunner.SegState.SegmentStartCodecSignature != "" ||
+		transitionRunner.SegState.SegmentStartSignatureChanged ||
+		transitionRunner.SegState.SegmentActiveVideoFormatChanged ||
+		transitionRunner.SegState.SegmentVideoTSCorrections != 0 ||
+		transitionRunner.SegState.SegmentAudioTSCorrections != 0 {
+		t.Fatalf("reconnect reset must clear segment transition validation state")
 	}
 	if transitionRunner.SegState.SegmentAudioValidPackets != nil || transitionRunner.SegState.SegmentAudioInvalidPackets != nil {
 		t.Fatalf("reconnect reset must clear transition packet counters")

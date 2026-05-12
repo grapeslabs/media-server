@@ -193,7 +193,7 @@ func transitionDropReconnectReason(state *SegmentState, sc *config.StreamConfig,
 	if state == nil {
 		return "transition drop budget exhausted"
 	}
-	if !audioSwitchRecoveryActive(state, now) && state.TransitionDropStreak >= transitionDropReconnectAfter {
+	if state.TransitionDropStreak >= transitionDropReconnectAfter {
 		return fmt.Sprintf(
 			"transition drop budget exhausted: streak=%d limit=%d",
 			state.TransitionDropStreak,
