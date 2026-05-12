@@ -29,6 +29,8 @@ const (
 	storageStateLocal            = "local"
 )
 
+const archiveSegmentNameTimeLayout = "2006-01-02_15-04-05"
+
 var cleanupThrottleSleep = func(d time.Duration) {
 	time.Sleep(d)
 }
@@ -96,6 +98,9 @@ func cleanupOrphanArchiveGarbage(sc *config.StreamConfig, outputDir string) (rem
 		if !isTmp && !isTS {
 			return nil
 		}
+		if ts, ok := archiveGarbageSegmentTime(name); ok && ts.After(cutoff) {
+			return nil
+		}
 		info, err := d.Info()
 		if err != nil {
 			logging.Warnf("CleanupArchive: orphan garbage stat failed output=%s path=%s err=%v", outputDir, path, err)
@@ -123,6 +128,25 @@ func cleanupOrphanArchiveGarbage(sc *config.StreamConfig, outputDir string) (rem
 		logging.Warnf("CleanupArchive: orphan garbage scan failed output=%s err=%v", outputDir, err)
 	}
 	return removedTmp, removedOrphanTS
+}
+
+func archiveGarbageSegmentTime(name string) (time.Time, bool) {
+	base := strings.TrimSuffix(strings.TrimSpace(name), ".tmp")
+	base = strings.TrimSuffix(base, ".ts")
+	const prefix = "segment_"
+	if !strings.HasPrefix(base, prefix) {
+		return time.Time{}, false
+	}
+	raw := strings.TrimPrefix(base, prefix)
+	if len(raw) < len(archiveSegmentNameTimeLayout) {
+		return time.Time{}, false
+	}
+	raw = raw[:len(archiveSegmentNameTimeLayout)]
+	t, err := time.ParseInLocation(archiveSegmentNameTimeLayout, raw, time.Local)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 func archiveFileIndexed(idx *archiveindex.Store, outputDir string, path string) bool {

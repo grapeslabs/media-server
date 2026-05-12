@@ -202,8 +202,9 @@ func TestCleanupArchiveRemovesStaleOrphanTmpAndSegments(t *testing.T) {
 	oldTmp := filepath.Join(outputDir, "2026", "04", "30", "09", "segment_old.ts.tmp")
 	oldZeroTS := filepath.Join(outputDir, "2026", "04", "30", "09", "segment_zero.ts")
 	recentTmp := filepath.Join(outputDir, "2026", "04", "30", "10", "segment_active.ts.tmp")
+	freshNamedTmp := filepath.Join(outputDir, now.Format("2006"), now.Format("01"), now.Format("02"), now.Format("15"), "segment_"+now.Format("2006-01-02_15-04-05")+".ts.tmp")
 	oldPayload := filepath.Join(outputDir, "2026", "04", "30", "09", "segment_payload.ts")
-	for _, path := range []string{oldTmp, oldZeroTS, recentTmp, oldPayload} {
+	for _, path := range []string{oldTmp, oldZeroTS, recentTmp, freshNamedTmp, oldPayload} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatalf("MkdirAll(%q) failed: %v", filepath.Dir(path), err)
 		}
@@ -217,11 +218,14 @@ func TestCleanupArchiveRemovesStaleOrphanTmpAndSegments(t *testing.T) {
 	if err := os.WriteFile(recentTmp, []byte("active"), 0o644); err != nil {
 		t.Fatalf("WriteFile(recentTmp) failed: %v", err)
 	}
+	if err := os.WriteFile(freshNamedTmp, []byte("active-by-name"), 0o644); err != nil {
+		t.Fatalf("WriteFile(freshNamedTmp) failed: %v", err)
+	}
 	if err := os.WriteFile(oldPayload, []byte("payload"), 0o644); err != nil {
 		t.Fatalf("WriteFile(oldPayload) failed: %v", err)
 	}
 	oldTime := now.Add(-cleanupOrphanGarbageMinAge - time.Minute)
-	for _, path := range []string{oldTmp, oldZeroTS, oldPayload} {
+	for _, path := range []string{oldTmp, oldZeroTS, freshNamedTmp, oldPayload} {
 		if err := os.Chtimes(path, oldTime, oldTime); err != nil {
 			t.Fatalf("Chtimes(%q) failed: %v", path, err)
 		}
@@ -241,6 +245,9 @@ func TestCleanupArchiveRemovesStaleOrphanTmpAndSegments(t *testing.T) {
 	}
 	if _, err := os.Stat(recentTmp); err != nil {
 		t.Fatalf("recent tmp must be preserved, stat err=%v", err)
+	}
+	if _, err := os.Stat(freshNamedTmp); err != nil {
+		t.Fatalf("fresh timestamp tmp must be preserved even with stale mtime, stat err=%v", err)
 	}
 	if _, err := os.Stat(oldPayload); !os.IsNotExist(err) {
 		t.Fatalf("non-empty unindexed ts payload must be removed, stat err=%v", err)
