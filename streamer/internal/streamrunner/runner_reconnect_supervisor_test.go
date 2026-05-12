@@ -23,11 +23,11 @@ func TestShouldPreferTCPForBoundaryIntegrityRecovery(t *testing.T) {
 
 func TestReconnectBackoffCapForHTTPInputs(t *testing.T) {
 	runner := &StreamRunner{SC: &config.StreamConfig{InputURL: "http://127.0.0.1:8080/259"}}
-	if got := reconnectBackoffCapForRunner(runner); got != reconnectHTTPBackoffMax {
-		t.Fatalf("http backoff cap = %s, want %s", got, reconnectHTTPBackoffMax)
+	if got := reconnectBackoffCapForRunner(runner); got != reconnectBackoffMax {
+		t.Fatalf("http backoff cap = %s, want %s", got, reconnectBackoffMax)
 	}
-	if got := capReconnectDelay(5*time.Minute, reconnectBackoffCapForRunner(runner)); got != reconnectHTTPBackoffMax {
-		t.Fatalf("capped delay = %s, want %s", got, reconnectHTTPBackoffMax)
+	if got := capReconnectDelay(5*time.Minute, reconnectBackoffCapForRunner(runner)); got != 5*time.Minute {
+		t.Fatalf("http delay = %s, want 5m", got)
 	}
 
 	rtspRunner := &StreamRunner{SC: &config.StreamConfig{InputURL: "rtsp://example/stream"}}

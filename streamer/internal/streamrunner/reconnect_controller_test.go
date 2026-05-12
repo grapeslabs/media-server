@@ -72,8 +72,11 @@ func TestReconnectControllerResetsAfterStabilityWindow(t *testing.T) {
 	c.noteFailure(t0)
 	c.noteOpenFailure(t0.Add(1 * time.Second))
 
-	if c.attemptCount() < 2 {
-		t.Fatalf("attempt counter must grow before reset")
+	if c.attemptCount() != 1 {
+		t.Fatalf("reconnect attempt counter must count the reconnect session, got %d", c.attemptCount())
+	}
+	if c.reopenAttemptCount() != 1 {
+		t.Fatalf("reopen attempt counter must count failed reopen attempts, got %d", c.reopenAttemptCount())
 	}
 
 	resetAt := t0.Add(reconnectStableResetWindow + time.Second)
@@ -86,28 +89,30 @@ func TestReconnectControllerResetsAfterStabilityWindow(t *testing.T) {
 	if c.rapidCount() != 0 {
 		t.Fatalf("rapid streak must be reset, got %d", c.rapidCount())
 	}
+	if c.reopenAttemptCount() != 0 {
+		t.Fatalf("reopen attempt counter must be reset, got %d", c.reopenAttemptCount())
+	}
 }
 
-func TestReconnectControllerBoundsOpenFailureWarnings(t *testing.T) {
+func TestReconnectControllerSeparatesReconnectAndReopenAttempts(t *testing.T) {
 	t0 := time.Unix(3500, 0)
 	c := newReconnectController()
 
-	if ok, suppressed := c.shouldWarnOpenFailure(t0); !ok || suppressed != 0 {
-		t.Fatalf("first open failure must warn without suppressed count: ok=%t suppressed=%d", ok, suppressed)
-	}
-	if ok, suppressed := c.shouldWarnOpenFailure(t0.Add(time.Minute)); ok || suppressed != 0 {
-		t.Fatalf("second open failure inside interval must be suppressed: ok=%t suppressed=%d", ok, suppressed)
-	}
-	if ok, suppressed := c.shouldWarnOpenFailure(t0.Add(2 * time.Minute)); ok || suppressed != 0 {
-		t.Fatalf("third open failure inside interval must be suppressed: ok=%t suppressed=%d", ok, suppressed)
-	}
-	if ok, suppressed := c.shouldWarnOpenFailure(t0.Add(reconnectOpenFailureWarnInterval + time.Second)); !ok || suppressed != 2 {
-		t.Fatalf("open failure after interval must warn with suppressed count: ok=%t suppressed=%d", ok, suppressed)
+	c.noteFailure(t0)
+	for i := 0; i < 3; i++ {
+		c.noteOpenFailure(t0.Add(time.Duration(i+1) * time.Second))
 	}
 
-	c.markReconnectSuccess(t0.Add(reconnectOpenFailureWarnInterval + 2*time.Second))
-	if ok, suppressed := c.shouldWarnOpenFailure(t0.Add(reconnectOpenFailureWarnInterval + 3*time.Second)); !ok || suppressed != 0 {
-		t.Fatalf("success must reset open failure warning state: ok=%t suppressed=%d", ok, suppressed)
+	if c.attemptCount() != 1 {
+		t.Fatalf("reconnect attempt counter must stay per session, got %d", c.attemptCount())
+	}
+	if c.reopenAttemptCount() != 3 {
+		t.Fatalf("reopen attempt counter must count failed open attempts, got %d", c.reopenAttemptCount())
+	}
+
+	c.markReconnectSuccess(t0.Add(4 * time.Second))
+	if c.reopenAttemptCount() != 0 {
+		t.Fatalf("reopen attempt counter must reset after reopen success, got %d", c.reopenAttemptCount())
 	}
 }
 

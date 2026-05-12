@@ -807,6 +807,7 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 		return false
 	}
 	startSec := segState.PendingKeyPTS
+	audioPreRollStart := false
 	dropPendingAudioOnStart := false
 	maxAudioLeadSec := 5.0
 	if sc != nil && sc.SegmentDuration > 0 {
@@ -818,7 +819,10 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 			maxAudioLeadSec = 30
 		}
 	}
-	if audioFirstSec > startSec && audioFirstSec-startSec <= maxAudioLeadSec {
+	if audioFirstSec < startSec && startSec-audioFirstSec <= maxAudioLeadSec {
+		startSec = audioFirstSec
+		audioPreRollStart = true
+	} else if audioFirstSec > startSec && audioFirstSec-startSec <= maxAudioLeadSec {
 		if audioFirstSec-startSec > startupAVStartSkewLimitSec {
 			uid := ""
 			if sc != nil {
@@ -871,10 +875,13 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 	}
 	segState.WaitingForKeyframe = false
 	segState.WaitingKeyframeSince = time.Time{}
-	if videoStartSec > startSec {
+	if videoStartSec > startSec && !audioPreRollStart {
 		startSec = videoStartSec
 	}
-	segState.VideoTimeShiftSec = startSec - segState.PendingKeyPTS
+	segState.VideoTimeShiftSec = 0
+	if startSec > segState.PendingKeyPTS {
+		segState.VideoTimeShiftSec = startSec - segState.PendingKeyPTS
+	}
 
 	if sc != nil {
 		applyStaticOverrides(segState, streams, sc)
@@ -928,10 +935,15 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 	segState.WaitingAudioSince = time.Time{}
 	segState.PendingKeyPTS = 0
 
-	flushPendingVideo(segState, streams, sc)
 	if dropPendingAudioOnStart {
+		flushPendingVideo(segState, streams, sc)
 		dropPendingAudio(segState)
+	} else if audioPreRollStart {
+		segState.LastVideoSec = 0
+		flushPendingAudio(segState, streams, sc)
+		flushPendingVideo(segState, streams, sc)
 	} else {
+		flushPendingVideo(segState, streams, sc)
 		flushPendingAudio(segState, streams, sc)
 	}
 	applyTransitionKeyframeGateAfterStart(segState, streams)

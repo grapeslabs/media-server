@@ -218,7 +218,7 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 			reason,
 		)
 	} else {
-		logging.Warnf(
+		logging.Infof(
 			"forcing reconnect (uid:%s): trigger=%s attempt=%d rapid=%d reason=%s",
 			rs.r.SC.StreamUID,
 			trigger,
@@ -246,39 +246,24 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 		default:
 		}
 
-		waitCap := reconnectBackoffCapForRunner(rs.r)
-		waitBase := capReconnectDelay(rs.reconnectCtl.currentDelay(), waitCap)
+		waitMin, waitCap := reconnectBackoffBoundsForRunner(rs.r)
+		waitBase := boundReconnectDelay(rs.reconnectCtl.currentDelay(), waitMin, waitCap)
 		waitBase += reconnectFirstReadFailureSpreadDelay(rs.r.SC.StreamUID, trigger, hardReconnect, rs.reconnectCtl.attemptCount())
-		waitFor := reconnectDelayWithJitter(waitBase, time.Now())
+		waitFor := reconnectDelayWithJitterAndBounds(waitBase, waitMin, waitCap, time.Now())
 		if waitFor > 0 && !sleepOrDone(rs.r.Done, waitFor) {
 			return false
 		}
 
+		logReconnectOpenAttempt(rs, rs.reconnectCtl.reopenAttemptCount()+1)
 		if err := rs.r.reopenInput(rs.inputPacer, rs.sanitizedInput); err != nil {
 			rs.reconnectCtl.noteOpenFailure(time.Now())
-			nextWait := reconnectDelayWithJitter(capReconnectDelay(rs.reconnectCtl.currentDelay(), waitCap), time.Now())
-			if shouldWarn, suppressed := rs.reconnectCtl.shouldWarnOpenFailure(time.Now()); shouldWarn {
-				if suppressed > 0 {
-					logging.Warnf(
-						"reopenInput failed (uid:%s): %v - retrying in %s (attempt=%d rapid=%d suppressed=%d)",
-						rs.r.SC.StreamUID,
-						err,
-						nextWait,
-						rs.reconnectCtl.attemptCount(),
-						rs.reconnectCtl.rapidCount(),
-						suppressed,
-					)
-				} else {
-					logging.Warnf(
-						"reopenInput failed (uid:%s): %v - retrying in %s (attempt=%d rapid=%d)",
-						rs.r.SC.StreamUID,
-						err,
-						nextWait,
-						rs.reconnectCtl.attemptCount(),
-						rs.reconnectCtl.rapidCount(),
-					)
-				}
-			}
+			nextWait := reconnectDelayWithJitterAndBounds(
+				boundReconnectDelay(rs.reconnectCtl.currentDelay(), waitMin, waitCap),
+				waitMin,
+				waitCap,
+				time.Now(),
+			)
+			logReconnectOpenFailure(rs, err, nextWait)
 			continue
 		}
 
@@ -291,14 +276,19 @@ func (rs *reconnectSupervisor) performReconnect(trigger string, reason string, s
 }
 
 func reconnectBackoffCapForRunner(r *StreamRunner) time.Duration {
+	_, cap := reconnectBackoffBoundsForRunner(r)
+	return cap
+}
+
+func reconnectBackoffBoundsForRunner(r *StreamRunner) (min time.Duration, cap time.Duration) {
 	if r == nil || r.SC == nil {
-		return 0
+		return 0, 0
 	}
 	inputURL := strings.ToLower(strings.TrimSpace(r.SC.InputURL))
 	if strings.HasPrefix(inputURL, "http://") || strings.HasPrefix(inputURL, "https://") {
-		return reconnectHTTPBackoffMax
+		return reconnectHTTPBackoffMin, reconnectBackoffMax
 	}
-	return 0
+	return 0, 0
 }
 
 func capReconnectDelay(delay time.Duration, cap time.Duration) time.Duration {
@@ -306,6 +296,86 @@ func capReconnectDelay(delay time.Duration, cap time.Duration) time.Duration {
 		return delay
 	}
 	return cap
+}
+
+func boundReconnectDelay(delay time.Duration, min time.Duration, cap time.Duration) time.Duration {
+	if delay <= 0 {
+		return 0
+	}
+	if min > 0 && delay < min {
+		delay = min
+	}
+	if cap > 0 && delay > cap {
+		delay = cap
+	}
+	return delay
+}
+
+func reconnectDelayWithJitterAndBounds(base time.Duration, min time.Duration, cap time.Duration, now time.Time) time.Duration {
+	base = boundReconnectDelay(base, min, cap)
+	if base <= 0 {
+		return 0
+	}
+	return boundReconnectDelay(reconnectDelayWithJitter(base, now), min, cap)
+}
+
+func logReconnectOpenAttempt(rs *reconnectSupervisor, reopenAttempt int) {
+	if rs == nil || rs.r == nil || rs.r.SC == nil {
+		return
+	}
+	reconnectAttempt := rs.reconnectCtl.attemptCount()
+	rapid := rs.reconnectCtl.rapidCount()
+	logging.Infof(
+		"reopenInput attempt (uid:%s): reconnect_attempt=%d reopen_attempt=%d rapid=%d",
+		rs.r.SC.StreamUID,
+		reconnectAttempt,
+		reopenAttempt,
+		rapid,
+	)
+}
+
+func logReconnectOpenFailure(rs *reconnectSupervisor, err error, nextWait time.Duration) {
+	if rs == nil || rs.r == nil || rs.r.SC == nil {
+		return
+	}
+	reconnectAttempt := rs.reconnectCtl.attemptCount()
+	reopenAttempt := rs.reconnectCtl.reopenAttemptCount()
+	rapid := rs.reconnectCtl.rapidCount()
+	logging.Warnf(
+		"reopenInput failed (uid:%s): %v - retrying in %s (reconnect_attempt=%d reopen_attempt=%d rapid=%d)",
+		rs.r.SC.StreamUID,
+		err,
+		nextWait,
+		reconnectAttempt,
+		reopenAttempt,
+		rapid,
+	)
+}
+
+func logSoftReopenAttempt(rs *reconnectSupervisor, reopenAttempt int, trigger string) {
+	if rs == nil || rs.r == nil || rs.r.SC == nil {
+		return
+	}
+	logging.Infof(
+		"soft reopenInput attempt (uid:%s): trigger=%s reopen_attempt=%d",
+		rs.r.SC.StreamUID,
+		trigger,
+		reopenAttempt,
+	)
+}
+
+func logSoftReopenFailure(rs *reconnectSupervisor, err error, nextWait time.Duration, reopenAttempt int, trigger string) {
+	if rs == nil || rs.r == nil || rs.r.SC == nil {
+		return
+	}
+	logging.Warnf(
+		"soft reopenInput failed (uid:%s): %v - retrying in %s (trigger=%s reopen_attempt=%d)",
+		rs.r.SC.StreamUID,
+		err,
+		nextWait,
+		trigger,
+		reopenAttempt,
+	)
 }
 
 func shouldPreferTCPForBoundaryIntegrityRecovery(trigger string, reason string) bool {

@@ -10,21 +10,18 @@ const (
 	reconnectBackoffBase    = 500 * time.Millisecond
 	reconnectBackoffMax     = time.Hour
 	reconnectHTTPBackoffMin = time.Second
-	reconnectHTTPBackoffMax = 30 * time.Second
 
 	reconnectTimeoutReconnectCooldown = 2 * time.Minute
-	reconnectOpenFailureWarnInterval  = 5 * time.Minute
 )
 
 // reconnectController keeps reconnect burst state for a single StreamRunner.
 type reconnectController struct {
-	attempt              int
+	reconnectAttempt     int
+	reopenAttempt        int
 	rapidStreak          int
 	lastFailure          time.Time
 	lastReconnect        time.Time
 	lastTimeoutReconnect time.Time
-	lastOpenFailureWarn  time.Time
-	suppressedOpenWarns  int
 }
 
 func newReconnectController() reconnectController {
@@ -32,12 +29,11 @@ func newReconnectController() reconnectController {
 }
 
 func (c *reconnectController) reset() {
-	c.attempt = 0
+	c.reconnectAttempt = 0
+	c.reopenAttempt = 0
 	c.rapidStreak = 0
 	c.lastFailure = time.Time{}
 	c.lastTimeoutReconnect = time.Time{}
-	c.lastOpenFailureWarn = time.Time{}
-	c.suppressedOpenWarns = 0
 }
 
 func (c *reconnectController) markHealthy() {
@@ -63,19 +59,19 @@ func (c *reconnectController) noteFailure(now time.Time) {
 		c.rapidStreak = 0
 	}
 	c.lastFailure = now
-	c.attempt++
+	c.reconnectAttempt++
+	c.reopenAttempt = 0
 }
 
 // noteOpenFailure marks a failed reopen attempt while reconnecting.
 func (c *reconnectController) noteOpenFailure(now time.Time) {
 	c.lastFailure = now
-	c.attempt++
+	c.reopenAttempt++
 }
 
 func (c *reconnectController) markReconnectSuccess(now time.Time) {
 	c.lastReconnect = now
-	c.lastOpenFailureWarn = time.Time{}
-	c.suppressedOpenWarns = 0
+	c.reopenAttempt = 0
 }
 
 func (c *reconnectController) shouldHardReconnect() bool {
@@ -94,7 +90,11 @@ func (c *reconnectController) markTimeoutReconnect(now time.Time) {
 }
 
 func (c *reconnectController) attemptCount() int {
-	return c.attempt
+	return c.reconnectAttempt
+}
+
+func (c *reconnectController) reopenAttemptCount() int {
+	return c.reopenAttempt
 }
 
 func (c *reconnectController) rapidCount() int {
@@ -102,12 +102,12 @@ func (c *reconnectController) rapidCount() int {
 }
 
 func (c *reconnectController) currentDelay() time.Duration {
-	if c.attempt <= 1 {
+	if c.reopenAttempt <= 0 {
 		return 0
 	}
 
 	d := reconnectBackoffBase
-	steps := c.attempt - 2
+	steps := c.reopenAttempt - 1
 	for i := 0; i < steps; i++ {
 		if d >= reconnectBackoffMax/2 {
 			return reconnectBackoffMax
@@ -118,17 +118,6 @@ func (c *reconnectController) currentDelay() time.Duration {
 		return reconnectBackoffMax
 	}
 	return d
-}
-
-func (c *reconnectController) shouldWarnOpenFailure(now time.Time) (bool, int) {
-	if c.lastOpenFailureWarn.IsZero() || now.Sub(c.lastOpenFailureWarn) >= reconnectOpenFailureWarnInterval {
-		suppressed := c.suppressedOpenWarns
-		c.lastOpenFailureWarn = now
-		c.suppressedOpenWarns = 0
-		return true, suppressed
-	}
-	c.suppressedOpenWarns++
-	return false, 0
 }
 
 func reconnectDelayWithJitter(base time.Duration, now time.Time) time.Duration {

@@ -53,6 +53,8 @@ func (rs *reconnectSupervisor) performSoftInputReopen(trigger string, reason str
 	if rs == nil || rs.r == nil {
 		return false
 	}
+	startedAt := time.Now()
+	reopenAttempt := 0
 	logging.Debugf(
 		"soft input reopen (uid:%s): trigger=%s reason=%s",
 		rs.r.SC.StreamUID,
@@ -68,20 +70,26 @@ func (rs *reconnectSupervisor) performSoftInputReopen(trigger string, reason str
 		default:
 		}
 
+		logSoftReopenAttempt(rs, reopenAttempt+1, trigger)
 		if err := rs.r.reopenInput(rs.inputPacer, rs.sanitizedInput); err != nil {
-			logging.Warnf(
-				"soft reopenInput failed (uid:%s): %v - retrying in %s",
-				rs.r.SC.StreamUID,
-				err,
-				softInputReopenRetryDelay,
-			)
+			reopenAttempt++
+			logSoftReopenFailure(rs, err, softInputReopenRetryDelay, reopenAttempt, trigger)
 			if !sleepOrDone(rs.r.Done, softInputReopenRetryDelay) {
 				return false
 			}
 			continue
 		}
 		rs.r.setState(StateRunning)
-		logging.Infof("soft input reopened (uid:%s)", rs.r.SC.StreamUID)
+		if reopenAttempt > 0 {
+			logging.Infof(
+				"soft input reopened (uid:%s): failures=%d elapsed=%s",
+				rs.r.SC.StreamUID,
+				reopenAttempt,
+				time.Since(startedAt).Round(time.Millisecond),
+			)
+		} else {
+			logging.Infof("soft input reopened (uid:%s)", rs.r.SC.StreamUID)
+		}
 		return true
 	}
 }
