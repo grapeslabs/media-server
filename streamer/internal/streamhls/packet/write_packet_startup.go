@@ -156,9 +156,6 @@ func resetAudioTimelineStateWithGlobalFloor(segState *hlswriter.SegmentState, st
 				}
 			}
 		}
-		if segState.AudioPacketSeenAt != nil {
-			delete(segState.AudioPacketSeenAt, idx)
-		}
 	}
 
 	segState.LastAudioSec = 0
@@ -801,7 +798,6 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 		return false
 	}
 	startSec := segState.PendingKeyPTS
-	audioPreRollStart := false
 	dropPendingAudioOnStart := false
 	maxAudioLeadSec := 5.0
 	if sc != nil && sc.SegmentDuration > 0 {
@@ -813,10 +809,7 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 			maxAudioLeadSec = 30
 		}
 	}
-	if audioFirstSec < startSec && startSec-audioFirstSec <= maxAudioLeadSec {
-		startSec = audioFirstSec
-		audioPreRollStart = true
-	} else if audioFirstSec > startSec && audioFirstSec-startSec <= maxAudioLeadSec {
+	if audioFirstSec > startSec && audioFirstSec-startSec <= maxAudioLeadSec {
 		if audioFirstSec-startSec > startupAVStartSkewLimitSec {
 			uid := ""
 			if sc != nil {
@@ -835,7 +828,6 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 			maybeReconnectOnKeyframeTimeout(r, segState, sc)
 			return false
 		}
-		startSec = audioFirstSec
 	} else if audioFirstSec > startSec+maxAudioLeadSec {
 		uid := ""
 		if sc != nil {
@@ -869,7 +861,7 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 	}
 	segState.WaitingForKeyframe = false
 	segState.WaitingKeyframeSince = time.Time{}
-	if videoStartSec > startSec && !audioPreRollStart {
+	if videoStartSec > startSec {
 		startSec = videoStartSec
 	}
 	segState.VideoTimeShiftSec = 0
@@ -932,10 +924,6 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 	if dropPendingAudioOnStart {
 		flushPendingVideo(segState, streams, sc)
 		dropPendingAudio(segState)
-	} else if audioPreRollStart {
-		segState.LastVideoSec = 0
-		flushPendingAudio(segState, streams, sc)
-		flushPendingVideo(segState, streams, sc)
 	} else {
 		flushPendingVideo(segState, streams, sc)
 		flushPendingAudio(segState, streams, sc)

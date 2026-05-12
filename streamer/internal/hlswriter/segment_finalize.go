@@ -311,7 +311,6 @@ func finalizeAbortedSegment(state *SegmentState, sc *config.StreamConfig) {
 	clearAudioTransitionSequence(state)
 	clearInvalidAVSegmentState(state)
 	resetTransitionDropState(state)
-	resetRepeatedSegmentDropState(state)
 	state.LastTSCorrectionDiscontinuityAt = time.Time{}
 	MarkTimelineDiscontinuity(state)
 	state.PendingDiscontinuity = true

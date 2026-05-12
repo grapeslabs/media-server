@@ -249,6 +249,11 @@ afterAudioCodecProbe:
 	units := int64(0)
 	pts := 0.0
 	timingDiscontinuity := false
+	if !isVideo && segState != nil && segState.Ctx != nil && hasVideo &&
+		shouldBufferRotatingAudioForNextSegment(segState, s, pkt, num, den) {
+		bufferPendingAudio(segState, s, pkt)
+		return nil
+	}
 	units, pts, timingDiscontinuity, needDiscontinuity = applyWritePacketAVSyncPolicy(
 		pkt,
 		s,

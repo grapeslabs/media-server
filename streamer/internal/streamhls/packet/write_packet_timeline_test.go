@@ -336,18 +336,29 @@ func TestHasMuxableAudioInStreamsIgnoresUnsupportedAudio(t *testing.T) {
 }
 
 func TestHasMuxableAudioInStreamsRespectsSuppressionWindow(t *testing.T) {
-	streams := map[int]*StreamState{
-		1: {
-			CachedMediaType: astiav.MediaTypeAudio,
-			CachedCodecID:   astiav.CodecIDAac,
-		},
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+	audioIdx := -1
+	for idx := range streams {
+		audioIdx = idx
+		break
+	}
+	if audioIdx < 0 {
+		t.Fatalf("audio stream index not found")
 	}
 	segState := &hlswriter.SegmentState{
 		AudioSyncSuppressedUntil: time.Now().Add(20 * time.Second),
 	}
 
 	if hasMuxableAudioInStreams(segState, streams) {
-		t.Fatalf("audio sync suppression must hide muxable audio during suppression window")
+		t.Fatalf("audio sync suppression must hide unobserved muxable audio during suppression window")
+	}
+
+	segState.AudioPacketSeenAt = map[int]time.Time{audioIdx: time.Now()}
+	if !hasMuxableAudioInStreams(segState, streams) {
+		t.Fatalf("audio sync suppression must not hide recently observed muxable audio")
 	}
 }
 

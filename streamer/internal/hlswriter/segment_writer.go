@@ -500,6 +500,12 @@ func noteRepeatedSegmentDrop(state *SegmentState, sc *config.StreamConfig, reaso
 	}
 }
 
+// NoteRepeatedUnpublishedSegmentDrop records repeated unpublished segment loss
+// across close and abort recovery paths.
+func NoteRepeatedUnpublishedSegmentDrop(state *SegmentState, sc *config.StreamConfig, reason string, now time.Time) {
+	noteRepeatedSegmentDrop(state, sc, reason, now)
+}
+
 func shortDirtyRecoveryTailReason(state *SegmentState, segmentStart time.Time, now time.Time) string {
 	if state == nil {
 		return ""

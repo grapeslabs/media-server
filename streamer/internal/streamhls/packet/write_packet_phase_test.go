@@ -290,6 +290,163 @@ func TestHandleAudioRejoinAbortsShortActiveVideoOnlySegment(t *testing.T) {
 	}
 }
 
+func TestRepeatedShortAudioRejoinAbortRequestsHardReconnect(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	videoIdx := -1
+	audioIdx := -1
+	for idx, ss := range streams {
+		switch ss.CachedMediaType {
+		case astiav.MediaTypeVideo:
+			videoIdx = idx
+		case astiav.MediaTypeAudio:
+			audioIdx = idx
+		}
+	}
+	if videoIdx < 0 || audioIdx < 0 {
+		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
+	}
+
+	segState := &hlswriter.SegmentState{}
+	defer releasePendingPackets(segState)
+	sc := &config.StreamConfig{
+		StreamUID:       "uid_audio_rejoin_short_loop",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 10,
+	}
+
+	for attempt := 1; attempt <= 3; attempt++ {
+		start := 10.0 + float64(attempt)
+		if err := hlswriter.StartNewSegment(start, map[int]*astiav.Stream{
+			videoIdx: streams[videoIdx].InputStream,
+		}, sc, segState); err != nil {
+			t.Fatalf("StartNewSegment() attempt=%d failed: %v", attempt, err)
+		}
+		segState.SegmentVideoPkts = 1
+		segState.SegmentFirstVideo = start
+		segState.SegmentLastVideo = start + 0.04
+		segState.LastVideoSec = start + 0.04
+
+		pkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+		pkt.SetPts(int64((start + 0.04) * 90000))
+		pkt.SetDts(pkt.Pts())
+		pkt.SetDuration(1920)
+
+		if !handleAudioRejoinForActiveVideoOnlySegment(pkt, streams[audioIdx], segState, sc, true, time.Now()) {
+			pkt.Unref()
+			pkt.Free()
+			t.Fatalf("attempt=%d expected short audio rejoin to be handled", attempt)
+		}
+		pkt.Unref()
+		pkt.Free()
+
+		if segState.Ctx != nil {
+			t.Fatalf("attempt=%d short video-only segment must be aborted", attempt)
+		}
+		if attempt < 3 && segState.NeedInputHardReconnect {
+			t.Fatalf("attempt=%d hard reconnect requested too early: %s", attempt, segState.NeedInputHardReconnectInfo)
+		}
+		releasePendingPackets(segState)
+	}
+
+	if !segState.NeedInputHardReconnect {
+		t.Fatalf("repeated short audio rejoin aborts must request hard reconnect")
+	}
+	if segState.NeedInputHardReconnectInfo == "" {
+		t.Fatalf("hard reconnect reason must be recorded")
+	}
+}
+
+func TestShouldBufferRotatingAudioAheadForNextSegment(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	audioIdx := -1
+	for idx, ss := range streams {
+		if ss != nil && ss.CachedMediaType == astiav.MediaTypeAudio {
+			audioIdx = idx
+			break
+		}
+	}
+	if audioIdx < 0 {
+		t.Fatalf("audio stream not found")
+	}
+
+	segState := &hlswriter.SegmentState{
+		RotationReq:      true,
+		Ctx:              astiav.AllocFormatContext(),
+		SegmentVideoPkts: 250,
+		SegmentLastVideo: 10.0,
+	}
+	if segState.Ctx == nil {
+		t.Fatalf("AllocFormatContext() returned nil")
+	}
+	defer segState.Ctx.Free()
+
+	pkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+	pkt.SetPts(981000)
+	pkt.SetDts(981000)
+	pkt.SetDuration(1920)
+	defer func() {
+		pkt.Unref()
+		pkt.Free()
+	}()
+
+	if !shouldBufferRotatingAudioForNextSegment(segState, streams[audioIdx], pkt, 1, 90000) {
+		t.Fatalf("audio that is 0.9s ahead while rotation is pending must be buffered for the next segment")
+	}
+}
+
+func TestShouldNotBufferRotatingAudioInsideCurrentVideoBoundary(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	audioIdx := -1
+	for idx, ss := range streams {
+		if ss != nil && ss.CachedMediaType == astiav.MediaTypeAudio {
+			audioIdx = idx
+			break
+		}
+	}
+	if audioIdx < 0 {
+		t.Fatalf("audio stream not found")
+	}
+
+	segState := &hlswriter.SegmentState{
+		RotationReq:      true,
+		Ctx:              astiav.AllocFormatContext(),
+		SegmentVideoPkts: 250,
+		SegmentLastVideo: 10.0,
+	}
+	if segState.Ctx == nil {
+		t.Fatalf("AllocFormatContext() returned nil")
+	}
+	defer segState.Ctx.Free()
+
+	pkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+	pkt.SetPts(918000)
+	pkt.SetDts(918000)
+	pkt.SetDuration(1920)
+	defer func() {
+		pkt.Unref()
+		pkt.Free()
+	}()
+
+	if shouldBufferRotatingAudioForNextSegment(segState, streams[audioIdx], pkt, 1, 90000) {
+		t.Fatalf("audio inside the active video boundary must stay in the current segment")
+	}
+}
+
 func TestCloseActiveSegmentForVideoAudioLeadKeepsBoundaryVideoForRestart(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},

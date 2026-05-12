@@ -430,7 +430,10 @@ func TestTryStartSegmentWithAudioSyncImplausibleLeadResetsAudioTimeline(t *testi
 
 	started := tryStartSegmentWithAudioSync(runner, segState, streams, sc)
 	if !started {
-		t.Fatalf("expected segment start with video-only fallback on implausible audio lead")
+		t.Fatalf("expected segment start with audio-sync fallback on implausible audio lead")
+	}
+	if _, ok := segState.StreamMap[audioIdx]; !ok {
+		t.Fatalf("observed audio stream must stay in the muxer after implausible lead fallback")
 	}
 	if segState.PendingAudio != nil || segState.PendingAudioTB != nil {
 		t.Fatalf("expected pending audio to be dropped after implausible lead fallback")
@@ -457,8 +460,103 @@ func TestTryStartSegmentWithAudioSyncImplausibleLeadResetsAudioTimeline(t *testi
 	if _, ok := segState.LastGlobalMuxerPts[audioIdx]; ok {
 		t.Fatalf("expected LastGlobalMuxerPts floor for audio stream to be cleared")
 	}
-	if _, ok := segState.AudioPacketSeenAt[audioIdx]; ok {
-		t.Fatalf("expected stale audio seen timestamp to be cleared")
+	if _, ok := segState.AudioPacketSeenAt[audioIdx]; !ok {
+		t.Fatalf("audio timeline reset must keep observed-audio presence")
+	}
+}
+
+func TestTryStartSegmentWithAudioSyncDropsAudioPrerollBeforeVideoBoundary(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	videoIdx := -1
+	audioIdx := -1
+	for idx, ss := range streams {
+		if ss == nil {
+			continue
+		}
+		switch ss.CachedMediaType {
+		case astiav.MediaTypeVideo:
+			videoIdx = idx
+		case astiav.MediaTypeAudio:
+			audioIdx = idx
+		}
+	}
+	if videoIdx < 0 || audioIdx < 0 {
+		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
+	}
+	streams[videoIdx].AdvanceIngestReadinessOnVideoPacket(true)
+
+	audioPreroll := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+	audioPreroll.SetPts(0)
+	audioPreroll.SetDts(0)
+	audioPreroll.SetDuration(1920)
+
+	cleanBoundary := newPacketWithPayload(t, []byte{
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+	})
+	cleanBoundary.SetPts(90000)
+	cleanBoundary.SetDts(90000)
+	cleanBoundary.SetDuration(3600)
+
+	segState := &hlswriter.SegmentState{
+		WaitingForAudioSync: true,
+		PendingKeyPTS:       1.0,
+		WaitingAudioSince:   time.Now().Add(-2 * time.Second),
+		PendingAudio: map[int][]*astiav.Packet{
+			audioIdx: {audioPreroll},
+		},
+		PendingAudioTB: map[int]astiav.Rational{
+			audioIdx: streams[audioIdx].CachedTimeBase,
+		},
+		PendingVideo: map[int][]*astiav.Packet{
+			videoIdx: {cleanBoundary},
+		},
+		PendingVideoTB: map[int]astiav.Rational{
+			videoIdx: streams[videoIdx].CachedTimeBase,
+		},
+		PendingVideoAt: map[int][]time.Time{
+			videoIdx: {time.Now()},
+		},
+	}
+	defer releasePendingPackets(segState)
+	defer hlswriter.AbortCurrentSegment(segState)
+
+	sc := &config.StreamConfig{
+		StreamUID:       "uid_audio_preroll_video_boundary",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 10,
+	}
+	runner := &testRuntime{
+		running:  true,
+		sc:       sc,
+		segState: segState,
+		streams:  streams,
+	}
+
+	started := tryStartSegmentWithAudioSync(runner, segState, streams, sc)
+	if !started {
+		t.Fatalf("expected segment start on video boundary with observed audio stream")
+	}
+	if segState.StartPTS != 1.0 {
+		t.Fatalf("segment start PTS = %.3f, want video boundary 1.000", segState.StartPTS)
+	}
+	if _, ok := segState.StreamMap[audioIdx]; !ok {
+		t.Fatalf("observed audio stream must stay declared in the muxer")
+	}
+	if segState.SegmentVideoPkts == 0 {
+		t.Fatalf("expected pending boundary video to be written")
+	}
+	if segState.SegmentAudioPkts != 0 {
+		t.Fatalf("audio pre-roll before video boundary must not be written, got %d packets", segState.SegmentAudioPkts)
+	}
+	if segState.PendingAudio != nil || segState.PendingAudioTB != nil {
+		t.Fatalf("audio pre-roll must be consumed after startup")
 	}
 }
 

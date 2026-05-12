@@ -239,6 +239,28 @@ func audioAheadOfVideoTooFar(segState *hlswriter.SegmentState, ptsSec float64) b
 	return ptsSec-segState.SegmentLastVideo > activeAudioLeadCloseSec
 }
 
+func shouldBufferRotatingAudioForNextSegment(segState *hlswriter.SegmentState, s *StreamState, pkt *astiav.Packet, num int64, den int64) bool {
+	if segState == nil || s == nil || pkt == nil || s.InputStream == nil {
+		return false
+	}
+	if !segState.RotationReq || segState.Ctx == nil || s.CachedMediaType != astiav.MediaTypeAudio {
+		return false
+	}
+	base := pkt.Pts()
+	if base < 0 {
+		base = pkt.Dts()
+	}
+	if base < 0 {
+		return false
+	}
+	expectedDelta := expectedDeltaForPacket(pkt, s, num, den)
+	ptsSec, ok := projectedPacketSecForSegmentStart(segState, s.InputStream.Index(), base, expectedDelta, num, den, true)
+	if !ok {
+		return false
+	}
+	return audioAheadOfVideoTooFar(segState, ptsSec)
+}
+
 func videoAheadOfAudioTooFar(segState *hlswriter.SegmentState, ptsSec float64) bool {
 	if segState == nil || segState.SegmentAudioPkts == 0 || segState.SegmentLastAudio <= 0 {
 		return false
@@ -347,6 +369,7 @@ func handleAudioRejoinForActiveVideoOnlySegment(
 			uid, s.InputStream.Index())
 		segState.AudioSyncSuppressedUntil = time.Time{}
 		hlswriter.AbortCurrentSegmentWithConfig(segState, sc)
+		hlswriter.NoteRepeatedUnpublishedSegmentDrop(segState, sc, "short video-only audio rejoin", now)
 		bufferPendingAudio(segState, s, pkt)
 		segState.WaitingForKeyframe = true
 		segState.WaitingKeyframeSince = now
@@ -1103,6 +1126,13 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 			prevOut := int64(0)
 			if tl != nil && tl.LastOutDelta > 0 {
 				prevOut = oldUnits - tl.LastOutDelta
+			}
+			if hasSegmentStartPTS(segState) {
+				oldPtsSec := float64(oldUnits) * float64(num) / float64(den)
+				if oldPtsSec < segState.StartPTS-1e-3 {
+					pkt.Free()
+					continue
+				}
 			}
 			units = applyAudioAVSync(units, oldUnits, prevOut, tl, segState, num, den, expectedDelta)
 			pkt.SetPts(units)

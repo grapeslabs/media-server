@@ -182,6 +182,11 @@ func resetRepeatedSegmentDropState(state *SegmentState) {
 	state.LastRepeatedSegmentDrop = time.Time{}
 }
 
+// ResetRepeatedSegmentDropState clears repeated unpublished segment-drop tracking.
+func ResetRepeatedSegmentDropState(state *SegmentState) {
+	resetRepeatedSegmentDropState(state)
+}
+
 func resetSegmentVideoStartFlags(state *SegmentState) {
 	if state == nil {
 		return

@@ -223,15 +223,18 @@ func shouldKeepAudioRequiredDuringRecovery(segState *hlswriter.SegmentState, ss 
 }
 
 func hasMuxableAudioInStreams(segState *hlswriter.SegmentState, streams map[int]*StreamState) bool {
-	if isAudioSyncSuppressed(segState, time.Now()) {
-		return false
-	}
+	now := time.Now()
+	audioSyncSuppressed := isAudioSyncSuppressed(segState, now)
 	for _, ss := range streams {
 		if ss == nil || ss.CachedMediaType != astiav.MediaTypeAudio {
 			continue
 		}
 		target := resolveTargetCodecForAudio(segState, ss)
 		if isHLSSyncableAudioCodec(target) {
+			if audioSyncSuppressed &&
+				runtimeAudioExpectationForStream(segState, ss, now, nil) != hlswriter.SegmentAudioExpectationRequired {
+				continue
+			}
 			return true
 		}
 	}
@@ -270,7 +273,6 @@ func runtimeAudioExpectationForStream(segState *hlswriter.SegmentState, ss *Stre
 func buildSegmentInputStreams(segState *hlswriter.SegmentState, streams map[int]*StreamState, sc *config.StreamConfig) map[int]*astiav.Stream {
 	inStreams := make(map[int]*astiav.Stream, len(streams))
 	now := time.Now()
-	audioSyncSuppressed := isAudioSyncSuppressed(segState, now)
 	for idx, ss := range streams {
 		if ss == nil || ss.InputStream == nil {
 			continue
@@ -308,7 +310,7 @@ func buildSegmentInputStreams(segState *hlswriter.SegmentState, streams map[int]
 			}
 			expectation := runtimeAudioExpectationForStream(segState, ss, now, sc)
 			setSegmentAudioExpectation(segState, idx, expectation)
-			if audioSyncSuppressed || expectation != hlswriter.SegmentAudioExpectationRequired {
+			if expectation != hlswriter.SegmentAudioExpectationRequired {
 				continue
 			}
 		}

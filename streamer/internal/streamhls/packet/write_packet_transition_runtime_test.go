@@ -234,8 +234,17 @@ func TestTryStartSegmentWithAudioSyncTransitionWaitsForStablePendingAudio(t *tes
 	if segState.Ctx == nil {
 		t.Fatalf("expected opened muxer context after stable transition audio")
 	}
-	if segState.StartPTS <= 10.0 {
-		t.Fatalf("transition start pts = %.3f, want trimmed stable audio start > 10.0", segState.StartPTS)
+	if segState.StartPTS != 10.0 {
+		t.Fatalf("transition start pts = %.3f, want video boundary 10.000", segState.StartPTS)
+	}
+	if segState.SegmentVideoPkts == 0 {
+		t.Fatalf("expected transition start to write pending video boundary")
+	}
+	if segState.SegmentAudioPkts == 0 {
+		t.Fatalf("expected stable transition audio to be written after invalid pre-roll is trimmed")
+	}
+	if segState.SegmentFirstAudio < segState.StartPTS {
+		t.Fatalf("transition audio first pts = %.3f before segment start %.3f", segState.SegmentFirstAudio, segState.StartPTS)
 	}
 }
 
@@ -988,7 +997,7 @@ func TestBuildSegmentInputStreamsSetsRuntimeAudioExpectation(t *testing.T) {
 	}
 }
 
-func TestBuildSegmentInputStreamsExcludesRequiredAudioDuringSuppressedRecovery(t *testing.T) {
+func TestBuildSegmentInputStreamsKeepsRequiredAudioDuringSuppressedRecovery(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
 		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
@@ -1019,15 +1028,15 @@ func TestBuildSegmentInputStreamsExcludesRequiredAudioDuringSuppressedRecovery(t
 	sc := &config.StreamConfig{SegmentDuration: 10}
 
 	inStreams := buildSegmentInputStreams(segState, streams, sc)
-	if _, ok := inStreams[audioIdx]; ok {
-		t.Fatalf("audio stream must be excluded from segment inputs while sync suppression is active")
+	if _, ok := inStreams[audioIdx]; !ok {
+		t.Fatalf("required audio stream must stay in segment inputs while sync suppression is active")
 	}
 	if got := segState.SegmentAudioExpectation[audioIdx]; got != hlswriter.SegmentAudioExpectationRequired {
 		t.Fatalf("audio expectation = %v, want required for suppressed dirty recovery with recent real audio", got)
 	}
 }
 
-func TestBuildSegmentInputStreamsExcludesRequiredAudioAfterMismatchRecoveryGuard(t *testing.T) {
+func TestBuildSegmentInputStreamsKeepsRequiredAudioAfterMismatchRecoveryGuard(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
 		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
@@ -1056,8 +1065,8 @@ func TestBuildSegmentInputStreamsExcludesRequiredAudioAfterMismatchRecoveryGuard
 	sc := &config.StreamConfig{SegmentDuration: 10}
 
 	inStreams := buildSegmentInputStreams(segState, streams, sc)
-	if _, ok := inStreams[audioIdx]; ok {
-		t.Fatalf("audio stream must be excluded from segment inputs while sync suppression is active")
+	if _, ok := inStreams[audioIdx]; !ok {
+		t.Fatalf("required audio stream must stay in segment inputs after mismatch recovery guard")
 	}
 	if got := segState.SegmentAudioExpectation[audioIdx]; got != hlswriter.SegmentAudioExpectationRequired {
 		t.Fatalf("audio expectation = %v, want required for post-mismatch recovery guard", got)

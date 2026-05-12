@@ -95,6 +95,7 @@ func resetTransientSegmentState(state *hlswriter.SegmentState) {
 	state.MuxWriteErrStreak = 0
 	state.LastMuxWriteErrLog = time.Time{}
 	hlswriter.ResetTransitionDropState(state)
+	hlswriter.ResetRepeatedSegmentDropState(state)
 	state.LastTSCorrectionDiscontinuityAt = time.Time{}
 	hlswriter.ReleasePendingBuffers(state)
 	hlswriter.ClearPacketFreshnessState(state)
