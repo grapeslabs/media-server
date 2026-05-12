@@ -169,8 +169,11 @@ func TestApplyHLSDiscontinuityLockedResetsCoreState(t *testing.T) {
 	if segState.LastPtsUnits != nil || segState.LastMuxerDts != nil || segState.LastMuxerPts != nil || segState.LastParamHash != nil {
 		t.Fatalf("expected muxer/timeline caches to be reset")
 	}
-	if segState.LastGlobalMuxerDts != nil || segState.LastGlobalMuxerPts != nil {
-		t.Fatalf("expected global muxer/timeline caches to be reset")
+	if segState.LastGlobalMuxerDts == nil || segState.LastGlobalMuxerDts[0] != 290 || segState.LastGlobalMuxerDts[1] != 390 {
+		t.Fatalf("expected soft discontinuity to preserve global muxer dts floors, got %#v", segState.LastGlobalMuxerDts)
+	}
+	if segState.LastGlobalMuxerPts == nil || segState.LastGlobalMuxerPts[0] != 295 || segState.LastGlobalMuxerPts[1] != 395 {
+		t.Fatalf("expected soft discontinuity to preserve global muxer pts floors, got %#v", segState.LastGlobalMuxerPts)
 	}
 	for idx, timeline := range segState.Timeline {
 		if timeline == nil {

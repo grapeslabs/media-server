@@ -46,6 +46,39 @@ func QuerySegmentsInRange(sc *config.StreamConfig, start, end time.Time) ([]Segm
 	return out, nil
 }
 
+func QueryLatestSegments(sc *config.StreamConfig, limit int) ([]SegmentRecord, error) {
+	if sc == nil {
+		return nil, fmt.Errorf("nil stream config")
+	}
+	if strings.TrimSpace(sc.OutputDir) == "" {
+		return nil, fmt.Errorf("empty output dir")
+	}
+	idx, release, err := acquireIndex(sc.OutputDir)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	items, err := idx.QueryLatestSegments(nil, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SegmentRecord, 0, len(items))
+	for _, seg := range items {
+		out = append(out, SegmentRecord{
+			ID:            seg.ID,
+			StartTime:     seg.StartTime,
+			EndTime:       seg.EndTime,
+			DurationMS:    seg.DurationMS,
+			Discontinuity: seg.Discontinuity,
+			RelativePath:  filepath.ToSlash(seg.RelativePath),
+			SizeBytes:     seg.SizeBytes,
+			StorageState:  seg.StorageState,
+		})
+	}
+	return out, nil
+}
+
 func FindClosestSegment(sc *config.StreamConfig, target time.Time, radius time.Duration) (*SegmentRecord, error) {
 	if sc == nil {
 		return nil, fmt.Errorf("nil stream config")

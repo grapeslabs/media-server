@@ -49,6 +49,42 @@ func TestMarkAudioCodecSwitchTransitionRollback(t *testing.T) {
 	}
 }
 
+func TestTransitionAudioPacketValidationAACRequiresPayloadADTS(t *testing.T) {
+	fc := astiav.AllocFormatContext()
+	if fc == nil {
+		t.Fatalf("AllocFormatContext returned nil")
+	}
+	defer fc.Free()
+
+	audio := fc.NewStream(nil)
+	if audio == nil {
+		t.Fatalf("NewStream returned nil")
+	}
+	audio.CodecParameters().SetMediaType(astiav.MediaTypeAudio)
+	audio.CodecParameters().SetCodecID(astiav.CodecIDAac)
+	audio.CodecParameters().SetSampleRate(48000)
+	audio.CodecParameters().SetChannelLayout(astiav.ChannelLayoutStereo)
+	if err := audio.CodecParameters().SetExtraData([]byte{0x11, 0x90}); err != nil {
+		t.Fatalf("SetExtraData failed: %v", err)
+	}
+
+	segState := &hlswriter.SegmentState{}
+	ss := &StreamState{
+		InputStream:     audio,
+		CachedMediaType: astiav.MediaTypeAudio,
+		CachedCodecID:   astiav.CodecIDAac,
+	}
+	pkt := newPacketWithPayload(t, []byte{0x11, 0x22, 0x33, 0x44})
+	defer func() {
+		pkt.Unref()
+		pkt.Free()
+	}()
+
+	if isTransitionAudioPacketValid(segState, ss, pkt) {
+		t.Fatalf("AAC config extradata must not validate a non-ADTS AAC payload")
+	}
+}
+
 func TestMarkAudioCodecSwitchTransitionNoRollbackOutsideWindow(t *testing.T) {
 	segState := &hlswriter.SegmentState{}
 	t0 := time.Unix(2000, 0)
@@ -68,7 +104,7 @@ func TestTransitionAudioPacketValidationAAC(t *testing.T) {
 	}
 
 	// ADTS: 48kHz stereo (enough for ParseADTSHeader).
-	validPkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+	validPkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0xFF, 0xFC})
 	defer func() {
 		validPkt.Unref()
 		validPkt.Free()
@@ -84,6 +120,15 @@ func TestTransitionAudioPacketValidationAAC(t *testing.T) {
 	}()
 	if isTransitionAudioPacketValid(segState, ss, invalidPkt) {
 		t.Fatalf("invalid AAC packet must fail transition validation")
+	}
+
+	badSyncPkt := newPacketWithPayload(t, []byte{0xFF, 0xFD, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+	defer func() {
+		badSyncPkt.Unref()
+		badSyncPkt.Free()
+	}()
+	if isTransitionAudioPacketValid(segState, ss, badSyncPkt) {
+		t.Fatalf("AAC packet with invalid ADTS syncword must fail transition validation")
 	}
 }
 

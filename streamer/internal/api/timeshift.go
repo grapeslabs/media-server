@@ -28,6 +28,7 @@ var (
 	timeshiftRelPattern = regexp.MustCompile(`^/([A-Za-z0-9._-]+)/(?:.+-timeshift_rel-\d+|timeshift_rel-\d+)\.m3u8$`)
 	filteredPattern     = regexp.MustCompile(`^/([A-Za-z0-9._-]+)/(index|video|mono)-(\d+)-(\d+)\.m3u8$`)
 	screenshotPattern   = regexp.MustCompile(`^/([A-Za-z0-9._-]+)/(.*)\.jpg$`)
+	segmentTimePattern  = regexp.MustCompile(`segment_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(?:-\d+)?\.ts$`)
 )
 
 // adds timeshift-related HTTP endpoints to the muxer.
@@ -57,9 +58,16 @@ func handleTimeshiftRoot(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 		logging.Debugf("timeshift.method_not_allowed uid=%s method=%s path=%s", uid, r.Method, path)
+		w.Header().Set("Allow", "GET, HEAD, OPTIONS")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.Method == http.MethodOptions {
+		setHLSResponseHeaders(w)
+		w.Header().Set("Allow", "GET, HEAD, OPTIONS")
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if m := oldManifestPattern.FindStringSubmatch(path); m != nil {
@@ -129,7 +137,7 @@ func handleLiveManifest(w http.ResponseWriter, r *http.Request, sc *config.Strea
 		http.Error(w, "Live manifest not found", http.StatusNotFound)
 		return
 	}
-	serveM3u8(w, content)
+	serveM3u8(w, r, content)
 }
 
 func handleTimeshiftRel(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, sub string) {
@@ -163,7 +171,7 @@ func handleTimeshiftRel(w http.ResponseWriter, r *http.Request, sc *config.Strea
 		http.Error(w, "No segments found in the requested time range", http.StatusNotFound)
 		return
 	}
-	serveM3u8(w, m3u8)
+	serveM3u8(w, r, m3u8)
 }
 
 // generates a manifest for a specific time range.
@@ -178,7 +186,20 @@ func handleFilteredManifest(w http.ResponseWriter, r *http.Request, sc *config.S
 		http.Error(w, "No segments in the requested time range", http.StatusNotFound)
 		return
 	}
-	serveM3u8(w, m3u8)
+	serveM3u8(w, r, m3u8)
+}
+
+func segmentStartTimeFromPath(rel string) (time.Time, bool) {
+	name := filepath.Base(filepath.ToSlash(rel))
+	m := segmentTimePattern.FindStringSubmatch(name)
+	if m == nil {
+		return time.Time{}, false
+	}
+	t, err := time.ParseInLocation("2006-01-02_15-04-05", m[1], time.Local)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 // constructs a continuous HLS playlist from archived segments.
@@ -210,7 +231,13 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 	}
 	var realSegments []segEntry
 
-	indexSegments, err := hlsarchive.QuerySegmentsInRange(sc, startTimeLocal, endTimeLocal)
+	queryStart := startTimeLocal
+	queryEnd := endTimeLocal
+	if !isLive {
+		queryStart = startTimeLocal.Add(-24 * time.Hour)
+		queryEnd = endTimeLocal.Add(24 * time.Hour)
+	}
+	indexSegments, err := hlsarchive.QuerySegmentsInRange(sc, queryStart, queryEnd)
 	if err != nil {
 		logging.Warnf("timeshift.filtered.index_query_err uid=%s err=%v", sc.StreamUID, err)
 	}
@@ -233,6 +260,10 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 		segDur := float64(seg.DurationMS) / 1000.0
 		if segDur <= 0 {
 			segDur = fallbackDur.Seconds()
+		}
+		if pathStart, ok := segmentStartTimeFromPath(seg.RelativePath); ok {
+			segStart = pathStart
+			segEnd = segStart.Add(time.Duration(math.Round(segDur*1000)) * time.Millisecond)
 		}
 		// Only include segments that fall within or overlap the requested range.
 		if segStart.Before(endTimeLocal) && segEnd.After(startTimeLocal) {
@@ -357,9 +388,7 @@ func buildFilteredManifest(sc *config.StreamConfig, startTs, endTs int64, maxSeg
 	}
 
 	td := int(math.Ceil(maxDur))
-	if !isLive {
-		td = int(endTs - startTs)
-	} else if forceTarget > 0 && forceTarget > td {
+	if isLive && forceTarget > 0 && forceTarget > td {
 		td = forceTarget
 	}
 
@@ -707,12 +736,21 @@ func generateScreenshotFromTSFile(tsPath string) ([]byte, error) {
 }
 
 // writes an HLS playlist response with appropriate headers.
-func serveM3u8(w http.ResponseWriter, content string) {
-	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+func setHLSResponseHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, PUT, DELETE, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, DELETE, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "x-vsaas-session, x-no-redirect, origin, authorization, accept, range, content-type, x-add-effective, session, x-originator, x-sid")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges")
+}
+
+func serveM3u8(w http.ResponseWriter, r *http.Request, content string) {
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+	setHLSResponseHeaders(w)
+	if r.Method == http.MethodHead {
+		return
+	}
 	w.Write([]byte(content))
 }
 
@@ -730,7 +768,7 @@ func isNumeric(s string) bool {
 	return err == nil
 }
 
-// sends a single HLS .ts segment file as an attachment.
+// sends a single HLS .ts segment file.
 func serveSegmentDownload(w http.ResponseWriter, r *http.Request, sc *config.StreamConfig, rest string) error {
 	obj, err := openArchiveSegment(sc, rest)
 	if err != nil {
@@ -738,8 +776,6 @@ func serveSegmentDownload(w http.ResponseWriter, r *http.Request, sc *config.Str
 	}
 	defer obj.Reader.Close()
 
-	filename := obj.Name
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	if obj.ContentType != "" {
 		w.Header().Set("Content-Type", obj.ContentType)
 	} else {
@@ -748,10 +784,22 @@ func serveSegmentDownload(w http.ResponseWriter, r *http.Request, sc *config.Str
 	if obj.Size >= 0 {
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", obj.Size))
 	}
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	setHLSResponseHeaders(w)
+	setSegmentMediaResponseHeaders(w)
+	suppressSegmentRevalidation(r)
 	http.ServeContent(w, r, obj.Name, obj.ModTime, obj.Reader)
 	return nil
+}
+
+func setSegmentMediaResponseHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
+}
+
+func suppressSegmentRevalidation(r *http.Request) {
+	r.Header.Del("If-Modified-Since")
+	r.Header.Del("If-None-Match")
 }
 
 func shouldPreservePrimaryHintFallbackError(err error) bool {

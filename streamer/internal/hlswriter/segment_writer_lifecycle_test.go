@@ -782,7 +782,7 @@ func TestCloseCurrentSegmentDropsTransitionSegmentWithoutReconnect(t *testing.T)
 	}
 }
 
-func TestCloseCurrentSegmentKeepsShortNonEmptySegment(t *testing.T) {
+func TestCloseCurrentSegmentDropsShortNonEmptySegment(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), false)
 	state, _, _ := startLifecycleTestSegment(t, sc, false, 46.0)
 	tmpPath := state.TmpPath
@@ -791,28 +791,23 @@ func TestCloseCurrentSegmentKeepsShortNonEmptySegment(t *testing.T) {
 
 	CloseCurrentSegment(state, sc, 46.5)
 
-	finalPath := strings.TrimSuffix(tmpPath, tmpSuffix)
-	if _, err := os.Stat(finalPath); err != nil {
-		t.Fatalf("short non-empty segment must be finalized, err=%v", err)
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("short non-empty segment must remove temp file, err=%v", err)
 	}
-	if state.CompletedSegments != 1 {
-		t.Fatalf("CompletedSegments = %d, want 1", state.CompletedSegments)
+	if state.CompletedSegments != 0 {
+		t.Fatalf("CompletedSegments = %d, want 0", state.CompletedSegments)
 	}
-	if state.PendingDiscontinuity {
-		t.Fatalf("short non-empty segment must not arm discontinuity")
+	if !state.PendingDiscontinuity {
+		t.Fatalf("short non-empty segment must arm discontinuity")
 	}
 
 	entries := loadArchiveEntries(t, state, sc)
-	if len(entries) != 1 {
-		t.Fatalf("archive entries = %d, want 1", len(entries))
+	if len(entries) != 0 {
+		t.Fatalf("archive entries = %d, want 0", len(entries))
 	}
 
-	playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID)
-	if !ok {
-		t.Fatalf("live playlist snapshot missing for stream %q", sc.StreamUID)
-	}
-	if !strings.Contains(playlist, "#EXTINF:0.500,") {
-		t.Fatalf("playlist must include short segment duration, got:\n%s", playlist)
+	if playlist, ok := GlobalLivePlaylistStore.Load(sc.StreamUID); ok && strings.Contains(playlist, "#EXTINF:0.500,") {
+		t.Fatalf("playlist must not include dropped short segment, got:\n%s", playlist)
 	}
 }
 
@@ -1109,7 +1104,7 @@ func TestCloseCurrentSegmentPersistsStableArchiveIntervalFromDuration(t *testing
 	}
 }
 
-func TestCloseCurrentSegmentAppliesArchiveGapOnlyWhenReconnectPending(t *testing.T) {
+func TestCloseCurrentSegmentPersistsArchiveIntervalFromPublishTime(t *testing.T) {
 	sc := newLifecycleTestConfig(t, t.Name(), false)
 
 	first, _, _ := startLifecycleTestSegment(t, sc, false, 200.0)
@@ -1126,21 +1121,24 @@ func TestCloseCurrentSegmentAppliesArchiveGapOnlyWhenReconnectPending(t *testing
 	second, _, _ := startLifecycleTestSegment(t, sc, false, 204.0)
 	writeLifecycleSegmentPayload(t, second)
 	seedSegmentForSuccessfulClose(second, 4.0, false)
-	second.ArchiveGapPending = true
 	second.SegmentStartTime = firstEnd.Add(5 * time.Second)
 	second.LastWriteTime = second.SegmentStartTime.Add(2 * time.Second)
+	beforeClose := time.Now()
 	CloseCurrentSegment(second, sc, 208.0)
+	afterClose := time.Now()
 
 	entries = loadArchiveEntries(t, second, sc)
 	if len(entries) != 2 {
 		t.Fatalf("archive entries after second close = %d, want 2", len(entries))
 	}
-	firstRec := entries[0]
 	secondRec := entries[1]
 
-	gap := secondRec.StartTime.Sub(firstRec.EndTime)
-	if gap < 4500*time.Millisecond || gap > 5500*time.Millisecond {
-		t.Fatalf("archive reconnect gap = %s, want ~= 5s", gap)
+	if secondRec.EndTime.Before(beforeClose.Add(-250*time.Millisecond)) ||
+		secondRec.EndTime.After(afterClose.Add(250*time.Millisecond)) {
+		t.Fatalf("second archive end_time = %s, want near publish window [%s, %s]",
+			secondRec.EndTime.Format(time.RFC3339Nano),
+			beforeClose.Format(time.RFC3339Nano),
+			afterClose.Format(time.RFC3339Nano))
 	}
 	secondSpan := secondRec.EndTime.Sub(secondRec.StartTime)
 	if secondSpan < 3750*time.Millisecond || secondSpan > 4250*time.Millisecond {

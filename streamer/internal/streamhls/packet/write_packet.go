@@ -187,6 +187,33 @@ func WritePacketLocked(pkt *astiav.Packet, s *StreamState, r Runtime) error {
 		}
 	}
 afterAudioCodecProbe:
+	if audioCodecChange {
+		hasAudio = hasMuxableAudioInStreams(segState, streams)
+	}
+	if !isVideo && !isCorrupt && !isMuxableAudioPacket(segState, s, pkt) {
+		recordInvalidMuxableAudioPacket(segState, s)
+		if needDiscontinuity && audioCodecChange {
+			handleWritePacketDiscontinuityTransitionPolicy(
+				pkt,
+				s,
+				segState,
+				sc,
+				hasVideo,
+				hasAudio,
+				false,
+				false,
+				true,
+				true,
+				audioCodecFrom,
+				audioCodecTo,
+				false,
+				0,
+				now,
+			)
+		}
+		return nil
+	}
+
 	if segState.Ctx == nil && hasVideo && isVideo && hasAudio && isVideoBoundaryStartPacket(pkt, s) && s.IsIngestReady() {
 		if !videoConfigReadyForStartWithFallback(segState, s, sc, pkt) {
 			maybeLogStartupBlocked(segState, sc, now, "waiting for video codec config", startupWaited, isKey, hasAudio)

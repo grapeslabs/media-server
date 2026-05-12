@@ -2,6 +2,7 @@ package packet
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"time"
 
@@ -73,6 +74,68 @@ func pendingAudioFirstSec(segState *hlswriter.SegmentState, streams map[int]*Str
 		return 0, false
 	}
 	return minSec, true
+}
+
+func dropPendingAudio(segState *hlswriter.SegmentState) {
+	if segState == nil || segState.PendingAudio == nil {
+		return
+	}
+	for _, list := range segState.PendingAudio {
+		for _, pkt := range list {
+			if pkt == nil {
+				continue
+			}
+			pkt.Unref()
+			pkt.Free()
+		}
+	}
+	segState.PendingAudio = nil
+	segState.PendingAudioTB = nil
+}
+
+func resetAudioTimelineState(segState *hlswriter.SegmentState, streams map[int]*StreamState) {
+	if segState == nil {
+		return
+	}
+
+	for idx, ss := range streams {
+		if ss == nil || ss.CachedMediaType != astiav.MediaTypeAudio {
+			continue
+		}
+
+		if segState.Timeline != nil {
+			if tl := segState.Timeline[idx]; tl != nil {
+				*tl = hlswriter.TimelineState{}
+			}
+		}
+		if segState.LastPtsUnits != nil {
+			delete(segState.LastPtsUnits, idx)
+		}
+		if segState.LastGlobalMuxerDts != nil {
+			delete(segState.LastGlobalMuxerDts, idx)
+		}
+		if segState.LastGlobalMuxerPts != nil {
+			delete(segState.LastGlobalMuxerPts, idx)
+		}
+		if segState.StreamMap != nil {
+			if out := segState.StreamMap[idx]; out != nil {
+				outIdx := out.Index()
+				if segState.LastMuxerDts != nil {
+					delete(segState.LastMuxerDts, outIdx)
+				}
+				if segState.LastMuxerPts != nil {
+					delete(segState.LastMuxerPts, outIdx)
+				}
+			}
+		}
+		if segState.AudioPacketSeenAt != nil {
+			delete(segState.AudioPacketSeenAt, idx)
+		}
+	}
+
+	segState.LastAudioSec = 0
+	segState.AVSyncOffsetSec = 0
+	segState.AVSyncReady = false
 }
 
 func pendingVideoCount(segState *hlswriter.SegmentState) int {
@@ -172,39 +235,66 @@ func projectedPacketSecForSegmentStart(segState *hlswriter.SegmentState, streamI
 		den = 1
 	}
 
-	if segState == nil {
-		return float64(base) * float64(num) / float64(den), true
+	if segState != nil && segState.Timeline != nil {
+		if tl := segState.Timeline[streamIdx]; tl != nil && tl.Init {
+			if units, ok := projectedTimelineOutputUnits(tl, base, expectedDelta, num, den); ok {
+				return float64(units) * float64(num) / float64(den), true
+			}
+		}
 	}
-	tl := getTimelineState(segState, streamIdx)
-	if tl == nil {
-		return float64(base) * float64(num) / float64(den), true
+	return float64(base) * float64(num) / float64(den), true
+}
+
+func projectedTimelineOutputUnits(tl *hlswriter.TimelineState, base int64, expectedDelta int64, num, den int64) (int64, bool) {
+	if tl == nil || !tl.Init || base < 0 {
+		return 0, false
+	}
+	if num == 0 {
+		num = 1
+	}
+	if den == 0 {
+		den = 1
 	}
 
-	tlCopy := *tl
 	step := expectedDelta
 	if step <= 0 {
-		step = tlCopy.LastOutDelta
+		step = tl.LastOutDelta
 	}
 	if step <= 0 {
 		step = 1
 	}
 
-	projectedBase := base
-	if tlCopy.DiscActive {
-		if tlCopy.Init {
-			projectedBase = tlCopy.LastInPts + step
+	tbChanged := tl.TimeBaseNum != num || tl.TimeBaseDen != den
+	if tbChanged {
+		oldNum := tl.TimeBaseNum
+		oldDen := tl.TimeBaseDen
+		if oldNum == 0 {
+			oldNum = 1
 		}
-	} else if gap, _, _ := detectTimingDiscontinuity(&tlCopy, projectedBase, expectedDelta, num, den, isAudio); gap {
-		tlCopy.DiscActive = true
-		tlCopy.DiscClearCount = 0
-		if tlCopy.Init {
-			projectedBase = tlCopy.LastInPts + step
+		if oldDen == 0 {
+			oldDen = 1
 		}
+		prevOutSec := float64(tl.LastOutPts) * float64(oldNum) / float64(oldDen)
+		prevOut := int64(math.Round(prevOutSec * float64(den) / float64(num)))
+		if expectedDelta <= 0 && tl.LastOutDelta > 0 {
+			lastDeltaSec := float64(tl.LastOutDelta) * float64(oldNum) / float64(oldDen)
+			step = int64(math.Round(lastDeltaSec * float64(den) / float64(num)))
+			if step <= 0 {
+				step = 1
+			}
+		}
+		out := prevOut + step
+		if base > out {
+			out = base
+		}
+		return out, true
 	}
 
-	units := normalizeTimeline(projectedBase, &tlCopy, num, den, expectedDelta)
-	sec := float64(units) * float64(num) / float64(den)
-	return sec, true
+	out := base + tl.PtsOffset
+	if base < tl.LastInPts || out <= tl.LastOutPts {
+		out = tl.LastOutPts + step
+	}
+	return out, true
 }
 
 func audioSyncWaitTimeout(sc *config.StreamConfig) time.Duration {
@@ -443,7 +533,7 @@ func forceResetTransitionBacklog(segState *hlswriter.SegmentState) {
 		return
 	}
 	hlswriter.ReleasePendingBuffers(segState)
-	hlswriter.ClearMuxerTimestampFloors(segState)
+	hlswriter.ClearLocalMuxerTimestampFloors(segState)
 	segState.WaitingForAudioSync = false
 	segState.WaitingAudioSince = time.Time{}
 	segState.WaitingForKeyframe = true
@@ -672,13 +762,14 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 			segState.PendingKeyPTS = 0
 
 			flushPendingVideo(segState, streams, sc)
-			flushPendingAudio(segState, streams, sc)
+			dropPendingAudio(segState)
 			applyTransitionKeyframeGateAfterStart(segState, streams)
 			return true
 		}
 		return false
 	}
 	startSec := segState.PendingKeyPTS
+	dropPendingAudioOnStart := false
 	maxAudioLeadSec := 5.0
 	if sc != nil && sc.SegmentDuration > 0 {
 		candidate := float64(sc.SegmentDuration * 2)
@@ -696,8 +787,15 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 		if sc != nil {
 			uid = sc.StreamUID
 		}
-		logging.Warnf("HLS audio sync: ignoring implausible audio lead (uid:%s key=%.3f audio=%.3f lead=%.3fs)",
-			uid, segState.PendingKeyPTS, audioFirstSec, audioFirstSec-segState.PendingKeyPTS)
+		suppressFor := audioSyncSuppressionDuration(sc)
+		until := time.Now().Add(suppressFor)
+		if until.After(segState.AudioSyncSuppressedUntil) {
+			segState.AudioSyncSuppressedUntil = until
+		}
+		resetAudioTimelineState(segState, streams)
+		dropPendingAudioOnStart = true
+		logging.Warnf("HLS audio sync: implausible audio lead (uid:%s key=%.3f audio=%.3f lead=%.3fs) -> start video-first, drop pending audio, suppress for %s",
+			uid, segState.PendingKeyPTS, audioFirstSec, audioFirstSec-segState.PendingKeyPTS, suppressFor)
 	}
 
 	videoStartSec, videoReady := preparePendingTransitionVideoForStart(segState, streams)
@@ -775,7 +873,11 @@ func tryStartSegmentWithAudioSync(r Runtime, segState *hlswriter.SegmentState, s
 	segState.PendingKeyPTS = 0
 
 	flushPendingVideo(segState, streams, sc)
-	flushPendingAudio(segState, streams, sc)
+	if dropPendingAudioOnStart {
+		dropPendingAudio(segState)
+	} else {
+		flushPendingAudio(segState, streams, sc)
+	}
 	applyTransitionKeyframeGateAfterStart(segState, streams)
 	return true
 }

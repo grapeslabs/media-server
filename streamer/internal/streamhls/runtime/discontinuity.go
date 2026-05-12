@@ -1,12 +1,18 @@
 package runtime
 
 import (
+	"strings"
 	"time"
 	"videostream/internal/logging"
 
 	"videostream/internal/config"
 	"videostream/internal/hlswriter"
 )
+
+func discontinuityResetsOutputClock(reason string) bool {
+	reason = strings.ToLower(reason)
+	return strings.Contains(reason, "loop rewind")
+}
 
 func ApplyHLSDiscontinuityLocked(segState *hlswriter.SegmentState, sc *config.StreamConfig, waitForKeyframe bool, reason string) {
 	if segState == nil {
@@ -24,8 +30,16 @@ func ApplyHLSDiscontinuityLocked(segState *hlswriter.SegmentState, sc *config.St
 	segState.PendingDiscontinuity = true
 	segState.DiscontinuityResetDone = false
 	segState.StartPTS = 0
-	hlswriter.MarkTimelineDiscontinuity(segState)
-	hlswriter.ClearMuxerTimestampFloors(segState)
+	segState.HasStartPTS = false
+	segState.FirstPTS = 0
+	segState.LastPTS = 0
+	if discontinuityResetsOutputClock(reason) {
+		hlswriter.ResetTimelineState(segState)
+		hlswriter.ClearMuxerTimestampFloors(segState)
+	} else {
+		hlswriter.MarkTimelineDiscontinuity(segState)
+		hlswriter.ClearLocalMuxerTimestampFloors(segState)
+	}
 	segState.LastParamHash = nil
 	segState.OutStreamMedia = nil
 	segState.LastVideoSec = 0

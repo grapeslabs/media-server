@@ -462,29 +462,29 @@ func ParseADTSHeader(data []byte) (sampleRate int, channels int, ok bool) {
 	if n < 7 {
 		return 0, 0, false
 	}
-	maxScan := n
-	if maxScan > 64 {
-		maxScan = 64
+	if data[0] != 0xFF || (data[1]&0xF0) != 0xF0 {
+		return 0, 0, false
 	}
-	for i := 0; i+7 <= maxScan; i++ {
-		if data[i] != 0xFF || (data[i+1]&0xF0) != 0xF0 {
-			continue
-		}
-		sfIdx := (data[i+2] & 0x3C) >> 2
-		if int(sfIdx) >= len(aacSampleRates) {
-			continue
-		}
-		ch := int(((data[i+2] & 0x1) << 2) | ((data[i+3] & 0xC0) >> 6))
-		if ch <= 0 {
-			continue
-		}
-		sr := aacSampleRates[sfIdx]
-		if sr <= 0 {
-			continue
-		}
-		return sr, ch, true
+	if data[1]&0x06 != 0 {
+		return 0, 0, false
 	}
-	return 0, 0, false
+	sfIdx := (data[2] & 0x3C) >> 2
+	if int(sfIdx) >= len(aacSampleRates) {
+		return 0, 0, false
+	}
+	ch := int(((data[2] & 0x1) << 2) | ((data[3] & 0xC0) >> 6))
+	if ch <= 0 {
+		return 0, 0, false
+	}
+	frameLen := int(data[3]&0x03)<<11 | int(data[4])<<3 | int(data[5]&0xE0)>>5
+	if frameLen < 7 || frameLen > n {
+		return 0, 0, false
+	}
+	sr := aacSampleRates[sfIdx]
+	if sr <= 0 {
+		return 0, 0, false
+	}
+	return sr, ch, true
 }
 
 // ParseMPEGAudioHeader extracts sample rate and channel count from an MPEG audio frame header (MP2/MP3).

@@ -421,6 +421,9 @@ func shouldDropTransitionSegment(state *SegmentState, sc *config.StreamConfig, d
 	if state == nil {
 		return false, ""
 	}
+	if state.SegmentActiveVideoFormatChanged {
+		return true, newDropReason(dropVideoFormat, "invalid transition segment (active_video_format_changed=%t)", state.SegmentActiveVideoFormatChanged).message
+	}
 	transitionStart := state.SegmentTransitionAudioSwitch
 	audioSwitchTail := state.SegmentEndedByAudioSwitch
 	sequenceActive := audioTransitionSequenceActive(state)
@@ -531,4 +534,18 @@ func MarkTimelineDiscontinuity(state *SegmentState) {
 			tl.LastOutDelta = 1
 		}
 	}
+}
+
+func resetTimelineState(state *SegmentState) {
+	if state == nil || state.Timeline == nil {
+		return
+	}
+	for idx := range state.Timeline {
+		delete(state.Timeline, idx)
+	}
+}
+
+// ResetTimelineState drops stale timestamp correction state before a fresh media boundary.
+func ResetTimelineState(state *SegmentState) {
+	resetTimelineState(state)
 }

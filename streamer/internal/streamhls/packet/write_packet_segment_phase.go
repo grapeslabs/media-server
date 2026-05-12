@@ -84,6 +84,17 @@ func handleWritePacketSegmentLifecycleAndWrite(
 		segState.RotationReq = true
 	}
 
+	if segState.RotationReq {
+		if isVideo && !isKey {
+			maybeReconnectOnKeyframeTimeout(r, segState, sc)
+			return nil
+		}
+		if hasVideo && !isVideo {
+			bufferPendingAudio(segState, s, pkt)
+			return nil
+		}
+	}
+
 	if segState.RotationReq && isVideo && isKey {
 		newStart := segmentStartForPacket(pts, sc, hasVideo, isVideo, isKey)
 

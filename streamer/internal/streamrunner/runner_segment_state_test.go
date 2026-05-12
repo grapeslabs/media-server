@@ -81,6 +81,16 @@ func seedReconnectSegmentState(t *testing.T) (*StreamRunner, int64) {
 	segState.NoTSVideoLastLog = map[int]time.Time{1: time.Now()}
 	segState.NoTSVideoStreak = map[int]int64{1: 8}
 	segState.NoTSVideoFirstAt = map[int]time.Time{1: time.Now().Add(-2 * time.Second)}
+	segState.PreferWallclockVideoTS = true
+	segState.Timeline = map[int]*hlswriter.TimelineState{
+		1: {
+			Init:         true,
+			LastInPts:    777,
+			LastOutPts:   777,
+			LastOutDelta: 1,
+			DiscActive:   true,
+		},
+	}
 	segState.InvalidAVDropStreak = 4
 	segState.LastInvalidAVDrop = time.Now()
 	segState.NeedInputReconnect = true
@@ -171,6 +181,12 @@ func TestResetSegmentStateForReconnect(t *testing.T) {
 	}
 	if runner.SegState.NoTSVideoStreak != nil || runner.SegState.NoTSVideoFirstAt != nil {
 		t.Fatalf("reconnect reset must clear no-TS escalation tracking")
+	}
+	if runner.SegState.PreferWallclockVideoTS {
+		t.Fatalf("reconnect reset must disable wallclock video timestamp mode")
+	}
+	if runner.SegState.Timeline != nil {
+		t.Fatalf("reconnect reset must clear timeline cache")
 	}
 	if runner.SegState.PendingAudioSwitchTransition || runner.SegState.PendingAudioSwitchRollback || runner.SegState.SegmentTransitionAudioSwitch || runner.SegState.SegmentTransitionRollback {
 		t.Fatalf("reconnect reset must clear transition flags")

@@ -353,6 +353,17 @@ func TestShouldDropTransitionSegmentDropsTransitionSegmentWithActiveVideoFormatC
 	}
 }
 
+func TestShouldDropTransitionSegmentDropsNonTransitionSegmentWithActiveVideoFormatChange(t *testing.T) {
+	state := &SegmentState{
+		SegmentActiveVideoFormatChanged: true,
+	}
+
+	drop, _ := shouldDropTransitionSegment(state, &config.StreamConfig{SegmentDuration: 10}, 10.0)
+	if !drop {
+		t.Fatalf("segment with active video format change must be dropped even outside audio transition")
+	}
+}
+
 func TestShouldAbortTransitionSegmentEarlyOnTransitionCorrectionStorm(t *testing.T) {
 	state := &SegmentState{
 		SegmentTransitionAudioSwitch: true,

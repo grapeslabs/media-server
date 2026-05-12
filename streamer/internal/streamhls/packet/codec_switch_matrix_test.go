@@ -466,7 +466,7 @@ func TestHasMuxableAudioInStreamsUsesCodecOverride(t *testing.T) {
 
 	segState.CodecOverride[audio.InputStream.Index()] = astiav.CodecIDMp2
 	if !hasMuxableAudioInStreams(segState, streams) {
-		t.Fatalf("override to mp2 must enable muxable-audio sync path")
+		t.Fatalf("override to mp2 must enable muxable HLS audio sync path")
 	}
 }
 

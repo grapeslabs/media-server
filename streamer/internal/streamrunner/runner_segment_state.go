@@ -38,6 +38,7 @@ func resetTransientSegmentState(state *hlswriter.SegmentState) {
 
 	state.StreamMap = nil
 	state.OutStreamMedia = nil
+	state.Timeline = nil
 	hlswriter.ClearMuxerTimestampFloors(state)
 	state.LastVideoSec = 0
 	state.LastAudioSec = 0
@@ -83,6 +84,7 @@ func resetTransientSegmentState(state *hlswriter.SegmentState) {
 	hlswriter.ClearPacketFreshnessState(state)
 	state.NoTSVideoStreak = nil
 	state.NoTSVideoFirstAt = nil
+	state.PreferWallclockVideoTS = false
 	state.AudioTransitionBaseAudioSignature = ""
 	state.AudioTransitionBaseVideoSignature = ""
 	state.AudioTransitionTargetAudioSignature = ""

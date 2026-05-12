@@ -8,7 +8,7 @@ import (
 	"videostream/internal/config"
 )
 
-func TestUpdateWallclockVideoTimestampPreferenceEnablesOnMismatch(t *testing.T) {
+func TestUpdateWallclockVideoTimestampPreferenceReportsMismatchWithoutEnablingWallclock(t *testing.T) {
 	state := &SegmentState{}
 	sc := &config.StreamConfig{StreamUID: "uid_wall_enable"}
 
@@ -18,8 +18,8 @@ func TestUpdateWallclockVideoTimestampPreferenceEnablesOnMismatch(t *testing.T) 
 	if updateWallclockVideoTimestampPreference(state, sc, "seg.ts", 13.333, 1024, start, now) {
 		t.Fatalf("clean mismatch must not force segment drop")
 	}
-	if !state.PreferWallclockVideoTS {
-		t.Fatalf("expected wall-clock video mode to be enabled")
+	if state.PreferWallclockVideoTS {
+		t.Fatalf("clean mismatch must not enable wall-clock video mode")
 	}
 }
 

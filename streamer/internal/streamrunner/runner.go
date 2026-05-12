@@ -109,6 +109,19 @@ readLoop:
 				continue readLoop
 			}
 			idle := time.Since(lastSuccessfulReadAt)
+			if shouldSoftReopenHTTPReadError(inputURL, r.SC != nil && r.SC.EnableRTSP, err) {
+				logging.Warnf(
+					"ReadFrame reached HTTP EOF (uid:%s): %v idle=%.3fs - soft input reopen",
+					r.SC.StreamUID,
+					err,
+					idle.Seconds(),
+				)
+				if !supervisor.performSoftInputReopen("read-frame-eof", err.Error()) {
+					goto flush
+				}
+				lastSuccessfulReadAt = time.Now()
+				continue readLoop
+			}
 			logging.Warnf(
 				"ReadFrame failed (uid:%s): %v idle=%.3fs active_transport=%s preferred_transport=%s - attempting reconnect",
 				r.SC.StreamUID,

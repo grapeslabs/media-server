@@ -142,6 +142,20 @@ func TestApplyInputOpenOptionsHTTPSetsProbeAndFFlags(t *testing.T) {
 	if fflags == nil || fflags.Value() != liveInputFFlags {
 		t.Fatalf("fflags = %v, want %q", fflags, liveInputFFlags)
 	}
+	for key, want := range map[string]string{
+		"reconnect":                  "1",
+		"reconnect_at_eof":           "1",
+		"reconnect_on_network_error": "1",
+		"reconnect_on_http_error":    "4xx,5xx",
+		"reconnect_streamed":         "1",
+		"reconnect_delay_max":        httpReconnectDelayMax,
+		"reconnect_delay_total_max":  httpReconnectDelayTotal,
+	} {
+		entry := dict.Get(key, nil, 0)
+		if entry == nil || entry.Value() != want {
+			t.Fatalf("%s = %v, want %q", key, entry, want)
+		}
+	}
 }
 
 func TestApplyInputOpenOptionsSkipsLiveFlagsForFileInput(t *testing.T) {

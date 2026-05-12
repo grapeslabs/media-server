@@ -112,41 +112,13 @@ func expectedDeltaForPacket(pkt *astiav.Packet, s *StreamState, num, den int64) 
 		return 0
 	}
 	if s.CachedMediaType == astiav.MediaTypeAudio {
+		if frameDelta := expectedAudioFrameDeltaForPacket(pkt, s, num, den); frameDelta > 0 {
+			return frameDelta
+		}
 		if d := pkt.Duration(); d > 0 {
 			return sanitizeExpectedDeltaUnits(d, s.CachedMediaType, num, den)
 		}
-		if s.InputStream == nil {
-			return 0
-		}
-		cp := s.InputStream.CodecParameters()
-		if cp == nil {
-			return 0
-		}
-		sr := int64(cp.SampleRate())
-		if sr <= 0 && cp.CodecID() == astiav.CodecIDAac {
-			if psr, _, ok := utils.ParseADTSHeader(pkt.Data()); ok {
-				sr = int64(psr)
-			}
-		}
-		if sr <= 0 && cp.CodecID() == astiav.CodecIDOpus {
-			sr = 48000
-		}
-		if sr <= 0 {
-			return 0
-		}
-		samples := int64(audioSamplesPerFrame(cp.CodecID()))
-		if samples <= 0 {
-			return 0
-		}
-		if num == 0 || den == 0 {
-			return 0
-		}
-		unitsPerSec := float64(den) / float64(num)
-		step := unitsPerSec * float64(samples) / float64(sr)
-		if step <= 0 || math.IsNaN(step) || math.IsInf(step, 0) {
-			return 0
-		}
-		return sanitizeExpectedDeltaUnits(int64(math.Round(step)), s.CachedMediaType, num, den)
+		return 0
 	}
 	if s.CachedMediaType != astiav.MediaTypeVideo {
 		if d := pkt.Duration(); d > 0 {
@@ -190,6 +162,42 @@ func expectedDeltaForPacket(pkt *astiav.Packet, s *StreamState, num, den int64) 
 		return durationDelta
 	}
 	return 0
+}
+
+func expectedAudioFrameDeltaForPacket(pkt *astiav.Packet, s *StreamState, num, den int64) int64 {
+	if pkt == nil || s == nil || s.InputStream == nil {
+		return 0
+	}
+	cp := s.InputStream.CodecParameters()
+	if cp == nil {
+		return 0
+	}
+	codecID := s.EffectiveCodecID()
+	if codecID == 0 {
+		codecID = cp.CodecID()
+	}
+	sr := int64(cp.SampleRate())
+	if codecID == astiav.CodecIDAac {
+		if psr, _, ok := utils.ParseADTSHeader(pkt.Data()); ok {
+			sr = int64(psr)
+		}
+	}
+	if sr <= 0 && codecID == astiav.CodecIDOpus {
+		sr = 48000
+	}
+	if sr <= 0 {
+		return 0
+	}
+	samples := int64(audioSamplesPerFrame(codecID))
+	if samples <= 0 || num == 0 || den == 0 {
+		return 0
+	}
+	unitsPerSec := float64(den) / float64(num)
+	step := unitsPerSec * float64(samples) / float64(sr)
+	if step <= 0 || math.IsNaN(step) || math.IsInf(step, 0) {
+		return 0
+	}
+	return sanitizeExpectedDeltaUnits(int64(math.Round(step)), s.CachedMediaType, num, den)
 }
 
 func applyAudioAVSync(units int64, oldUnits int64, prevOut int64, tl *hlswriter.TimelineState, segState *hlswriter.SegmentState, num, den int64, expectedDelta int64) int64 {
@@ -243,10 +251,7 @@ func applyAudioAVSync(units int64, oldUnits int64, prevOut int64, tl *hlswriter.
 		}
 		if step > 0 && prevOut > 0 {
 			delta := units - prevOut
-			minDelta := step / 2
-			if minDelta < 1 {
-				minDelta = 1
-			}
+			minDelta := step
 			if delta < minDelta {
 				units = prevOut + minDelta
 				delta = units - prevOut
@@ -359,29 +364,7 @@ func normalizeTimeline(base int64, tl *hlswriter.TimelineState, num, den int64, 
 		step = 1
 	}
 
-	unitsPerSec := den / num
-	if unitsPerSec <= 0 {
-		unitsPerSec = 1
-	}
-	jumpLimit := unitsPerSec * 10
-	if expectedDelta > 0 && expectedDelta*10 > jumpLimit {
-		jumpLimit = expectedDelta * 10
-	}
-	if jumpLimit <= 0 {
-		jumpLimit = unitsPerSec
-	}
-
-	inDelta := orig - prevIn
-	badDelta := false
-	if expectedDelta > 0 {
-		// Keep naturally varying monotonic input timestamps untouched.
-		// Escalate only on backward/equal or implausibly large forward jumps.
-		if inDelta <= 0 || inDelta > expectedDelta*32 {
-			badDelta = true
-		}
-	}
-
-	if orig < prevIn || inDelta > jumpLimit || badDelta {
+	if orig < prevIn {
 		out = prevOut + step
 		tl.PtsOffset = out - orig
 	}

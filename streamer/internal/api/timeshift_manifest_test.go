@@ -73,6 +73,63 @@ func TestBuildFilteredManifestUsesIndexedWallClockRangesForGapDetection(t *testi
 	}
 }
 
+func TestBuildFilteredManifestUsesSegmentTargetDurationForVODWindow(t *testing.T) {
+	restoreProvider := setConfigManagerProviderForTest(func() configManager { return nil })
+	defer restoreProvider()
+
+	sc := &config.StreamConfig{
+		StreamUID:       "timeshift_manifest_vod_target_duration",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 10,
+	}
+	idx := openTimeshiftIndex(t, sc.OutputDir)
+
+	base := time.Date(2026, 4, 15, 13, 0, 0, 0, time.UTC)
+	insertTimeshiftManifestSegment(t, idx, base, base.Add(10*time.Second), 10_000, "2026/04/15/13/segment_a.ts", false)
+	insertTimeshiftManifestSegment(t, idx, base.Add(10*time.Second), base.Add(22*time.Second), 12_000, "2026/04/15/13/segment_b.ts", false)
+
+	manifest := buildFilteredManifest(sc, base.Unix(), base.Add(600*time.Second).Unix(), 0, sc.SegmentDuration, false)
+	if manifest == "" {
+		t.Fatal("buildFilteredManifest() returned empty manifest")
+	}
+	if !strings.Contains(manifest, "#EXT-X-TARGETDURATION:12") {
+		t.Fatalf("VOD target duration must follow max segment duration, got:\n%s", manifest)
+	}
+	if strings.Contains(manifest, "#EXT-X-TARGETDURATION:600") {
+		t.Fatalf("VOD target duration must not use requested window length, got:\n%s", manifest)
+	}
+}
+
+func TestBuildFilteredManifestFiltersVODBySegmentFilenameTime(t *testing.T) {
+	restoreProvider := setConfigManagerProviderForTest(func() configManager { return nil })
+	defer restoreProvider()
+
+	sc := &config.StreamConfig{
+		StreamUID:       "timeshift_manifest_vod_filename_time",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 10,
+	}
+	idx := openTimeshiftIndex(t, sc.OutputDir)
+
+	base := time.Date(2026, 4, 29, 14, 0, 0, 0, time.Local)
+	insidePath := "2026/04/29/14/segment_2026-04-29_14-00-10.ts"
+	outsidePath := "2026/04/29/14/segment_2026-04-29_14-10-00.ts"
+
+	insertTimeshiftManifestSegment(t, idx, base.Add(30*time.Minute), base.Add(30*time.Minute+10*time.Second), 10_000, insidePath, false)
+	insertTimeshiftManifestSegment(t, idx, base.Add(20*time.Second), base.Add(30*time.Second), 10_000, outsidePath, false)
+
+	manifest := buildFilteredManifest(sc, base.Unix(), base.Add(60*time.Second).Unix(), 0, sc.SegmentDuration, false)
+	if manifest == "" {
+		t.Fatal("buildFilteredManifest() returned empty manifest")
+	}
+	if !strings.Contains(manifest, insidePath) {
+		t.Fatalf("manifest must include segment whose filename time is inside range, got:\n%s", manifest)
+	}
+	if strings.Contains(manifest, outsidePath) {
+		t.Fatalf("manifest must exclude segment whose filename time is outside range, got:\n%s", manifest)
+	}
+}
+
 func TestBuildFilteredManifestSplitsGapByStreamSegmentDuration(t *testing.T) {
 	restoreProvider := setConfigManagerProviderForTest(func() configManager { return nil })
 	defer restoreProvider()

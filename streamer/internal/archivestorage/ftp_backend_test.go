@@ -448,6 +448,43 @@ func TestFTPBackendStat(t *testing.T) {
 	}
 }
 
+func TestFTPNotFoundClassification(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{
+			name: "file size missing after delete",
+			err:  &textproto.Error{Code: 550, Msg: "Could not get file size."},
+			want: true,
+		},
+		{
+			name: "plain text file size missing",
+			err:  errors.New("550 Could not get file size."),
+			want: true,
+		},
+		{
+			name: "open missing file",
+			err:  &textproto.Error{Code: 550, Msg: "Failed to open file."},
+			want: true,
+		},
+		{
+			name: "permission denied is not missing",
+			err:  &textproto.Error{Code: 550, Msg: "permission denied"},
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isFTPNotFound(tc.err); got != tc.want {
+				t.Fatalf("isFTPNotFound(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFTPBackendDelete(t *testing.T) {
 	t.Run("existing object deleted", func(t *testing.T) {
 		client := &fakeFTPClient{

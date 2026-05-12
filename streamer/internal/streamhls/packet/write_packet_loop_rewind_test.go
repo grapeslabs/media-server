@@ -36,7 +36,44 @@ func TestLoopRewindDiscontinuityClearsGlobalMuxerTimestampFloor(t *testing.T) {
 	if !segState.PendingDiscontinuity {
 		t.Fatalf("rewind discontinuity must remain armed for the next segment")
 	}
-	if tl := segState.Timeline[7]; tl == nil || !tl.DiscActive {
-		t.Fatalf("timeline state must stay in discontinuity mode after rewind")
+	if len(segState.Timeline) != 0 {
+		t.Fatalf("timeline state must clear stale correction after rewind, got %#v", segState.Timeline)
+	}
+}
+
+func TestSoftDiscontinuityPreservesGlobalMuxerTimestampFloor(t *testing.T) {
+	segState := &hlswriter.SegmentState{
+		StartPTS:               123.456,
+		PendingDiscontinuity:   false,
+		DiscontinuityResetDone: true,
+		LastPtsUnits:           map[int]int64{7: 440},
+		LastMuxerDts:           map[int]int64{0: 445},
+		LastMuxerPts:           map[int]int64{0: 450},
+		LastGlobalMuxerDts:     map[int]int64{7: 9000},
+		LastGlobalMuxerPts:     map[int]int64{7: 9005},
+		Timeline: map[int]*hlswriter.TimelineState{
+			7: {Init: true, LastInPts: 5000, LastOutPts: 9000, LastOutDelta: 40},
+		},
+	}
+
+	streamhlsruntime.ApplyHLSDiscontinuityLocked(segState, nil, true, "audio codec changed idx:7")
+
+	if segState.LastGlobalMuxerDts == nil || segState.LastGlobalMuxerDts[7] != 9000 {
+		t.Fatalf("soft discontinuity must preserve global dts floor, got %#v", segState.LastGlobalMuxerDts)
+	}
+	if segState.LastGlobalMuxerPts == nil || segState.LastGlobalMuxerPts[7] != 9005 {
+		t.Fatalf("soft discontinuity must preserve global pts floor, got %#v", segState.LastGlobalMuxerPts)
+	}
+	if segState.LastMuxerDts != nil || segState.LastMuxerPts != nil || segState.LastPtsUnits != nil {
+		t.Fatalf("soft discontinuity must clear only local muxer floors")
+	}
+	if lastPts, lastDts, hadLast := resolveMuxerTimestampFloor(segState, 0, 7); !hadLast || lastPts != 9005 || lastDts != 9000 {
+		t.Fatalf("resolved floor after soft discontinuity = (%d,%d,%t), want preserved global floor", lastPts, lastDts, hadLast)
+	}
+	if !segState.PendingDiscontinuity {
+		t.Fatalf("soft discontinuity must remain armed for the next segment")
+	}
+	if segState.Timeline[7] == nil || !segState.Timeline[7].DiscActive {
+		t.Fatalf("soft discontinuity must mark timeline discontinuous without clearing it, got %#v", segState.Timeline)
 	}
 }

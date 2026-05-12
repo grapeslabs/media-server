@@ -14,6 +14,8 @@ const (
 	defaultRTSPTransport      = "tcp"
 	defaultRTSPTimeoutDefault = 15 * time.Second
 	liveInputFFlags           = "+genpts+discardcorrupt"
+	httpReconnectDelayMax     = "2"
+	httpReconnectDelayTotal   = "30"
 )
 
 type InputOpenStreamInfo struct {
@@ -150,6 +152,13 @@ func applyInputOpenOptions(dict *astiav.Dictionary, inputURL string, rtspTranspo
 		dict.Set("analyzeduration", "10000000", 0) // microseconds
 		dict.Set("probesize", "10000000", 0)       // bytes
 		dict.Set("fflags", liveInputFFlags, 0)
+		dict.Set("reconnect", "1", 0)
+		dict.Set("reconnect_at_eof", "1", 0)
+		dict.Set("reconnect_on_network_error", "1", 0)
+		dict.Set("reconnect_on_http_error", "4xx,5xx", 0)
+		dict.Set("reconnect_streamed", "1", 0)
+		dict.Set("reconnect_delay_max", httpReconnectDelayMax, 0)
+		dict.Set("reconnect_delay_total_max", httpReconnectDelayTotal, 0)
 	}
 }
 

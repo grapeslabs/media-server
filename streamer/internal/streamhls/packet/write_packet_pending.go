@@ -18,6 +18,10 @@ func bufferPendingAudio(segState *hlswriter.SegmentState, s *StreamState, pkt *a
 	if segState == nil || s == nil || pkt == nil || s.InputStream == nil {
 		return
 	}
+	if s.CachedMediaType == astiav.MediaTypeAudio &&
+		!isHLSSyncableAudioCodec(resolveTargetCodecForAudio(segState, s)) {
+		return
+	}
 	idx := s.InputStream.Index()
 	clone := astiav.AllocPacket()
 	if clone == nil {
@@ -531,9 +535,6 @@ func normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts int64, isVideo bo
 		curPts = curDts
 	}
 	if isVideo {
-		if minPts := lastPts + 1; curPts < minPts {
-			curPts = minPts
-		}
 		if curPts < curDts {
 			curPts = curDts
 		}
@@ -546,6 +547,21 @@ func normalizeMuxerTimestamps(curPts, curDts, lastPts, lastDts int64, isVideo bo
 		curDts = curPts
 	}
 	return curPts, curDts
+}
+
+func firstBoundaryVideoPTSAfterPreviousSegment(curPts, curDts, lastPts int64, hadLast bool, isFirstBoundary bool, expectedDelta int64) int64 {
+	if !isFirstBoundary || !hadLast || curPts > lastPts {
+		return curPts
+	}
+	step := expectedDelta
+	if step < 1 {
+		step = 1
+	}
+	candidate := lastPts + step
+	if candidate < curDts {
+		candidate = curDts
+	}
+	return candidate
 }
 
 func resolveMuxerTimestampFloor(segState *hlswriter.SegmentState, outIdx, streamIdx int) (int64, int64, bool) {
@@ -836,6 +852,15 @@ func flushPendingAudio(segState *hlswriter.SegmentState, streams map[int]*Stream
 			}
 			continue
 		}
+		if !isHLSSyncableAudioCodec(resolveTargetCodecForAudio(segState, ss)) {
+			for _, pkt := range list {
+				if pkt != nil {
+					pkt.Unref()
+					pkt.Free()
+				}
+			}
+			continue
+		}
 		tb := ss.CachedTimeBase
 		if segState.PendingAudioTB != nil {
 			if v, ok := segState.PendingAudioTB[idx]; ok {
@@ -965,7 +990,6 @@ func flushPendingVideo(segState *hlswriter.SegmentState, streams map[int]*Stream
 			shiftUnits = int64(math.Round(segState.VideoTimeShiftSec * float64(den) / float64(num)))
 		}
 		tl := getTimelineState(segState, idx)
-		useWallClockVideoTS := segState.PreferWallclockVideoTS
 		tsList := segState.PendingVideoAt[idx]
 		for _, pkt := range list {
 			if pkt == nil {
@@ -985,15 +1009,16 @@ func flushPendingVideo(segState *hlswriter.SegmentState, streams map[int]*Stream
 			if origDts >= 0 {
 				origDts += shiftUnits
 			}
+			base := videoBaseTimestamp(origPts, origDts)
+			useWallClockVideoTS := segState.PreferWallclockVideoTS && base < 0
 			if useWallClockVideoTS {
 				origPts = -1
 				origDts = -1
+				base = -1
 			}
-			base := int64(-1)
 			if useWallClockVideoTS {
 				base = synthesizeVideoBaseFromWall(segState, sc, idx, num, den, pktNow, expectedDelta)
 			} else {
-				base = videoBaseTimestamp(origPts, origDts)
 				if base < 0 {
 					base = synthesizeVideoBaseFromWall(segState, sc, idx, num, den, pktNow, expectedDelta)
 				} else {

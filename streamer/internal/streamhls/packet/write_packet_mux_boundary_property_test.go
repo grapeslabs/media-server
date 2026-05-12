@@ -68,3 +68,41 @@ func TestMuxBoundaryMonotonicSequence(t *testing.T) {
 		})
 	}
 }
+
+func TestFirstBoundaryVideoPTSAfterPreviousSegment(t *testing.T) {
+	got := firstBoundaryVideoPTSAfterPreviousSegment(
+		1000,
+		960,
+		1000,
+		true,
+		true,
+		40,
+	)
+	if got != 1040 {
+		t.Fatalf("first boundary PTS = %d, want 1040", got)
+	}
+
+	got = firstBoundaryVideoPTSAfterPreviousSegment(
+		1120,
+		1080,
+		1000,
+		true,
+		true,
+		40,
+	)
+	if got != 1120 {
+		t.Fatalf("already advancing first boundary PTS = %d, want 1120", got)
+	}
+
+	got = firstBoundaryVideoPTSAfterPreviousSegment(
+		1000,
+		960,
+		1000,
+		true,
+		false,
+		40,
+	)
+	if got != 1000 {
+		t.Fatalf("non-boundary PTS = %d, want 1000", got)
+	}
+}

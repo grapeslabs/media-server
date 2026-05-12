@@ -276,6 +276,42 @@ func TestWritePacketAudioCodecFlapSuppressionBlocksThirdFlipAfterRollback(t *tes
 	}
 }
 
+func TestApplyStaticOverridesPinsPassthroughAudioCodecDuringAACMPEGMismatch(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, sampleRate: 48000, channels: 2, timeBase: astiav.NewRational(1, 90000)},
+	})
+	defer fc.Free()
+
+	var audioIdx int
+	audioIdx = -1
+	for idx, ss := range streams {
+		if ss != nil && ss.CachedMediaType == astiav.MediaTypeAudio {
+			audioIdx = idx
+			ss.CachedCodecID = astiav.CodecIDAac
+			ss.InputStream.CodecParameters().SetCodecID(astiav.CodecIDMp2)
+		}
+	}
+	if audioIdx < 0 {
+		t.Fatal("audio stream not initialized")
+	}
+
+	segState := &hlswriter.SegmentState{}
+	sc := &config.StreamConfig{
+		StreamUID:       "uid_apply_static_overrides_pin_audio",
+		SegmentDuration: 10,
+	}
+
+	applyStaticOverrides(segState, streams, sc)
+
+	if segState.CodecOverride == nil {
+		t.Fatal("CodecOverride must be initialized for pinned passthrough audio codec")
+	}
+	if got := segState.CodecOverride[audioIdx]; got != astiav.CodecIDAac {
+		t.Fatalf("pinned passthrough codec override = %v, want %v", got, astiav.CodecIDAac)
+	}
+}
+
 func TestWritePacketAudioCodecRollbackAcrossSegmentIntervalArmsSuppression(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, sampleRate: 48000, channels: 2, timeBase: astiav.NewRational(1, 90000)},

@@ -51,6 +51,12 @@ func handleWritePacketDiscontinuityTransitionPolicy(
 				segState.SegmentAudioTimingDiscontinuity = true
 			}
 		}
+	} else if timingDiscontinuity && s.InputStream != nil {
+		media := "audio"
+		if isVideo {
+			media = "video"
+		}
+		reason = fmt.Sprintf("%s timing discontinuity idx:%d", media, s.InputStream.Index())
 	} else if isVideo && s.InputStream != nil && segState.StreamMap != nil {
 		reason = fmt.Sprintf("video format changed idx:%d", s.InputStream.Index())
 	}
@@ -90,7 +96,9 @@ func handleWritePacketDiscontinuityTransitionPolicy(
 			}
 		}
 	} else {
-		bufferPendingAudio(segState, s, pkt)
+		if isMuxableAudioPacket(segState, s, pkt) {
+			bufferPendingAudio(segState, s, pkt)
+		}
 	}
 	return true
 }

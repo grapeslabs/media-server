@@ -23,6 +23,25 @@ func handleWritePacketStartupPhase(
 	isCorrupt bool,
 	now time.Time,
 ) (handled bool, updatedHasAudio bool, forceStartup bool, startupWaited time.Duration) {
+	forceStartup = false
+	startupWaited = time.Duration(0)
+	if !isVideo && hasVideo && isAudioSyncSuppressed(segState, now) {
+		if segState.Ctx == nil {
+			return true, hasAudio, forceStartup, startupWaited
+		}
+		segState.AudioSyncSuppressedUntil = time.Time{}
+		hasAudio = hasMuxableAudioInStreams(segState, streams)
+		ApplyHLSDiscontinuityLocked(segState, sc, true, "audio resumed after temporary sync suppression")
+		bufferPendingAudio(segState, s, pkt)
+		return true, hasAudio, forceStartup, startupWaited
+	}
+	if !isVideo && !isCorrupt && !isMuxableAudioPacket(segState, s, pkt) {
+		if hasVideo && (segState.WaitingForAudioSync || segState.WaitingForKeyframe || segState.Ctx == nil) {
+			bufferPendingAudio(segState, s, pkt)
+			return true, hasAudio, forceStartup, startupWaited
+		}
+		return false, hasAudio, forceStartup, startupWaited
+	}
 	if !isVideo && !isCorrupt {
 		markAudioPacketSeen(segState, s.InputStream.Index(), now)
 	}
@@ -36,20 +55,8 @@ func handleWritePacketStartupPhase(
 		segState.LastStartupWarn = time.Time{}
 	}
 
-	forceStartup = false
-	startupWaited = time.Duration(0)
 	if segState.Ctx == nil {
 		forceStartup, startupWaited = startupForceAllowed(segState, s, sc, now)
-	}
-
-	if !isVideo && hasVideo && isAudioSyncSuppressed(segState, now) {
-		segState.AudioSyncSuppressedUntil = time.Time{}
-		hasAudio = hasMuxableAudioInStreams(segState, streams)
-		if segState.Ctx != nil {
-			ApplyHLSDiscontinuityLocked(segState, sc, true, "audio resumed after temporary sync suppression")
-			bufferPendingAudio(segState, s, pkt)
-			return true, hasAudio, forceStartup, startupWaited
-		}
 	}
 
 	if isVideo && segState.WaitingForAudioSync {

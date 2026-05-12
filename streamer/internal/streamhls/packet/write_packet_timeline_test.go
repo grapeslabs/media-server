@@ -110,6 +110,73 @@ func TestNormalizeTimelineNegativeBaseAdvancesByStep(t *testing.T) {
 	}
 }
 
+func TestApplyWritePacketAVSyncPolicyKeepsMuxTimelineMonotonicOnValidDiscontinuity(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+	})
+	defer fc.Free()
+
+	var video *StreamState
+	for _, ss := range streams {
+		video = ss
+	}
+	if video == nil {
+		t.Fatalf("video stream state not initialized")
+	}
+
+	idx := video.InputStream.Index()
+	segState := &hlswriter.SegmentState{
+		Timeline: map[int]*hlswriter.TimelineState{
+			idx: {
+				Init:         true,
+				TimeBaseNum:  1,
+				TimeBaseDen:  90000,
+				LastInPts:    900000,
+				LastOutPts:   900000,
+				LastOutDelta: 3600,
+			},
+		},
+	}
+
+	pkt := newPacketWithPayload(t, []byte{0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x20})
+	defer func() {
+		pkt.Unref()
+		pkt.Free()
+	}()
+	pkt.SetPts(450000)
+	pkt.SetDts(450000)
+
+	units, ptsSec, timingDiscontinuity, needDiscontinuity := applyWritePacketAVSyncPolicy(
+		pkt,
+		video,
+		segState,
+		&config.StreamConfig{StreamUID: "test", SegmentDuration: 10},
+		true,
+		true,
+		false,
+		1,
+		90000,
+		time.Now(),
+		false,
+	)
+
+	if !timingDiscontinuity {
+		t.Fatalf("expected timing discontinuity to be detected")
+	}
+	if !needDiscontinuity {
+		t.Fatalf("expected playlist discontinuity to be scheduled")
+	}
+	if units <= 900000 {
+		t.Fatalf("normalized units = %d, want > previous output 900000", units)
+	}
+	if pkt.Dts() != units || pkt.Pts() != units {
+		t.Fatalf("packet timestamps = pts:%d dts:%d, want normalized %d", pkt.Pts(), pkt.Dts(), units)
+	}
+	if ptsSec <= 10.0 {
+		t.Fatalf("ptsSec = %.3f, want monotonic continuation after 10s", ptsSec)
+	}
+}
+
 func TestExpectedDeltaForPacketVideoReturnsZeroWhenRateAndDurationMissing(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDHevc, timeBase: astiav.NewRational(1, 90000)},
@@ -169,7 +236,61 @@ func TestExpectedDeltaForPacketVideoPrefersFrameRateOverNoisyDuration(t *testing
 	}
 }
 
-func TestProjectedPacketSecForSegmentStartUsesDiscontinuityProjection(t *testing.T) {
+func TestExpectedDeltaForPacketAudioPrefersCodecFrameDuration(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	var audio *StreamState
+	for _, ss := range streams {
+		audio = ss
+	}
+	if audio == nil || audio.InputStream == nil {
+		t.Fatalf("audio stream state not initialized")
+	}
+
+	pkt := astiav.AllocPacket()
+	if pkt == nil {
+		t.Fatalf("AllocPacket() returned nil")
+	}
+	defer pkt.Free()
+
+	pkt.SetDuration(1044)
+	got := expectedDeltaForPacket(pkt, audio, 1, 90000)
+	if got != 1920 {
+		t.Fatalf("audio delta = %d, want 1920 from AAC 1024/48000 frame duration", got)
+	}
+}
+
+func TestExpectedDeltaForPacketAudioPrefersADTSRateOverStaleCodecParams(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 44100, channels: 2},
+	})
+	defer fc.Free()
+
+	var audio *StreamState
+	for _, ss := range streams {
+		audio = ss
+	}
+	if audio == nil || audio.InputStream == nil {
+		t.Fatalf("audio stream state not initialized")
+	}
+
+	pkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0xFF, 0xFC})
+	defer func() {
+		pkt.Unref()
+		pkt.Free()
+	}()
+	pkt.SetDuration(2089)
+
+	got := expectedDeltaForPacket(pkt, audio, 1, 90000)
+	if got != 1920 {
+		t.Fatalf("audio delta = %d, want 1920 from AAC ADTS 48kHz instead of stale codec params", got)
+	}
+}
+
+func TestProjectedPacketSecForSegmentStartKeepsOutputTimelineMonotonic(t *testing.T) {
 	segState := &hlswriter.SegmentState{
 		Timeline: map[int]*hlswriter.TimelineState{
 			0: {
@@ -188,8 +309,16 @@ func TestProjectedPacketSecForSegmentStartUsesDiscontinuityProjection(t *testing
 	if !ok {
 		t.Fatalf("expected projection to be available")
 	}
-	if sec != 10.5 {
-		t.Fatalf("projected sec = %.3f, want 10.500", sec)
+	if sec != 40 {
+		t.Fatalf("projected sec = %.3f, want 40.000 for forward source timestamp", sec)
+	}
+
+	sec, ok = projectedPacketSecForSegmentStart(segState, 0, 100, 50, 1, 100, false)
+	if !ok {
+		t.Fatalf("expected rewind projection to be available")
+	}
+	if sec != 9.5 {
+		t.Fatalf("rewind projected sec = %.3f, want 9.500 after previous output", sec)
 	}
 }
 
@@ -223,8 +352,8 @@ func TestApplyAudioAVSyncKeepsMonotonicProgress(t *testing.T) {
 	}
 
 	got := applyAudioAVSync(7000, 7000, 6800, timeline, segState, 1, 1000, 100)
-	if got != 6850 {
-		t.Fatalf("applyAudioAVSync units = %d, want 6850", got)
+	if got != 6900 {
+		t.Fatalf("applyAudioAVSync units = %d, want 6900", got)
 	}
 	if got <= 6800 {
 		t.Fatalf("audio pts must progress monotonically: got %d", got)
@@ -306,8 +435,8 @@ func TestBuildSegmentInputStreamsDropsSyncableAudioDuringSuppression(t *testing.
 	if hasAAC {
 		t.Fatalf("aac audio must be temporarily excluded during suppression")
 	}
-	if !hasPCM {
-		t.Fatalf("non-HLS-syncable audio (pcm_alaw) must remain available")
+	if hasPCM {
+		t.Fatalf("unsupported audio (pcm_alaw) must stay out of segment inputs")
 	}
 }
 

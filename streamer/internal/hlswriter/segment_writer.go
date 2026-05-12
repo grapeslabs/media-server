@@ -389,6 +389,10 @@ func segmentRequiresAudioAtPublish(state *SegmentState) bool {
 	return false
 }
 
+func segmentBlocksVideoOnlyFallback(state *SegmentState) bool {
+	return state != nil && state.SegmentVideoOnlyFallbackBlocked
+}
+
 func shortDirtyRecoveryTailReason(state *SegmentState, segmentStart time.Time, now time.Time) string {
 	if state == nil {
 		return ""
@@ -522,22 +526,21 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		noteTransitionDrop(state, dropNow)
 		reconnectReason := transitionDropReconnectReason(state, sc, dropNow)
 		transitionReconnectReason := strings.ToLower(strings.TrimSpace(state.NeedInputReconnectInfo))
-		keepSoftRecovery := reconnectReason == "" &&
-			(!state.NeedInputReconnect ||
-				transitionReconnectReason == "" ||
-				strings.Contains(transitionReconnectReason, "transition") ||
-				strings.Contains(transitionReconnectReason, "codec"))
+		softReconnectReason := transitionReconnectReason == "" ||
+			strings.Contains(transitionReconnectReason, "transition") ||
+			strings.Contains(transitionReconnectReason, "codec")
+		keepSoftRecovery := !state.NeedInputReconnect || softReconnectReason
 		waitForVideoBoundary := segmentRequiresVideoParamSets(state)
 		if keepSoftRecovery {
-			// Early transition retries stay soft so recoverable codec flips continue
-			// publishing without needless reconnect churn.
 			suppressReconnectForTransitionDrop(state)
-		} else if !state.NeedInputReconnect {
-			state.NeedInputReconnect = true
-			state.NeedInputReconnectInfo = reconnectReason
 		}
-		logging.Warnf("CloseCurrentSegment: dropping transition segment uid=%s path=%s dur=%.3fs reason=%s",
-			sc.StreamUID, state.TmpPath, dur, dropReason)
+		if reconnectReason != "" {
+			logging.Warnf("CloseCurrentSegment: dropping transition segment uid=%s path=%s dur=%.3fs reason=%s soft_recovery=%t reconnect_suppressed_reason=%s",
+				sc.StreamUID, state.TmpPath, dur, dropReason, keepSoftRecovery, reconnectReason)
+		} else {
+			logging.Warnf("CloseCurrentSegment: dropping transition segment uid=%s path=%s dur=%.3fs reason=%s",
+				sc.StreamUID, state.TmpPath, dur, dropReason)
+		}
 		finalizeTransitionDrop(state, waitForVideoBoundary, keepSoftRecovery)
 		return
 	}
@@ -584,8 +587,10 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 			discardCurrentSegment(state, false, false, true)
 			return
 		}
-		logging.Warnf("CloseCurrentSegment: keeping short non-empty segment uid=%s path=%s dur=%.3f bytes=%d video_pkts=%d audio_pkts=%d",
+		logging.Warnf("CloseCurrentSegment: dropping short non-empty segment uid=%s path=%s dur=%.3f bytes=%d video_pkts=%d audio_pkts=%d",
 			sc.StreamUID, state.TmpPath, dur, dataSize, state.SegmentVideoPkts, state.SegmentAudioPkts)
+		discardCurrentSegment(state, false, false, true)
+		return
 	}
 
 	if sc.SegmentDuration > 0 {
@@ -608,6 +613,7 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		hasAudio := false
 		audioRequired := segmentRequiresAudioAtPublish(state)
 		strictRecoveryGuard := state.PostMismatchRecoveryGuard
+		videoOnlyFallbackBlocked := segmentBlocksVideoOnlyFallback(state)
 		for _, mt := range state.OutStreamMedia {
 			if mt == astiav.MediaTypeVideo {
 				hasVideo = true
@@ -615,11 +621,11 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 				hasAudio = true
 			}
 		}
-		if hasVideo && (hasAudio || audioRequired || strictRecoveryGuard) {
+		if hasVideo && (hasAudio || audioRequired || strictRecoveryGuard || videoOnlyFallbackBlocked) {
 			missingVideo := state.SegmentVideoPkts == 0
 			missingAudio := state.SegmentAudioPkts == 0
 			if missingVideo || missingAudio {
-				if missingAudio && !missingVideo && !audioRequired && !strictRecoveryGuard {
+				if missingAudio && !missingVideo && !audioRequired && !strictRecoveryGuard && !videoOnlyFallbackBlocked {
 					suppressFor := audioSyncSuppressionDuration(sc)
 					until := time.Now().Add(suppressFor)
 					if until.After(state.AudioSyncSuppressedUntil) {
@@ -634,9 +640,9 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 						state.SegmentAudioPkts,
 						audioRequired,
 					)
-					if missingAudio && !missingVideo && (audioRequired || strictRecoveryGuard) {
-						logging.Warnf("CloseCurrentSegment: dropping A/V segment without audio %s video_pkts=%d audio_pkts=%d audio_required=%t strict_recovery=%t",
-							state.TmpPath, state.SegmentVideoPkts, state.SegmentAudioPkts, audioRequired, strictRecoveryGuard)
+					if missingAudio && !missingVideo && (audioRequired || strictRecoveryGuard || videoOnlyFallbackBlocked) {
+						logging.Warnf("CloseCurrentSegment: dropping video-only segment while audio fallback is blocked %s video_pkts=%d audio_pkts=%d audio_required=%t strict_recovery=%t fallback_blocked=%t",
+							state.TmpPath, state.SegmentVideoPkts, state.SegmentAudioPkts, audioRequired, strictRecoveryGuard, videoOnlyFallbackBlocked)
 					} else {
 						markInvalidAVSegment(state, reason)
 						logging.Warnf("CloseCurrentSegment: dropping invalid A/V segment %s video_pkts=%d audio_pkts=%d",

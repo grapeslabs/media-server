@@ -8,7 +8,7 @@ import (
 
 const (
 	audioCodecSwitchConfirmHold  = 500 * time.Millisecond
-	audioCodecSwitchRollbackHold = 3 * time.Second
+	audioCodecSwitchRollbackHold = 30 * time.Second
 )
 
 func resetStreamRuntimeState(s *StreamState) {
@@ -78,6 +78,21 @@ func RefreshStreamStateFromInput(s *StreamState, nowOpt ...time.Time) (bool, boo
 		oldCodec != 0 &&
 		newCodec != 0 &&
 		oldCodec != newCodec {
+		// In passthrough HLS mode with video present, rapid AAC<->MPEG-audio
+		// metadata flips destabilize browser playback path. Keep the previously
+		// committed codec and report pending switch instead of committing it.
+		if !s.UseTranscode {
+			oldIsAAC := oldCodec == astiav.CodecIDAac
+			newIsMPEGAudio := newCodec == astiav.CodecIDMp2 || newCodec == astiav.CodecIDMp3
+			if oldIsAAC && newIsMPEGAudio {
+				if s.PendingAudioCodecID != newCodec {
+					s.PendingAudioCodecID = newCodec
+					s.PendingAudioCodecSince = now
+				}
+				return false, true, oldMedia, oldCodec, newMedia, newCodec
+			}
+		}
+
 		minHold := audioCodecSwitchConfirmHold
 		if !s.LastAudioCodecSwitchAt.IsZero() &&
 			now.Sub(s.LastAudioCodecSwitchAt) <= audioCodecSwitchRollbackHold &&

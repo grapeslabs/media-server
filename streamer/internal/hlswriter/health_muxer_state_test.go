@@ -74,18 +74,18 @@ func TestCheckSegmentHealthHealthyWithRecentWrites(t *testing.T) {
 	}
 }
 
-func TestMarkInvalidAVSegmentTriggersReconnect(t *testing.T) {
+func TestMarkInvalidAVSegmentTracksDropWithoutReconnect(t *testing.T) {
 	state := &SegmentState{}
 
 	markInvalidAVSegment(state, "invalid av segment (video_pkts=1 audio_pkts=0)")
 	if state.InvalidAVDropStreak != 1 {
 		t.Fatalf("drop streak = %d, want 1", state.InvalidAVDropStreak)
 	}
-	if !state.NeedInputReconnect {
-		t.Fatalf("expected NeedInputReconnect to be set")
+	if state.NeedInputReconnect {
+		t.Fatalf("invalid A/V segment drop must stay soft, reconnect info=%q", state.NeedInputReconnectInfo)
 	}
-	if !strings.Contains(state.NeedInputReconnectInfo, "invalid av segment") {
-		t.Fatalf("unexpected reconnect reason: %q", state.NeedInputReconnectInfo)
+	if state.NeedInputReconnectInfo != "" {
+		t.Fatalf("NeedInputReconnectInfo = %q, want empty", state.NeedInputReconnectInfo)
 	}
 }
 
@@ -218,8 +218,11 @@ func TestForceCloseSegmentResetsRuntimeAndRemovesTmp(t *testing.T) {
 	if state.LastPtsUnits != nil || state.LastMuxerDts != nil || state.LastMuxerPts != nil || state.LastParamHash != nil {
 		t.Fatalf("muxer state maps must be cleared")
 	}
-	if state.LastGlobalMuxerDts != nil || state.LastGlobalMuxerPts != nil {
-		t.Fatalf("global muxer state maps must be cleared")
+	if state.LastGlobalMuxerDts == nil || state.LastGlobalMuxerDts[0] != 140 {
+		t.Fatalf("global dts floor must be preserved after force-close recovery, got %#v", state.LastGlobalMuxerDts)
+	}
+	if state.LastGlobalMuxerPts == nil || state.LastGlobalMuxerPts[0] != 141 {
+		t.Fatalf("global pts floor must be preserved after force-close recovery, got %#v", state.LastGlobalMuxerPts)
 	}
 	if state.BytesWritten != 0 {
 		t.Fatalf("BytesWritten = %d, want 0", state.BytesWritten)
@@ -317,6 +320,28 @@ func TestMarkTimelineDiscontinuitySetsDiscActive(t *testing.T) {
 	}
 	if state.Timeline[1].DiscActive {
 		t.Fatalf("non-initialized timeline must stay unchanged")
+	}
+}
+
+func TestResetTimelineStateClearsStaleCorrection(t *testing.T) {
+	state := &SegmentState{
+		Timeline: map[int]*TimelineState{
+			0: {
+				Init:         true,
+				TimeBaseNum:  1,
+				TimeBaseDen:  90000,
+				LastInPts:    1000,
+				LastOutPts:   15000,
+				LastOutDelta: 3600,
+				PtsOffset:    14000,
+				DiscActive:   true,
+			},
+		},
+	}
+
+	ResetTimelineState(state)
+	if len(state.Timeline) != 0 {
+		t.Fatalf("timeline entries must be cleared, got %#v", state.Timeline)
 	}
 }
 

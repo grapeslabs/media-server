@@ -17,13 +17,16 @@ import (
 const archiveReconnectGapMin = time.Second
 
 func normalizeArchiveObservedStart(segmentStart time.Time, fallback time.Time, durationMS int64) time.Time {
-	if !segmentStart.IsZero() {
-		return segmentStart.UTC()
-	}
 	if durationMS <= 0 {
 		durationMS = 1
 	}
-	return fallback.UTC().Add(-time.Duration(durationMS) * time.Millisecond)
+	if !fallback.IsZero() {
+		return fallback.UTC().Add(-time.Duration(durationMS) * time.Millisecond)
+	}
+	if !segmentStart.IsZero() {
+		return segmentStart.UTC()
+	}
+	return time.Now().UTC().Add(-time.Duration(durationMS) * time.Millisecond)
 }
 
 func resolveStableArchiveInterval(
@@ -46,13 +49,15 @@ func resolveStableArchiveInterval(
 			logging.Warnf("archive.index.timeline_query_err: err=%v", err)
 		} else if len(latest) > 0 {
 			prevEnd := latest[len(latest)-1].EndTime.UTC()
-			start = prevEnd
-			if state != nil && state.ArchiveGapPending && observedStart.After(prevEnd) {
-				gap := observedStart.Sub(prevEnd)
-				if gap >= archiveReconnectGapMin {
-					start = observedStart.UTC()
-					gapApplied = true
-				}
+			delta := observedStart.Sub(prevEnd)
+			switch {
+			case delta >= archiveReconnectGapMin:
+				start = observedStart.UTC()
+				gapApplied = true
+			case delta <= -archiveReconnectGapMin:
+				start = observedStart.UTC()
+			default:
+				start = prevEnd
 			}
 		}
 	}
@@ -110,6 +115,8 @@ func discardCurrentSegment(state *SegmentState, resetStartPTS bool, resetVideoSt
 	if armDiscontinuity {
 		state.PendingDiscontinuity = true
 		state.DiscontinuityResetDone = false
+		MarkTimelineDiscontinuity(state)
+		ClearLocalMuxerTimestampFloors(state)
 	}
 }
 
@@ -118,7 +125,7 @@ func finalizeTransitionDrop(state *SegmentState, waitForVideoBoundary bool, rear
 		return
 	}
 	discardCurrentSegment(state, true, true, true)
-	clearMuxerTimestampFloors(state)
+	ClearLocalMuxerTimestampFloors(state)
 	state.PendingAudioSwitchTransition = rearmTransition
 	state.PendingAudioSwitchRollback = false
 	state.WaitingForKeyframe = waitForVideoBoundary
@@ -231,6 +238,7 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 		state.LastPublishedCodecSignature = currentSignature
 		state.HasLastPublishedCodecSignature = true
 	}
+	state.VideoOnlyFallbackHoldUntil = time.Time{}
 	state.PostMismatchRecoveryGuard = false
 	resetTransitionDropState(state)
 	state.LastTSCorrectionDiscontinuityAt = time.Time{}
@@ -259,6 +267,7 @@ func finalizeAbortedSegment(state *SegmentState) {
 	resetSegmentStartupState(state)
 	resetSegmentCounters(state)
 	resetSegmentAudioExpectationState(state)
+	state.VideoOnlyFallbackHoldUntil = time.Time{}
 	state.PostMismatchRecoveryGuard = false
 	ReleasePendingBuffers(state)
 	ClearPacketFreshnessState(state)

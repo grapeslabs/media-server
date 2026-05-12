@@ -83,6 +83,17 @@ func ClearMuxerTimestampFloors(state *SegmentState) {
 	clearMuxerTimestampFloors(state)
 }
 
+// ClearLocalMuxerTimestampFloors clears per-segment mux floors and preserves
+// global output-clock floors across soft HLS discontinuities.
+func ClearLocalMuxerTimestampFloors(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.LastPtsUnits = nil
+	state.LastMuxerDts = nil
+	state.LastMuxerPts = nil
+}
+
 func resetMuxerIOState(state *SegmentState) {
 	resetMuxerIOStateWithStartPTS(state, true)
 }
@@ -138,6 +149,7 @@ func resetSegmentCounters(state *SegmentState) {
 	state.SegmentLastAudio = 0
 	state.SegmentWriteFailed = false
 	state.SegmentWriteFailReason = ""
+	state.SegmentVideoOnlyFallbackBlocked = false
 }
 
 func resetSegmentAudioExpectationState(state *SegmentState) {

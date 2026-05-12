@@ -248,6 +248,9 @@ func TestFindClosestSegmentUsesArchiveIndexDownloadUsesHintedResolver(t *testing
 	if got := rec.Header().Get("Content-Type"); got != "video/MP2T" {
 		t.Fatalf("content-type = %q, want %q", got, "video/MP2T")
 	}
+	if got := rec.Header().Get("Content-Disposition"); got != "" {
+		t.Fatalf("content-disposition = %q, want empty media response header", got)
+	}
 	if len(order) != 2 || order[0] != "local" || order[1] != "remote-main" {
 		t.Fatalf("resolver call order = %v, want [local remote-main]", order)
 	}
@@ -259,6 +262,156 @@ func TestFindClosestSegmentUsesArchiveIndexDownloadUsesHintedResolver(t *testing
 	}
 	if hinted.calls[0].ObjectKey != "bucket/stream/segment.ts" {
 		t.Fatalf("hinted object key = %q, want %q", hinted.calls[0].ObjectKey, "bucket/stream/segment.ts")
+	}
+}
+
+func TestServeSegmentDownloadRangeIgnoresCacheRevalidation(t *testing.T) {
+	sc := &config.StreamConfig{
+		StreamUID: "timeshift_range_cache",
+		OutputDir: t.TempDir(),
+	}
+	idx := openTimeshiftIndex(t, sc.OutputDir)
+
+	base := time.Date(2026, 4, 7, 15, 30, 0, 0, time.UTC)
+	relPath := "2026/04/07/15/segment_2026-04-07_15-30-00.ts"
+	segmentID := insertTimeshiftSegment(t, idx, base, relPath)
+	updateTimeshiftSegmentStorageState(t, idx.DBPath(), segmentID, "remote")
+	deleteTimeshiftStorageObjectForBackend(t, idx.DBPath(), segmentID, archiveindex.LocalBackendName)
+	insertTimeshiftStorageObject(t, idx.DBPath(), segmentID, "remote-main", "bucket/stream/range.ts", "active")
+
+	payload := "0123456789abcdef"
+	local := &timeshiftResolverBackend{
+		name: "local",
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return nil, archivestorage.ErrNotFound
+		},
+	}
+	hinted := &timeshiftResolverBackend{
+		name: "remote-main",
+		openFn: func(ref archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			if ref.BackendName != "remote-main" || ref.ObjectKey != "bucket/stream/range.ts" {
+				return nil, archivestorage.ErrNotFound
+			}
+			return timeshiftSegmentObject("range.ts", payload), nil
+		},
+	}
+
+	prevResolver := archivestorage.DefaultResolver
+	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(local, hinted)
+	t.Cleanup(func() {
+		archivestorage.DefaultResolver = prevResolver
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/timeshift/range.ts", nil)
+	req.Header.Set("Range", "bytes=4-7")
+	req.Header.Set("If-Modified-Since", time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC).Format(http.TimeFormat))
+	rec := httptest.NewRecorder()
+
+	if err := serveSegmentDownload(rec, req, sc, relPath); err != nil {
+		t.Fatalf("serveSegmentDownload() failed: %v", err)
+	}
+
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusPartialContent, rec.Body.String())
+	}
+	if got := rec.Body.String(); got != "4567" {
+		t.Fatalf("body = %q, want range payload", got)
+	}
+	if got := rec.Header().Get("Content-Range"); got != "bytes 4-7/16" {
+		t.Fatalf("content-range = %q, want bytes 4-7/16", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-cache, no-store, must-revalidate" {
+		t.Fatalf("cache-control = %q, want no-store media header", got)
+	}
+}
+
+func TestServeSegmentDownloadFullGetIgnoresCacheRevalidation(t *testing.T) {
+	sc := &config.StreamConfig{
+		StreamUID: "timeshift_full_cache",
+		OutputDir: t.TempDir(),
+	}
+	idx := openTimeshiftIndex(t, sc.OutputDir)
+
+	base := time.Date(2026, 4, 7, 15, 45, 0, 0, time.UTC)
+	relPath := "2026/04/07/15/segment_2026-04-07_15-45-00.ts"
+	segmentID := insertTimeshiftSegment(t, idx, base, relPath)
+	updateTimeshiftSegmentStorageState(t, idx.DBPath(), segmentID, "remote")
+	deleteTimeshiftStorageObjectForBackend(t, idx.DBPath(), segmentID, archiveindex.LocalBackendName)
+	insertTimeshiftStorageObject(t, idx.DBPath(), segmentID, "remote-main", "bucket/stream/full.ts", "active")
+
+	payload := "full-payload"
+	local := &timeshiftResolverBackend{
+		name: "local",
+		openFn: func(archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			return nil, archivestorage.ErrNotFound
+		},
+	}
+	hinted := &timeshiftResolverBackend{
+		name: "remote-main",
+		openFn: func(ref archivestorage.ObjectRef) (*archivestorage.SegmentObject, error) {
+			if ref.BackendName != "remote-main" || ref.ObjectKey != "bucket/stream/full.ts" {
+				return nil, archivestorage.ErrNotFound
+			}
+			return timeshiftSegmentObject("full.ts", payload), nil
+		},
+	}
+
+	prevResolver := archivestorage.DefaultResolver
+	archivestorage.DefaultResolver = archivestorage.NewWritableResolver(local, hinted)
+	t.Cleanup(func() {
+		archivestorage.DefaultResolver = prevResolver
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/timeshift/full.ts", nil)
+	req.Header.Set("If-Modified-Since", time.Date(2026, 4, 7, 12, 0, 0, 0, time.UTC).Format(http.TimeFormat))
+	rec := httptest.NewRecorder()
+
+	if err := serveSegmentDownload(rec, req, sc, relPath); err != nil {
+		t.Fatalf("serveSegmentDownload() failed: %v", err)
+	}
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if got := rec.Body.String(); got != payload {
+		t.Fatalf("body = %q, want full payload", got)
+	}
+	if got := rec.Header().Get("Pragma"); got != "no-cache" {
+		t.Fatalf("pragma = %q, want no-cache", got)
+	}
+}
+
+func TestServeM3u8SupportsHeadWithoutBody(t *testing.T) {
+	req := httptest.NewRequest(http.MethodHead, "/stream/mono-1-600.m3u8", nil)
+	rec := httptest.NewRecorder()
+
+	serveM3u8(rec, req, "#EXTM3U\n")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if got := rec.Body.String(); got != "" {
+		t.Fatalf("HEAD body = %q, want empty", got)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/vnd.apple.mpegurl" {
+		t.Fatalf("content-type = %q, want mpegurl", got)
+	}
+}
+
+func TestHandleTimeshiftRootOptionsReturnsCORSPreflight(t *testing.T) {
+	cleanup := setupArchiveContractEnv(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodOptions, "/stream_exists/mono-1-600.m3u8", nil)
+	rec := httptest.NewRecorder()
+
+	handleTimeshiftRoot(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d body=%q", rec.Code, http.StatusNoContent, rec.Body.String())
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, "OPTIONS") || !strings.Contains(got, "HEAD") {
+		t.Fatalf("allow methods = %q, want HEAD and OPTIONS", got)
 	}
 }
 

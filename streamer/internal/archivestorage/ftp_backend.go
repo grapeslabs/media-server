@@ -644,6 +644,8 @@ func isFTPNotFound(err error) bool {
 			if strings.Contains(msg, "not found") ||
 				strings.Contains(msg, "no such file") ||
 				strings.Contains(msg, "cannot find") ||
+				strings.Contains(msg, "could not get file size") ||
+				strings.Contains(msg, "failed to open file") ||
 				strings.Contains(msg, "not a plain file") {
 				return true
 			}
@@ -652,6 +654,8 @@ func isFTPNotFound(err error) bool {
 	msg := strings.ToLower(strings.TrimSpace(err.Error()))
 	return strings.Contains(msg, "not found") ||
 		strings.Contains(msg, "no such file") ||
+		strings.Contains(msg, "could not get file size") ||
+		strings.Contains(msg, "failed to open file") ||
 		strings.Contains(msg, "does not exist")
 }
 

@@ -40,18 +40,19 @@ func markAudioCodecSwitchTransition(segState *hlswriter.SegmentState, streamIdx 
 		!segState.LastAudioCodecSwitchAt.IsZero() &&
 		now.Sub(segState.LastAudioCodecSwitchAt) <= audioCodecSwitchRollbackDetectWindow
 
+	browserAudioTransition := isHLSSyncableAudioCodec(toCodec)
 	segState.AudioTransitionTargetAudioSignature = ""
 	segState.AudioTransitionTargetVideoSignature = ""
-	if segState.LastPublishedCodecSignature != "" {
+	if browserAudioTransition && segState.LastPublishedCodecSignature != "" {
 		segState.AudioTransitionBaseAudioSignature, segState.AudioTransitionBaseVideoSignature = hlswriter.SplitCodecSignature(segState.LastPublishedCodecSignature)
 	} else {
 		segState.AudioTransitionBaseAudioSignature = ""
 		segState.AudioTransitionBaseVideoSignature = ""
 	}
 
-	segState.PendingAudioSwitchTransition = true
-	segState.PendingAudioSwitchRollback = rollback
-	if rollback {
+	segState.PendingAudioSwitchTransition = browserAudioTransition
+	segState.PendingAudioSwitchRollback = browserAudioTransition && rollback
+	if browserAudioTransition && rollback {
 		segState.AudioCodecFlapSuppressUntil = now.Add(audioCodecFlapSuppressWindow)
 	}
 	segState.LastAudioCodecSwitchAt = now

@@ -165,7 +165,7 @@ func ForceCloseSegment(state *SegmentState, sc *config.StreamConfig, reason stri
 	state.OutStreamMedia = nil
 	state.FirstPTS = 0
 	state.LastPTS = 0
-	clearMuxerTimestampFloors(state)
+	ClearLocalMuxerTimestampFloors(state)
 	state.LastParamHash = nil
 	state.LastVideoSec = 0
 	state.LastAudioSec = 0

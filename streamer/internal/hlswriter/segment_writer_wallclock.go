@@ -76,10 +76,8 @@ func updateWallclockVideoTimestampPreference(state *SegmentState, sc *config.Str
 				uid, path, dur, wallDur)
 			return true
 		}
-		if !state.PreferWallclockVideoTS {
-			state.PreferWallclockVideoTS = true
-			logging.Warnf("CloseCurrentSegment: enabling wall-clock video timestamps uid=%s path=%s pts_dur=%.3f wall_dur=%.3f", uid, path, dur, wallDur)
-		}
+		logging.Warnf("CloseCurrentSegment: wall-clock/media duration mismatch uid=%s path=%s pts_dur=%.3f wall_dur=%.3f",
+			uid, path, dur, wallDur)
 		return false
 	}
 	return false

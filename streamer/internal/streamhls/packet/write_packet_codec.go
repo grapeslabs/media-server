@@ -13,6 +13,8 @@ import (
 	"videostream/internal/utils"
 
 	"github.com/asticode/go-astiav"
+	h264codec "github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	h265codec "github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 )
 
@@ -409,6 +411,104 @@ func buildVideoParamSetPrefixFromExtraData(codecID astiav.CodecID, extra []byte)
 	}
 }
 
+type videoParamSetFormat struct {
+	profile astiav.Profile
+	width   int
+	height  int
+}
+
+func h264ProfileFromSPS(sps h264codec.SPS) astiav.Profile {
+	switch sps.ProfileIdc {
+	case 66:
+		if sps.ConstraintSet1Flag {
+			return astiav.ProfileH264ConstrainedBaseline
+		}
+		return astiav.ProfileH264Baseline
+	case 77:
+		return astiav.ProfileH264Main
+	case 88:
+		return astiav.ProfileH264Extended
+	case 100:
+		return astiav.ProfileH264High
+	case 110:
+		return astiav.ProfileH264High10
+	case 122:
+		return astiav.ProfileH264High422
+	case 244:
+		return astiav.ProfileH264High444Predictive
+	default:
+		return astiav.ProfileUnknown
+	}
+}
+
+func h265ProfileFromSPS(sps h265codec.SPS) astiav.Profile {
+	switch sps.ProfileTierLevel.GeneralProfileIdc {
+	case 1:
+		return astiav.ProfileHevcMain
+	case 2:
+		return astiav.ProfileHevcMain10
+	case 3:
+		return astiav.ProfileHevcMainStillPicture
+	case 4:
+		return astiav.ProfileHevcRext
+	default:
+		return astiav.ProfileUnknown
+	}
+}
+
+func videoFormatFromParamSets(codecID astiav.CodecID, data []byte, lengthSize int) (videoParamSetFormat, bool) {
+	_, spsData, _ := splitVideoParamSets(codecID, data, lengthSize)
+	if len(spsData) == 0 {
+		return videoParamSetFormat{}, false
+	}
+
+	switch codecID {
+	case astiav.CodecIDH264:
+		var sps h264codec.SPS
+		if err := sps.Unmarshal(spsData); err != nil {
+			return videoParamSetFormat{}, false
+		}
+		w := sps.Width()
+		h := sps.Height()
+		if w <= 0 || h <= 0 {
+			return videoParamSetFormat{}, false
+		}
+		return videoParamSetFormat{
+			profile: h264ProfileFromSPS(sps),
+			width:   w,
+			height:  h,
+		}, true
+	case astiav.CodecIDHevc:
+		var sps h265codec.SPS
+		if err := sps.Unmarshal(spsData); err != nil {
+			return videoParamSetFormat{}, false
+		}
+		w := sps.Width()
+		h := sps.Height()
+		if w <= 0 || h <= 0 {
+			return videoParamSetFormat{}, false
+		}
+		return videoParamSetFormat{
+			profile: h265ProfileFromSPS(sps),
+			width:   w,
+			height:  h,
+		}, true
+	default:
+		return videoParamSetFormat{}, false
+	}
+}
+
+func hashVideoFormat(codecID astiav.CodecID, profile astiav.Profile, width, height int) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte{byte(codecID)})
+	var attrs [12]byte
+	binary.LittleEndian.PutUint32(attrs[0:4], uint32(width))
+	binary.LittleEndian.PutUint32(attrs[4:8], uint32(height))
+	binary.LittleEndian.PutUint32(attrs[8:12], uint32(int32(profile)))
+	h.Write(attrs[:])
+	return h.Sum64()
+}
+
 func updateCachedVideoParamSetPrefix(s *StreamState, codecID astiav.CodecID, prefix []byte) {
 	if s == nil || len(prefix) == 0 {
 		return
@@ -422,6 +522,12 @@ func updateCachedVideoParamSetPrefix(s *StreamState, codecID astiav.CodecID, pre
 	s.LastVideoParamSetWidth = 0
 	s.LastVideoParamSetHeight = 0
 	s.LastVideoParamSetProfile = astiav.ProfileUnknown
+	if fmt, ok := videoFormatFromParamSets(codecID, merged, 0); ok {
+		s.LastVideoParamSetWidth = fmt.width
+		s.LastVideoParamSetHeight = fmt.height
+		s.LastVideoParamSetProfile = fmt.profile
+		return
+	}
 	if s.InputStream != nil && s.InputStream.CodecParameters() != nil {
 		cp := s.InputStream.CodecParameters()
 		s.LastVideoParamSetWidth = cp.Width()
@@ -493,18 +599,15 @@ func videoParamHashFromPacket(codecID astiav.CodecID, profile astiav.Profile, da
 		return 0, false
 	}
 
+	if fmt, ok := videoFormatFromParamSets(codecID, data, lengthSize); ok {
+		return hashVideoFormat(codecID, fmt.profile, fmt.width, fmt.height), true
+	}
+
 	// Use stable decoded format attributes when they are available. Raw SPS/PPS
 	// bytes often change across refreshes without a meaningful format change and
 	// must not force a discontinuity on their own.
 	if width > 0 && height > 0 {
-		h := fnv.New64a()
-		h.Write([]byte{byte(codecID)})
-		var attrs [12]byte
-		binary.LittleEndian.PutUint32(attrs[0:4], uint32(width))
-		binary.LittleEndian.PutUint32(attrs[4:8], uint32(height))
-		binary.LittleEndian.PutUint32(attrs[8:12], uint32(int32(profile)))
-		h.Write(attrs[:])
-		return h.Sum64(), true
+		return hashVideoFormat(codecID, profile, width, height), true
 	}
 
 	h := fnv.New64a()

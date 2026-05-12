@@ -93,6 +93,69 @@ func TestHandleWritePacketStartupPhaseBuffersAudioDuringKeyframeGate(t *testing.
 	}
 }
 
+func TestHandleWritePacketStartupPhaseIgnoresAudioWhileSuppressed(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	audioIdx := -1
+	for idx, ss := range streams {
+		if ss != nil && ss.CachedMediaType == astiav.MediaTypeAudio {
+			audioIdx = idx
+			break
+		}
+	}
+	if audioIdx < 0 {
+		t.Fatalf("audio stream not found")
+	}
+
+	segState := &hlswriter.SegmentState{
+		AudioSyncSuppressedUntil: time.Now().Add(20 * time.Second),
+	}
+	defer releasePendingPackets(segState)
+
+	rt := &testRuntime{
+		running:  true,
+		sc:       &config.StreamConfig{StreamUID: "uid_suppressed_audio_ignore", SegmentDuration: 10},
+		segState: segState,
+		streams:  streams,
+	}
+
+	pkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+	pkt.SetPts(90000)
+	pkt.SetDts(90000)
+	pkt.SetDuration(1920)
+	defer func() {
+		pkt.Unref()
+		pkt.Free()
+	}()
+
+	handled, _, _, _ := handleWritePacketStartupPhase(
+		pkt,
+		streams[audioIdx],
+		rt,
+		segState,
+		rt.sc,
+		streams,
+		false,
+		true,
+		false,
+		false,
+		time.Now(),
+	)
+	if !handled {
+		t.Fatalf("expected audio packet to be handled during suppression window")
+	}
+	if segState.PendingAudio != nil {
+		t.Fatalf("suppressed audio must not be buffered for immediate segment restart")
+	}
+	if segState.AudioSyncSuppressedUntil.IsZero() || !segState.AudioSyncSuppressedUntil.After(time.Now()) {
+		t.Fatalf("audio suppression window must remain active")
+	}
+}
+
 func TestHandleWritePacketDiscontinuityTransitionPolicyNoopWithoutNeed(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},

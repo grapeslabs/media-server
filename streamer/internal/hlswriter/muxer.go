@@ -177,6 +177,7 @@ type SegmentState struct {
 	WaitingForAudioSync        bool
 	WaitingAudioSince          time.Time
 	AudioSyncSuppressedUntil   time.Time
+	VideoOnlyFallbackHoldUntil time.Time
 	LifecyclePhase             SegmentLifecyclePhase
 	PendingKeyPTS              float64
 	VideoTimeShiftSec          float64
@@ -217,6 +218,7 @@ type SegmentState struct {
 	SegmentEndedByAudioSwitch           bool
 	PostMismatchRecoveryGuard           bool
 	SegmentAudioTimingDiscontinuity     bool
+	SegmentVideoOnlyFallbackBlocked     bool
 	SegmentAudioValidPackets            map[int]int64
 	SegmentAudioInvalidPackets          map[int]int64
 	AudioTransitionBaseAudioSignature   string
@@ -284,10 +286,6 @@ func markInvalidAVSegment(state *SegmentState, reason string) {
 	}
 	state.LastInvalidAVDrop = now
 	state.InvalidAVDropStreak++
-	if state.InvalidAVDropStreak >= invalidAVReconnectAfterDrops {
-		state.NeedInputReconnect = true
-		state.NeedInputReconnectInfo = reason
-	}
 }
 
 func clearInvalidAVSegmentState(state *SegmentState) {

@@ -267,7 +267,7 @@ func TestParseH264Extra(t *testing.T) {
 
 func TestParseADTSHeader(t *testing.T) {
 	// AAC LC, 44.1kHz, stereo
-	adts := []byte{0xFF, 0xF1, 0x50, 0x80, 0x00, 0x1F, 0xFC}
+	adts := []byte{0xFF, 0xF1, 0x50, 0x80, 0x00, 0xFF, 0xFC}
 	sr, ch, ok := ParseADTSHeader(adts)
 	if !ok {
 		t.Fatal("expected valid ADTS header")
@@ -278,6 +278,14 @@ func TestParseADTSHeader(t *testing.T) {
 
 	if _, _, ok := ParseADTSHeader([]byte{0x00, 0x11, 0x22}); ok {
 		t.Fatal("expected invalid ADTS header to fail")
+	}
+
+	if _, _, ok := ParseADTSHeader([]byte{0xFF, 0xFD, 0x4C, 0x80, 0x00, 0x1F, 0xFC}); ok {
+		t.Fatal("expected ADTS header with invalid layer bits to fail")
+	}
+
+	if _, _, ok := ParseADTSHeader(append([]byte{0x00}, adts...)); ok {
+		t.Fatal("expected ADTS header with leading junk to fail")
 	}
 }
 

@@ -35,7 +35,6 @@ func applyWritePacketAVSyncPolicy(
 	tl := getTimelineState(segState, s.InputStream.Index())
 	origPts := pkt.Pts()
 	origDts := pkt.Dts()
-	useWallClockVideoTS := isVideo && segState != nil && segState.PreferWallclockVideoTS
 	if isVideo && segState != nil && segState.VideoTimeShiftSec != 0 {
 		shiftUnits := int64(math.Round(segState.VideoTimeShiftSec * float64(den) / float64(num)))
 		if origPts >= 0 {
@@ -45,6 +44,13 @@ func applyWritePacketAVSyncPolicy(
 			origDts += shiftUnits
 		}
 	}
+	validSourceTimestamp := false
+	if isVideo {
+		validSourceTimestamp = videoBaseTimestamp(origPts, origDts) >= 0
+	} else {
+		validSourceTimestamp = origPts >= 0 || origDts >= 0
+	}
+	useWallClockVideoTS := isVideo && segState != nil && segState.PreferWallclockVideoTS && !validSourceTimestamp
 	if useWallClockVideoTS {
 		origPts = -1
 		origDts = -1
@@ -78,6 +84,7 @@ func applyWritePacketAVSyncPolicy(
 	offsetLimit := timingGapLimit(num, den, expectedDelta, !isVideo)
 	offsetReady := false
 	offset := int64(0)
+	useRawTimestampForDiscontinuity := false
 	if tl != nil && tl.Init && origBase >= 0 {
 		offset = origBase - tl.LastInPts
 		offsetReady = true
@@ -114,7 +121,7 @@ func applyWritePacketAVSyncPolicy(
 				tl.DiscStablePackets = 0
 			}
 		}
-		if tl.Init {
+		if tl.Init && !validSourceTimestamp {
 			base = tl.LastInPts + step
 		}
 	} else if gap, inDelta, limit := detectTimingDiscontinuity(tl, base, expectedDelta, num, den, !isVideo); gap {
@@ -125,7 +132,7 @@ func applyWritePacketAVSyncPolicy(
 			tl.DiscActivatedAt = now
 			tl.DiscStablePackets = 0
 		}
-		if tl != nil && tl.Init {
+		if tl != nil && tl.Init && !validSourceTimestamp {
 			base = tl.LastInPts + step
 		}
 		deltaSec := float64(inDelta) * float64(num) / float64(den)
@@ -144,12 +151,45 @@ func applyWritePacketAVSyncPolicy(
 		if majorLimit <= 0 {
 			majorLimit = limit
 		}
-		if absDelta > majorLimit && (isVideo || !hasVideo) {
+		if (validSourceTimestamp || absDelta > majorLimit) && (isVideo || !hasVideo) {
 			updatedNeedDiscontinuity = true
 		}
 	}
 	if !isVideo && segState.SegmentTransitionAudioSwitch && timingDiscontinuity {
 		segState.SegmentAudioTimingDiscontinuity = true
+	}
+
+	if useRawTimestampForDiscontinuity {
+		units = base
+		videoPtsUnits := units
+		if isVideo {
+			dts := units
+			ptsUnits := dts
+			if origPts >= 0 && origDts >= 0 {
+				delta := origPts - origDts
+				if expectedDelta > 0 {
+					if delta < -expectedDelta*4 || delta > expectedDelta*4 {
+						delta = 0
+					}
+				}
+				ptsUnits = dts + delta
+			}
+			videoPtsUnits = ptsUnits
+			pkt.SetDts(dts)
+			pkt.SetPts(ptsUnits)
+			if segState != nil && segState.AVSyncReady {
+				segState.AVSyncOffsetSec = 0
+				segState.AVSyncReady = false
+			}
+		} else {
+			pkt.SetPts(units)
+			pkt.SetDts(units)
+		}
+		pts = float64(units) * float64(num) / float64(den)
+		if isVideo {
+			pts = float64(videoPtsUnits) * float64(num) / float64(den)
+		}
+		return units, pts, timingDiscontinuity, updatedNeedDiscontinuity
 	}
 
 	units = normalizeTimeline(base, tl, num, den, expectedDelta)

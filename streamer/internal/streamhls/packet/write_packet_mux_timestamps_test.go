@@ -37,24 +37,24 @@ func TestNormalizeMuxerTimestampsVideoFixesPtsLessThanDts(t *testing.T) {
 	assertPtsNotLessThanDts(t, pts, dts)
 }
 
-func TestNormalizeMuxerTimestampsVideoEnforcesMonotonicPts(t *testing.T) {
+func TestNormalizeMuxerTimestampsVideoPreservesPresentationOrder(t *testing.T) {
 	pts, dts := normalizeMuxerTimestamps(120, 120, 140, 119, true, 0)
 	if dts != 120 {
 		t.Fatalf("dts = %d, want 120", dts)
 	}
-	if pts != 141 {
-		t.Fatalf("pts = %d, want 141", pts)
+	if pts != 120 {
+		t.Fatalf("pts = %d, want 120", pts)
 	}
 	assertPtsNotLessThanDts(t, pts, dts)
 }
 
-func TestNormalizeMuxerTimestampsVideoEnforcesFrameStep(t *testing.T) {
+func TestNormalizeMuxerTimestampsVideoDoesNotStretchPtsToFrameStep(t *testing.T) {
 	pts, dts := normalizeMuxerTimestamps(1002, 1002, 1005, 1000, true, 40)
 	if dts != 1002 {
 		t.Fatalf("dts = %d, want 1002", dts)
 	}
-	if pts != 1006 {
-		t.Fatalf("pts = %d, want 1006", pts)
+	if pts != 1002 {
+		t.Fatalf("pts = %d, want 1002", pts)
 	}
 	assertPtsNotLessThanDts(t, pts, dts)
 }

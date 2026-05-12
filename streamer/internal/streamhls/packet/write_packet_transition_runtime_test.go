@@ -45,7 +45,7 @@ func TestTryStartSegmentWithAudioSyncTransitionWaitsForCleanPendingVideoStart(t 
 
 	audioPkts := make([]*astiav.Packet, 0, 24)
 	for i := 0; i < 24; i++ {
-		pkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+		pkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0xFF, 0xFC})
 		pts := int64(900000 + i*1920)
 		pkt.SetPts(pts)
 		pkt.SetDts(pts)
@@ -421,7 +421,7 @@ func TestWritePacketRearmsTransitionOnVideoFormatChangeDuringAudioTransition(t *
 func TestTransitionStartCandidateConsistentRejectsMixedRollbackCandidate(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
-		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDMp2, timeBase: astiav.NewRational(1, 90000), sampleRate: 44100, channels: 2},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
 	})
 	defer fc.Free()
 
@@ -465,7 +465,7 @@ func TestTransitionStartCandidateConsistentRejectsMixedRollbackCandidate(t *test
 func TestTransitionStartCandidateConsistentUsesPendingVideoSignature(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
-		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDMp2, timeBase: astiav.NewRational(1, 90000), sampleRate: 44100, channels: 2},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
 	})
 	defer fc.Free()
 
@@ -546,7 +546,7 @@ func TestShouldValidateTransitionAudioPacket(t *testing.T) {
 func TestTryStartSegmentWithAudioSyncRecoversStaleTransitionCandidate(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
-		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDMp2, timeBase: astiav.NewRational(1, 90000), sampleRate: 44100, channels: 2},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
 	})
 	defer fc.Free()
 
@@ -951,7 +951,7 @@ func TestRecoverTransitionConsistencyStallPurgesPendingBacklogToLatestCandidates
 func TestBuildSegmentInputStreamsSetsRuntimeAudioExpectation(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
-		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDMp2, timeBase: astiav.NewRational(1, 90000), sampleRate: 44100, channels: 2},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
 	})
 	defer fc.Free()
 
@@ -991,7 +991,7 @@ func TestBuildSegmentInputStreamsSetsRuntimeAudioExpectation(t *testing.T) {
 func TestBuildSegmentInputStreamsKeepsRequiredAudioStickyDuringSuppressedRecovery(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
-		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDMp2, timeBase: astiav.NewRational(1, 90000), sampleRate: 44100, channels: 2},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
 	})
 	defer fc.Free()
 
@@ -1030,7 +1030,7 @@ func TestBuildSegmentInputStreamsKeepsRequiredAudioStickyDuringSuppressedRecover
 func TestBuildSegmentInputStreamsKeepsRequiredAudioAfterMismatchRecoveryGuard(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
-		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDMp2, timeBase: astiav.NewRational(1, 90000), sampleRate: 44100, channels: 2},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
 	})
 	defer fc.Free()
 
