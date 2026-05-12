@@ -181,6 +181,39 @@ func TestRemoveArchiveDirForDeletedStreamSkipsNonManagedResidualFiles(t *testing
 	}
 }
 
+func TestRemoveArchiveDirForDeletedStreamRemovesManagedResidualFiles(t *testing.T) {
+	targetDir := filepath.Join(t.TempDir(), "stream-output")
+	hourDir := filepath.Join(targetDir, "2026", "05", "10", "18")
+	if err := os.MkdirAll(hourDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() failed: %v", err)
+	}
+	files := []string{
+		filepath.Join(targetDir, "archive.db-wal"),
+		filepath.Join(targetDir, "archive.db-shm"),
+		filepath.Join(hourDir, "segment_2026-05-10_18-07-00.ts"),
+		filepath.Join(hourDir, "segment_2026-05-10_18-07-01.ts.tmp"),
+	}
+	for _, path := range files {
+		if err := os.WriteFile(path, []byte("managed"), 0o644); err != nil {
+			t.Fatalf("WriteFile(%q) failed: %v", path, err)
+		}
+	}
+
+	removed, skipped, err := removeArchiveDirForDeletedStream("stream-uid", targetDir, &config.Config{})
+	if err != nil {
+		t.Fatalf("removeArchiveDirForDeletedStream() failed: %v", err)
+	}
+	if !removed {
+		t.Fatalf("removeArchiveDirForDeletedStream() must report removal")
+	}
+	if skipped {
+		t.Fatalf("removeArchiveDirForDeletedStream() must not skip managed residuals")
+	}
+	if _, err := os.Stat(targetDir); !os.IsNotExist(err) {
+		t.Fatalf("target dir must be removed, stat err=%v", err)
+	}
+}
+
 func TestContinueRemovingStreamInBackgroundRetriesTimedOutStop(t *testing.T) {
 	restoreConfig := setConfigManagerProviderForTest(func() configManager {
 		return &archiveRemovalTestConfigManager{cfg: &config.Config{}}

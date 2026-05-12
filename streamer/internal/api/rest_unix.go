@@ -886,8 +886,114 @@ func removeManagedArchiveDirContents(root string) (removedAny bool, empty bool, 
 		}
 	}
 
+	removedResiduals, err := removeManagedArchiveResiduals(root)
+	if err != nil {
+		return removedAny, false, err
+	}
+	removedAny = removedAny || removedResiduals
+
 	empty, err = isDirEmpty(root)
 	return removedAny, empty, err
+}
+
+func removeManagedArchiveResiduals(root string) (removedAny bool, err error) {
+	root = filepath.Clean(root)
+	if !pathExists(root) {
+		return true, nil
+	}
+
+	var dirs []string
+	err = filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			if os.IsNotExist(walkErr) {
+				return nil
+			}
+			return walkErr
+		}
+		if info == nil || path == root {
+			return nil
+		}
+		if info.IsDir() {
+			dirs = append(dirs, path)
+			return nil
+		}
+		if !isManagedArchiveResidualPath(root, path) {
+			return nil
+		}
+		if removeErr := os.Remove(path); removeErr == nil {
+			removedAny = true
+		} else if !os.IsNotExist(removeErr) {
+			return removeErr
+		}
+		return nil
+	})
+	if err != nil {
+		return removedAny, err
+	}
+
+	for i := len(dirs) - 1; i >= 0; i-- {
+		empty, emptyErr := isDirEmpty(dirs[i])
+		if emptyErr != nil {
+			return removedAny, emptyErr
+		}
+		if !empty {
+			continue
+		}
+		if removeErr := os.Remove(dirs[i]); removeErr == nil {
+			removedAny = true
+		} else if !os.IsNotExist(removeErr) {
+			return removedAny, removeErr
+		}
+	}
+
+	return removedAny, nil
+}
+
+func isManagedArchiveResidualPath(root, path string) bool {
+	if !pathWithinRoot(root, path) {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	switch rel {
+	case archiveIndexDBFileName,
+		archiveIndexDBFileName + "-wal",
+		archiveIndexDBFileName + "-shm",
+		archiveIndexDBFileName + "-journal":
+		return true
+	}
+	return isManagedArchiveSegmentPath(rel)
+}
+
+func isManagedArchiveSegmentPath(rel string) bool {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) != 5 {
+		return false
+	}
+	if !digitsOnly(parts[0], 4) ||
+		!digitsOnly(parts[1], 2) ||
+		!digitsOnly(parts[2], 2) ||
+		!digitsOnly(parts[3], 2) {
+		return false
+	}
+	name := parts[4]
+	return strings.HasPrefix(name, "segment_") &&
+		(strings.HasSuffix(name, ".ts") || strings.HasSuffix(name, ".ts.tmp"))
+}
+
+func digitsOnly(s string, length int) bool {
+	if len(s) != length {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveArchiveRelativePath(root, rel string) (string, error) {

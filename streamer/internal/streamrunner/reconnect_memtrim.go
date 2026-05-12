@@ -37,8 +37,8 @@ func maybeTrimAfterReconnect(uid, reason string) {
 		reason = "reconnect"
 	}
 
-	logging.Infof("reconnect.memtrim: start uid=%s reason=%s", uid, reason)
+	logging.Debugf("reconnect.memtrim: start uid=%s reason=%s", uid, reason)
 	runtime.GC()
 	debug.FreeOSMemory()
-	logging.Infof("reconnect.memtrim: done uid=%s", uid)
+	logging.Debugf("reconnect.memtrim: done uid=%s", uid)
 }

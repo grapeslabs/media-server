@@ -263,6 +263,7 @@ func finalizePublishedSegment(state *SegmentState, sc *config.StreamConfig, hour
 	state.VideoOnlyFallbackHoldUntil = time.Time{}
 	state.PostMismatchRecoveryGuard = false
 	resetTransitionDropState(state)
+	resetRepeatedSegmentDropState(state)
 	state.LastTSCorrectionDiscontinuityAt = time.Time{}
 	if !state.SegmentTransitionAudioSwitch && !state.SegmentEndedByAudioSwitch {
 		clearAudioTransitionSequence(state)
@@ -310,6 +311,7 @@ func finalizeAbortedSegment(state *SegmentState, sc *config.StreamConfig) {
 	clearAudioTransitionSequence(state)
 	clearInvalidAVSegmentState(state)
 	resetTransitionDropState(state)
+	resetRepeatedSegmentDropState(state)
 	state.LastTSCorrectionDiscontinuityAt = time.Time{}
 	MarkTimelineDiscontinuity(state)
 	state.PendingDiscontinuity = true

@@ -357,7 +357,7 @@ func maybeTrimRuntimeMemory(s runtimeDiagSnapshot) {
 	if s.pssAnonKB < runtimeTrimMinAnonKB {
 		return
 	}
-	if s.stateReconnecting > 0 || s.stateStopping > 0 {
+	if s.stateStopping > 0 {
 		return
 	}
 	if queuePct(s.hlsQueueUsed, s.hlsQueueCap) > runtimeTrimBusyQueuePct {
@@ -376,8 +376,8 @@ func maybeTrimRuntimeMemory(s runtimeDiagSnapshot) {
 	runtimeLastTrim = now
 	runtimeTrimMu.Unlock()
 
-	if logging.Enabled(logging.LevelInfo) {
-		logging.Infof("diag.memtrim: start pss_anon_mb=%.1f rss_mb=%.1f hls_q=%d/%d trans_q=%d/%d",
+	if logging.Enabled(logging.LevelDebug) {
+		logging.Debugf("diag.memtrim: start pss_anon_mb=%.1f rss_mb=%.1f hls_q=%d/%d trans_q=%d/%d",
 			kbToMB(s.pssAnonKB),
 			kbToMB(s.rssKB),
 			s.hlsQueueUsed, s.hlsQueueCap,
@@ -389,10 +389,10 @@ func maybeTrimRuntimeMemory(s runtimeDiagSnapshot) {
 	debug.FreeOSMemory()
 	trimProcessMemory()
 
-	if logging.Enabled(logging.LevelInfo) {
+	if logging.Enabled(logging.LevelDebug) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		logging.Infof("diag.memtrim: done go_heap_alloc_mb=%.1f go_heap_released_mb=%.1f",
+		logging.Debugf("diag.memtrim: done go_heap_alloc_mb=%.1f go_heap_released_mb=%.1f",
 			kbToMB(bytesToKB(ms.HeapAlloc)),
 			kbToMB(bytesToKB(ms.HeapReleased)),
 		)

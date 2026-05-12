@@ -115,6 +115,9 @@ type SegmentHealthState struct {
 	NeedInputReconnectInfo     string
 	NeedInputHardReconnect     bool
 	NeedInputHardReconnectInfo string
+	RepeatedSegmentDropStreak  int
+	RepeatedSegmentDropSince   time.Time
+	LastRepeatedSegmentDrop    time.Time
 
 	CorruptInputStreak       int
 	LastCorruptInputAt       time.Time

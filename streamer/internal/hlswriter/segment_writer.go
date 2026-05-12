@@ -460,6 +460,46 @@ func invalidAVDropStreak(state *SegmentState) int {
 	return state.InvalidAVDropStreak
 }
 
+func noteRepeatedSegmentDrop(state *SegmentState, sc *config.StreamConfig, reason string, now time.Time) {
+	if state == nil {
+		return
+	}
+	if state.LastRepeatedSegmentDrop.IsZero() || now.Sub(state.LastRepeatedSegmentDrop) > invalidAVDropWindow {
+		state.RepeatedSegmentDropStreak = 0
+		state.RepeatedSegmentDropSince = now
+	}
+	if state.RepeatedSegmentDropSince.IsZero() {
+		state.RepeatedSegmentDropSince = now
+	}
+	state.RepeatedSegmentDropStreak++
+	state.LastRepeatedSegmentDrop = now
+
+	stalledSince := state.RepeatedSegmentDropSince
+	if !state.LastCompletedAt.IsZero() && state.LastCompletedAt.Before(stalledSince) {
+		stalledSince = state.LastCompletedAt
+	}
+	window := publishedProgressTimeoutForState(state, sc, now)
+	if state.RepeatedSegmentDropStreak >= transitionDropReconnectAfter {
+		state.NeedInputHardReconnect = true
+		state.NeedInputHardReconnectInfo = fmt.Sprintf(
+			"repeated unpublished segment drops: reason=%s streak=%d limit=%d",
+			reason,
+			state.RepeatedSegmentDropStreak,
+			transitionDropReconnectAfter,
+		)
+		return
+	}
+	if !stalledSince.IsZero() && now.Sub(stalledSince) > window {
+		state.NeedInputHardReconnect = true
+		state.NeedInputHardReconnectInfo = fmt.Sprintf(
+			"segment publication stalled during repeated drops: reason=%s no published segment for %.1fs (limit %.1fs)",
+			reason,
+			now.Sub(stalledSince).Seconds(),
+			window.Seconds(),
+		)
+	}
+}
+
 func shortDirtyRecoveryTailReason(state *SegmentState, segmentStart time.Time, now time.Time) string {
 	if state == nil {
 		return ""
@@ -663,6 +703,7 @@ func CloseCurrentSegment(state *SegmentState, sc *config.StreamConfig, nextStart
 		}
 		logging.Warnf("CloseCurrentSegment: dropping short non-empty segment uid=%s path=%s dur=%.3f bytes=%d video_pkts=%d audio_pkts=%d",
 			sc.StreamUID, state.TmpPath, dur, dataSize, state.SegmentVideoPkts, state.SegmentAudioPkts)
+		noteRepeatedSegmentDrop(state, sc, "short non-empty segment", closeNow)
 		discardCurrentSegment(state, sc, false, false, true, "short non-empty segment")
 		return
 	}

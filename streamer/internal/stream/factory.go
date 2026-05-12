@@ -295,14 +295,15 @@ func (f *StreamFactory) RemoveCompletely(uid string) bool {
 
 // starts all streams defined in the provided configuration.
 func (f *StreamFactory) StartAll(cfg *config.Config) {
-	if f == nil || cfg == nil || len(cfg.Streams) == 0 {
+	streams := snapshotStartAllStreams(cfg)
+	if f == nil || len(streams) == 0 {
 		return
 	}
 
 	const maxStartWorkers = 4
 	workers := maxStartWorkers
-	if len(cfg.Streams) < workers {
-		workers = len(cfg.Streams)
+	if len(streams) < workers {
+		workers = len(streams)
 	}
 
 	jobs := make(chan config.StreamConfig)
@@ -319,11 +320,20 @@ func (f *StreamFactory) StartAll(cfg *config.Config) {
 		}()
 	}
 
-	for i := range cfg.Streams {
-		jobs <- cfg.Streams[i]
+	for i := range streams {
+		jobs <- streams[i]
 	}
 	close(jobs)
 	wg.Wait()
+}
+
+func snapshotStartAllStreams(cfg *config.Config) []config.StreamConfig {
+	if cfg == nil || len(cfg.Streams) == 0 {
+		return nil
+	}
+	streams := make([]config.StreamConfig, len(cfg.Streams))
+	copy(streams, cfg.Streams)
+	return streams
 }
 
 // gracefully stops all runners and the RTSP server.

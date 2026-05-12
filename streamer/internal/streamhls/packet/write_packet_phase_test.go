@@ -226,6 +226,70 @@ func TestHandleAudioRejoinForActiveVideoOnlySegmentBuffersAudioForNextBoundary(t
 	}
 }
 
+func TestHandleAudioRejoinAbortsShortActiveVideoOnlySegment(t *testing.T) {
+	fc, streams := makeTestStreams(t, []testStreamDef{
+		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},
+		{media: astiav.MediaTypeAudio, codec: astiav.CodecIDAac, timeBase: astiav.NewRational(1, 90000), sampleRate: 48000, channels: 2},
+	})
+	defer fc.Free()
+
+	videoIdx := -1
+	audioIdx := -1
+	for idx, ss := range streams {
+		switch ss.CachedMediaType {
+		case astiav.MediaTypeVideo:
+			videoIdx = idx
+		case astiav.MediaTypeAudio:
+			audioIdx = idx
+		}
+	}
+	if videoIdx < 0 || audioIdx < 0 {
+		t.Fatalf("test streams are incomplete (video=%d audio=%d)", videoIdx, audioIdx)
+	}
+
+	segState := &hlswriter.SegmentState{}
+	sc := &config.StreamConfig{
+		StreamUID:       "uid_audio_rejoin_short_abort",
+		OutputDir:       t.TempDir(),
+		SegmentDuration: 10,
+	}
+	if err := hlswriter.StartNewSegment(10.0, map[int]*astiav.Stream{
+		videoIdx: streams[videoIdx].InputStream,
+	}, sc, segState); err != nil {
+		t.Fatalf("StartNewSegment() failed: %v", err)
+	}
+	segState.SegmentVideoPkts = 1
+	segState.SegmentFirstVideo = 10.0
+	segState.SegmentLastVideo = 10.04
+	segState.LastVideoSec = 10.04
+
+	pkt := newPacketWithPayload(t, []byte{0xFF, 0xF1, 0x4C, 0x80, 0x00, 0x1F, 0xFC})
+	pkt.SetPts(904000)
+	pkt.SetDts(904000)
+	pkt.SetDuration(1920)
+	defer func() {
+		pkt.Unref()
+		pkt.Free()
+	}()
+	defer releasePendingPackets(segState)
+
+	if !handleAudioRejoinForActiveVideoOnlySegment(pkt, streams[audioIdx], segState, sc, true, time.Now()) {
+		t.Fatalf("expected active video-only segment to handle audio rejoin")
+	}
+	if segState.Ctx != nil {
+		t.Fatalf("short active video-only segment must be aborted before audio rejoin")
+	}
+	if got := len(segState.PendingAudio[audioIdx]); got != 1 {
+		t.Fatalf("pending audio packets = %d, want 1", got)
+	}
+	if !segState.PendingDiscontinuity {
+		t.Fatalf("audio rejoin abort must arm discontinuity")
+	}
+	if !segState.WaitingForKeyframe || segState.WaitingKeyframeSince.IsZero() {
+		t.Fatalf("audio rejoin abort must wait for the next video boundary")
+	}
+}
+
 func TestCloseActiveSegmentForVideoAudioLeadKeepsBoundaryVideoForRestart(t *testing.T) {
 	fc, streams := makeTestStreams(t, []testStreamDef{
 		{media: astiav.MediaTypeVideo, codec: astiav.CodecIDH264, timeBase: astiav.NewRational(1, 90000)},

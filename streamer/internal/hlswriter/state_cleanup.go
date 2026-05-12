@@ -173,6 +173,15 @@ func ResetTransitionDropState(state *SegmentState) {
 	resetTransitionDropState(state)
 }
 
+func resetRepeatedSegmentDropState(state *SegmentState) {
+	if state == nil {
+		return
+	}
+	state.RepeatedSegmentDropStreak = 0
+	state.RepeatedSegmentDropSince = time.Time{}
+	state.LastRepeatedSegmentDrop = time.Time{}
+}
+
 func resetSegmentVideoStartFlags(state *SegmentState) {
 	if state == nil {
 		return

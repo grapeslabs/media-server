@@ -123,3 +123,29 @@ func TestCloseCurrentSegmentRequestsHardReconnectDuringRecentAudioSwitchBudgetEx
 		t.Fatalf("transition drop must keep discontinuity armed")
 	}
 }
+
+func TestCloseCurrentSegmentRequestsHardReconnectAfterRepeatedShortDrops(t *testing.T) {
+	sc := newLifecycleTestConfig(t, t.Name(), true)
+	state, _, _ := startLifecycleTestSegment(t, sc, false, 300.0)
+	tmpPath := state.TmpPath
+	writeLifecycleSegmentPayload(t, state)
+	seedSegmentForSuccessfulClose(state, 0.04, false)
+	state.RepeatedSegmentDropStreak = transitionDropReconnectAfter - 1
+	state.RepeatedSegmentDropSince = time.Now().Add(-5 * time.Second)
+	state.LastRepeatedSegmentDrop = time.Now().Add(-time.Second)
+
+	CloseCurrentSegment(state, sc, 300.04)
+
+	if _, err := os.Stat(tmpPath); !os.IsNotExist(err) {
+		t.Fatalf("budget-exhausted short segment drop must remove temp file, err=%v", err)
+	}
+	if !state.NeedInputHardReconnect {
+		t.Fatalf("repeated short segment drops must request hard reconnect")
+	}
+	if state.NeedInputHardReconnectInfo == "" {
+		t.Fatalf("NeedInputHardReconnectInfo must describe repeated segment drops")
+	}
+	if !state.PendingDiscontinuity {
+		t.Fatalf("short drop must keep discontinuity armed")
+	}
+}

@@ -306,6 +306,17 @@ func activeSegmentHasOutputStream(segState *hlswriter.SegmentState, s *StreamSta
 	return ok
 }
 
+func activeVideoOnlySegmentCanPublishBeforeAudioRejoin(segState *hlswriter.SegmentState, sc *config.StreamConfig) bool {
+	if segState == nil || segState.Ctx == nil || segState.SegmentVideoPkts == 0 {
+		return false
+	}
+	dur := segState.SegmentLastVideo - segState.StartPTS
+	if sc == nil || sc.SegmentDuration <= 0 {
+		return dur >= 1.0
+	}
+	return dur >= float64(sc.SegmentDuration)
+}
+
 func handleAudioRejoinForActiveVideoOnlySegment(
 	pkt *astiav.Packet,
 	s *StreamState,
@@ -330,6 +341,19 @@ func handleAudioRejoinForActiveVideoOnlySegment(
 	uid := ""
 	if sc != nil {
 		uid = sc.StreamUID
+	}
+	if !activeVideoOnlySegmentCanPublishBeforeAudioRejoin(segState, sc) {
+		logging.Infof("HLS audio rejoin (uid:%s idx:%d): aborting short video-only segment before audio-synced restart",
+			uid, s.InputStream.Index())
+		segState.AudioSyncSuppressedUntil = time.Time{}
+		hlswriter.AbortCurrentSegmentWithConfig(segState, sc)
+		bufferPendingAudio(segState, s, pkt)
+		segState.WaitingForKeyframe = true
+		segState.WaitingKeyframeSince = now
+		segState.WaitingForAudioSync = false
+		segState.WaitingAudioSince = time.Time{}
+		segState.PendingKeyPTS = 0
+		return true
 	}
 	logging.Infof("HLS audio rejoin (uid:%s idx:%d): closing video-only segment before adding audio stream",
 		uid, s.InputStream.Index())
