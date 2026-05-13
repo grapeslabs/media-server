@@ -186,7 +186,7 @@ func isAnnexBForCodec(b []byte, codecID astiav.CodecID) bool {
 		return typ > 0 && typ < 24
 	case astiav.CodecIDHevc:
 		typ := (h >> 1) & 0x3F
-		return typ > 0 && typ < 64
+		return typ < 64
 	default:
 		return HasAnnexBStartCode(b)
 	}
@@ -205,7 +205,7 @@ func isValidNALUHeader(n []byte, codecID astiav.CodecID) bool {
 		return typ > 0 && typ < 24
 	case astiav.CodecIDHevc:
 		typ := (n[0] >> 1) & 0x3F
-		return typ > 0 && typ < 64
+		return typ < 64
 	default:
 		return true
 	}
@@ -223,6 +223,18 @@ func nalusValidForCodec(nalus [][]byte, codecID astiav.CodecID) bool {
 	return true
 }
 
+func splitLengthPrefixedNALUsWithCandidateSizes(b []byte, sizes []int, codecID astiav.CodecID) [][]byte {
+	for _, size := range sizes {
+		if size < 1 || size > 4 {
+			continue
+		}
+		if nalus := SplitLengthPrefixedNALUsWithSize(b, size); nalusValidForCodec(nalus, codecID) {
+			return nalus
+		}
+	}
+	return nil
+}
+
 // splits NALUs using codec-aware detection between Annex-B and length-prefixed.
 func SplitNALUsForCodec(b []byte, lengthSize int, codecID astiav.CodecID) [][]byte {
 	if isAnnexBForCodec(b, codecID) {
@@ -235,8 +247,24 @@ func SplitNALUsForCodec(b []byte, lengthSize int, codecID astiav.CodecID) [][]by
 			return nalus
 		}
 	}
-	if nalus := SplitLengthPrefixedNALUs(b); nalusValidForCodec(nalus, codecID) {
-		return nalus
+
+	// For AVC/HEVC with unknown length size, probing 1-byte lengths is unsafe:
+	// raw single NAL units often start with small values and can be falsely split.
+	switch codecID {
+	case astiav.CodecIDH264, astiav.CodecIDHevc:
+		if nalus := splitLengthPrefixedNALUsWithCandidateSizes(b, []int{4, 2}, codecID); len(nalus) > 0 {
+			return nalus
+		}
+	default:
+		if nalus := SplitLengthPrefixedNALUs(b); nalusValidForCodec(nalus, codecID) {
+			return nalus
+		}
+	}
+
+	// RTP depacketizers can provide a single raw NALU without Annex-B/length prefix.
+	// Treat it as one unit instead of dropping a valid packet.
+	if isValidNALUHeader(b, codecID) {
+		return [][]byte{b}
 	}
 	return nil
 }
@@ -265,7 +293,7 @@ func H265LengthSize(extra []byte) int {
 	return size
 }
 
-// returns true if the Annex-B data contains a keyframe (IDR).
+// returns true if the bitstream contains a random-access frame.
 func IsKeyframeAnnexB(data []byte, codecID astiav.CodecID) bool {
 	if len(data) == 0 {
 		return false
@@ -282,12 +310,59 @@ func IsKeyframeAnnexB(data []byte, codecID astiav.CodecID) bool {
 			}
 		case astiav.CodecIDHevc:
 			typ := (n[0] >> 1) & 0x3F
-			if typ == 19 || typ == 20 {
+			// HEVC IRAP (random access) pictures:
+			// BLA_W_LP(16), BLA_W_RADL(17), BLA_N_LP(18),
+			// IDR_W_RADL(19), IDR_N_LP(20), CRA_NUT(21),
+			// RSV_IRAP_VCL22(22), RSV_IRAP_VCL23(23).
+			if typ >= 16 && typ <= 23 {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// IsIndependentKeyframeAnnexB returns true when the bitstream carries a
+// decoder-safe random-access picture for starting a new decode chain.
+// For HEVC this excludes CRA/RSV IRAP to avoid opening a new chain on frames
+// that can still reference pictures from the previous GOP.
+func IsIndependentKeyframeAnnexB(data []byte, codecID astiav.CodecID) bool {
+	if len(data) == 0 {
+		return false
+	}
+	nalus := SplitNALUsForCodec(data, 0, codecID)
+	for _, n := range nalus {
+		if len(n) == 0 {
+			continue
+		}
+		switch codecID {
+		case astiav.CodecIDH264:
+			if n[0]&0x1F == 5 {
+				return true
+			}
+		case astiav.CodecIDHevc:
+			typ := (n[0] >> 1) & 0x3F
+			// BLA_W_LP(16), BLA_W_RADL(17), BLA_N_LP(18),
+			// IDR_W_RADL(19), IDR_N_LP(20).
+			if typ >= 16 && typ <= 20 {
+				return true
+			}
+		default:
+			return IsKeyframeAnnexB(data, codecID)
+		}
+	}
+	return false
+}
+
+// IsBoundaryStartPacket reports whether a packet can start a new decode chain
+// at ingest/hls boundaries.
+func IsBoundaryStartPacket(data []byte, codecID astiav.CodecID, containerKey bool) bool {
+	switch codecID {
+	case astiav.CodecIDH264, astiav.CodecIDHevc:
+		return IsIndependentKeyframeAnnexB(data, codecID)
+	default:
+		return IsKeyframeAnnexB(data, codecID) || containerKey
+	}
 }
 
 // calculates the RTP timestamp from PTS and timebase.
@@ -387,29 +462,29 @@ func ParseADTSHeader(data []byte) (sampleRate int, channels int, ok bool) {
 	if n < 7 {
 		return 0, 0, false
 	}
-	maxScan := n
-	if maxScan > 64 {
-		maxScan = 64
+	if data[0] != 0xFF || (data[1]&0xF0) != 0xF0 {
+		return 0, 0, false
 	}
-	for i := 0; i+7 <= maxScan; i++ {
-		if data[i] != 0xFF || (data[i+1]&0xF0) != 0xF0 {
-			continue
-		}
-		sfIdx := (data[i+2] & 0x3C) >> 2
-		if int(sfIdx) >= len(aacSampleRates) {
-			continue
-		}
-		ch := int(((data[i+2] & 0x1) << 2) | ((data[i+3] & 0xC0) >> 6))
-		if ch <= 0 {
-			continue
-		}
-		sr := aacSampleRates[sfIdx]
-		if sr <= 0 {
-			continue
-		}
-		return sr, ch, true
+	if data[1]&0x06 != 0 {
+		return 0, 0, false
 	}
-	return 0, 0, false
+	sfIdx := (data[2] & 0x3C) >> 2
+	if int(sfIdx) >= len(aacSampleRates) {
+		return 0, 0, false
+	}
+	ch := int(((data[2] & 0x1) << 2) | ((data[3] & 0xC0) >> 6))
+	if ch <= 0 {
+		return 0, 0, false
+	}
+	frameLen := int(data[3]&0x03)<<11 | int(data[4])<<3 | int(data[5]&0xE0)>>5
+	if frameLen < 7 || frameLen > n {
+		return 0, 0, false
+	}
+	sr := aacSampleRates[sfIdx]
+	if sr <= 0 {
+		return 0, 0, false
+	}
+	return sr, ch, true
 }
 
 // ParseMPEGAudioHeader extracts sample rate and channel count from an MPEG audio frame header (MP2/MP3).

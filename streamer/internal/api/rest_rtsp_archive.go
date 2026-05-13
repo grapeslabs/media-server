@@ -8,7 +8,6 @@ import (
 	"strings"
 	"videostream/internal/logging"
 
-	"videostream/internal/apihelper"
 	"videostream/internal/stream"
 )
 
@@ -42,14 +41,22 @@ func handleRTSPArchiveRequest(w http.ResponseWriter, r *http.Request) {
 	ts, _ := strconv.ParseInt(tsStr, 10, 64)
 	dur, _ := strconv.Atoi(durStr)
 
-	sc := apihelper.GlobalConfigManager.FindStreamByUID(uid)
-	if sc == nil {
+	cm, ok := requireConfigManager(w)
+	if !ok {
+		return
+	}
+	sc, found := cm.FindStreamByUID(uid)
+	if !found {
 		logging.Debugf("rtsp_archive.stream_not_found uid=%s", uid)
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
 		return
 	}
+	if sc.ArchiveDisabled {
+		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "archive disabled"})
+		return
+	}
 
-	mountPath, err := stream.StartArchiveStream(sc, ts, dur)
+	mountPath, err := stream.StartArchiveStream(&sc, ts, dur)
 	if err != nil {
 		logging.Errorf("rtsp_archive.start_error uid=%s ts=%d dur=%d err=%v", uid, ts, dur, err)
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: err.Error()})
@@ -62,7 +69,7 @@ func handleRTSPArchiveRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get RTSP port from config
-	cfg := apihelper.GlobalConfigManager.GetConfig()
+	cfg := cm.GetConfig()
 	rtspPort := ""
 	if cfg.RTSPAddress != "" {
 		if colon := strings.LastIndex(cfg.RTSPAddress, ":"); colon != -1 {

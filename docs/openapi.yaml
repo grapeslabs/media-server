@@ -78,7 +78,7 @@ paths:
     post:
       tags: [Streams]
       operationId: updateStream
-      summary: Replace stream configuration
+      summary: Update stream configuration (partial)
       requestBody:
         required: true
         content:
@@ -200,6 +200,8 @@ paths:
           $ref: "#/components/responses/ApiError"
         "429":
           $ref: "#/components/responses/ApiError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
         "500":
           $ref: "#/components/responses/ApiError"
 
@@ -221,7 +223,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CameraScanStatusResponse"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
         "404":
+          $ref: "#/components/responses/ApiError"
+        "500":
           $ref: "#/components/responses/ApiError"
 
   /api/v1/camera-scan/results:
@@ -242,7 +248,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CameraScanResultsResponse"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
         "404":
+          $ref: "#/components/responses/ApiError"
+        "500":
           $ref: "#/components/responses/ApiError"
 
   /api/v1/camera-scan/cancel:
@@ -265,7 +275,11 @@ paths:
                 $ref: "#/components/schemas/ApiOkResponse"
         "400":
           $ref: "#/components/responses/ApiError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
         "404":
+          $ref: "#/components/responses/ApiError"
+        "500":
           $ref: "#/components/responses/ApiError"
 
   /api/v1/camera-scan/screenshot:
@@ -292,7 +306,11 @@ paths:
               schema:
                 type: string
                 format: binary
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
         "404":
+          $ref: "#/components/responses/ApiError"
+        "500":
           $ref: "#/components/responses/ApiError"
 
   /api/v1/stream/{stream_uid}/live/index.m3u8:
@@ -310,7 +328,20 @@ paths:
               schema:
                 type: string
         "404":
-          $ref: "#/components/responses/StreamNotFound"
+          description: >
+            Not found. JSON `{"status":"error","error":"stream not found"}` when stream UID is unknown,
+            or plain text `Live manifest not found` when stream exists but live manifest is not ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+            text/plain:
+              schema:
+                type: string
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/ApiError"
 
   /api/v1/stream/{stream_uid}/archive/index.m3u8:
     get:
@@ -333,11 +364,13 @@ paths:
               schema:
                 type: string
         "400":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/ApiOrSimpleError"
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/ApiOrSimpleNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
         "500":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/ApiOrSimpleError"
 
   /api/v1/stream/{stream_uid}/live/{segment_path}:
     get:
@@ -360,10 +393,12 @@ paths:
                 format: binary
         "400":
           $ref: "#/components/responses/SimpleError"
-        "403":
-          $ref: "#/components/responses/SimpleError"
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/ApiOrSimpleNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/ApiError"
 
   /api/v1/stream/{stream_uid}/archive/{segment_path}:
     get:
@@ -385,11 +420,13 @@ paths:
                 type: string
                 format: binary
         "400":
-          $ref: "#/components/responses/SimpleError"
-        "403":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/ApiOrSimpleError"
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/ApiOrSimpleNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/ApiError"
 
   /api/v1/stream/{stream_uid}/archive/download:
     post:
@@ -412,11 +449,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ArchiveCreateResponse"
         "400":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/ApiOrSimpleError"
         "404":
           $ref: "#/components/responses/StreamNotFound"
-        "500":
+        "405":
           $ref: "#/components/responses/SimpleError"
+        "500":
+          $ref: "#/components/responses/ApiOrSimpleError"
 
   /api/v1/stream/{stream_uid}/archive/status/{request_id}:
     get:
@@ -434,13 +473,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ArchiveStatusResponse"
         "400":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/ApiOrSimpleError"
         "404":
-          description: Task not found
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ArchiveNotFoundResponse"
+          $ref: "#/components/responses/ArchiveStatusNotFound"
+        "405":
+          $ref: "#/components/responses/SimpleError"
+        "500":
+          $ref: "#/components/responses/ApiOrSimpleError"
 
   /api/v1/stream/{stream_uid}/archive/download/{request_id}:
     get:
@@ -459,9 +498,13 @@ paths:
                 type: string
                 format: binary
         "400":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/ApiOrSimpleError"
         "404":
+          $ref: "#/components/responses/ApiOrSimpleNotFound"
+        "405":
           $ref: "#/components/responses/SimpleError"
+        "500":
+          $ref: "#/components/responses/ApiOrSimpleError"
     delete:
       tags: [Archive]
       operationId: deleteArchiveTask
@@ -473,15 +516,20 @@ paths:
         "204":
           description: Deleted
         "400":
+          $ref: "#/components/responses/ApiOrSimpleError"
+        "404":
+          $ref: "#/components/responses/ApiOrSimpleNotFound"
+        "405":
           $ref: "#/components/responses/SimpleError"
         "500":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/ApiOrSimpleError"
 
   "/api/v1/stream/rtsp/{stream_uid}/rtsp-{start_ts}-{duration_sec}":
     get:
       tags: [RTSP Archive]
       operationId: getRtspArchiveUrl
       summary: Get RTSP archive playback URL
+      description: Playback is built from available archive segments in the requested window, independent of local/offloaded storage tier.
       parameters:
         - $ref: "#/components/parameters/StreamUIDPath"
         - $ref: "#/components/parameters/StartTsPath"
@@ -497,6 +545,8 @@ paths:
           $ref: "#/components/responses/ApiError"
         "404":
           $ref: "#/components/responses/ApiError"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
         "500":
           $ref: "#/components/responses/ApiError"
 
@@ -515,7 +565,11 @@ paths:
               schema:
                 type: string
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
+        "405":
+          $ref: "#/components/responses/PlainTextError"
+        "500":
+          $ref: "#/components/responses/PlainTextError"
 
   /{stream_uid}/video.m3u8:
     get:
@@ -532,7 +586,11 @@ paths:
               schema:
                 type: string
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
+        "405":
+          $ref: "#/components/responses/PlainTextError"
+        "500":
+          $ref: "#/components/responses/PlainTextError"
 
   /{stream_uid}/mono.m3u8:
     get:
@@ -549,7 +607,11 @@ paths:
               schema:
                 type: string
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
+        "405":
+          $ref: "#/components/responses/PlainTextError"
+        "500":
+          $ref: "#/components/responses/PlainTextError"
 
   "/{stream_uid}/timeshift_rel-{offset_seconds}.m3u8":
     get:
@@ -567,9 +629,13 @@ paths:
               schema:
                 type: string
         "400":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
+        "405":
+          $ref: "#/components/responses/PlainTextError"
+        "500":
+          $ref: "#/components/responses/PlainTextError"
 
   "/{stream_uid}/index-timeshift_rel-{offset_seconds}.m3u8":
     get:
@@ -587,9 +653,13 @@ paths:
               schema:
                 type: string
         "400":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
+        "405":
+          $ref: "#/components/responses/PlainTextError"
+        "500":
+          $ref: "#/components/responses/PlainTextError"
 
   "/{stream_uid}/video-timeshift_rel-{offset_seconds}.m3u8":
     get:
@@ -607,9 +677,13 @@ paths:
               schema:
                 type: string
         "400":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
+        "405":
+          $ref: "#/components/responses/PlainTextError"
+        "500":
+          $ref: "#/components/responses/PlainTextError"
 
   "/{stream_uid}/{kind}-{start_ts}-{duration_sec}.m3u8":
     get:
@@ -629,9 +703,13 @@ paths:
               schema:
                 type: string
         "400":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
+        "405":
+          $ref: "#/components/responses/PlainTextError"
+        "500":
+          $ref: "#/components/responses/PlainTextError"
 
   "/{stream_uid}/{unix_ts}.jpg":
     get:
@@ -650,11 +728,13 @@ paths:
                 type: string
                 format: binary
         "400":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
+        "405":
+          $ref: "#/components/responses/PlainTextError"
         "500":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
 
   "/{stream_uid}/{year}/{month}/{day}/{hour}/{minute}/{second}.jpg":
     get:
@@ -678,11 +758,13 @@ paths:
                 type: string
                 format: binary
         "400":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
+        "405":
+          $ref: "#/components/responses/PlainTextError"
         "500":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
 
   "/{stream_uid}/{year}/{month}/{day}/{hour}/{segment_name}.ts":
     get:
@@ -704,8 +786,14 @@ paths:
               schema:
                 type: string
                 format: binary
+        "400":
+          $ref: "#/components/responses/PlainTextError"
         "404":
-          $ref: "#/components/responses/SimpleError"
+          $ref: "#/components/responses/PlainTextError"
+        "405":
+          $ref: "#/components/responses/PlainTextError"
+        "500":
+          $ref: "#/components/responses/PlainTextError"
 
 components:
   parameters:
@@ -783,14 +871,14 @@ components:
       required: true
       schema:
         type: integer
-        minimum: 1
+        minimum: 0
     OffsetSecondsPath:
       name: offset_seconds
       in: path
       required: true
       schema:
         type: integer
-        minimum: 1
+        minimum: 0
     TimeshiftKindPath:
       name: kind
       in: path
@@ -885,6 +973,36 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/SimpleError"
+    ApiOrSimpleError:
+      description: Error
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/ApiErrorResponse"
+              - $ref: "#/components/schemas/SimpleError"
+    ApiOrSimpleNotFound:
+      description: Not found
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/ApiErrorResponse"
+              - $ref: "#/components/schemas/SimpleError"
+    ArchiveStatusNotFound:
+      description: Task or stream not found
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: "#/components/schemas/ApiErrorResponse"
+              - $ref: "#/components/schemas/ArchiveNotFoundResponse"
+    PlainTextError:
+      description: Plain-text error body
+      content:
+        text/plain:
+          schema:
+            type: string
 
   schemas:
     ApiOkResponse:
@@ -917,6 +1035,13 @@ components:
       properties:
         depthHours:
           type: integer
+        disabled:
+          type: boolean
+        archive_offload_backend:
+          type: string
+        archive_local_retention_hours:
+          type: integer
+          minimum: 0
       required: [depthHours]
 
     StreamInfo:
@@ -926,6 +1051,7 @@ components:
           type: string
         url:
           type: string
+          description: Embedded username/password credentials must be percent-encoded when they contain reserved URL characters.
         output_dir:
           type: string
         segment_duration:
@@ -989,9 +1115,11 @@ components:
 
     StreamAddRequest:
       type: object
+      description: URL is required. At least one of enable_hls or enable_rtsp must be true.
       properties:
         url:
           type: string
+          description: Embedded username/password credentials must be percent-encoded when they contain reserved URL characters.
         stream_uid:
           type: string
         output_dir:
@@ -1016,16 +1144,55 @@ components:
           enum: ["", copy, aac, opus, pcma, pcm_alaw, pcmu, pcm_mulaw]
         depthHours:
           type: integer
-      required: [url, enable_hls, enable_rtsp]
+        archive_disabled:
+          type: boolean
+        archive_offload_backend:
+          type: string
+        archive_local_retention_hours:
+          type: integer
+          minimum: 0
+      required: [url]
 
     StreamUpdateRequest:
-      allOf:
-        - $ref: "#/components/schemas/StreamAddRequest"
-        - type: object
-          properties:
-            stream_uid:
-              type: string
-          required: [stream_uid]
+      type: object
+      description: >
+        Partial update. Only provided fields are changed; omitted fields are kept unchanged.
+      properties:
+        stream_uid:
+          type: string
+        url:
+          type: string
+          description: Embedded username/password credentials must be percent-encoded when they contain reserved URL characters.
+        output_dir:
+          type: string
+        segment_duration:
+          type: integer
+          minimum: 4
+          maximum: 59
+        mount_path:
+          type: string
+        transcode_mount_path:
+          type: string
+        enable_hls:
+          type: boolean
+        enable_rtsp:
+          type: boolean
+        transcode_video_codec:
+          type: string
+          enum: ["", h264, h265, avc, hevc]
+        transcode_audio_codec:
+          type: string
+          enum: ["", copy, aac, opus, pcma, pcm_alaw, pcmu, pcm_mulaw]
+        depthHours:
+          type: integer
+        archive_disabled:
+          type: boolean
+        archive_offload_backend:
+          type: string
+        archive_local_retention_hours:
+          type: integer
+          minimum: 0
+      required: [stream_uid]
 
     StreamUIDRequest:
       type: object

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"videostream/internal/cameradiscovery/netutil"
 )
 
 func newTestManager(t *testing.T, enabled bool) *Manager {
@@ -189,7 +191,7 @@ func TestNormalizeManagerConfigDefaultPorts(t *testing.T) {
 
 	required := []int{80, 443, 554, 8000, 8080, 34567, 37777}
 	for _, p := range required {
-		if !hasPort(m.cfg.CommonPorts, p) {
+		if !netutil.HasPort(m.cfg.CommonPorts, p) {
 			t.Fatalf("expected default common ports to include %d, got %v", p, m.cfg.CommonPorts)
 		}
 	}

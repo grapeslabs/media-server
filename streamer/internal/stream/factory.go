@@ -7,7 +7,7 @@ import (
 	"videostream/internal/logging"
 
 	"videostream/internal/config"
-	"videostream/internal/hls"
+	"videostream/internal/hlsbitrate"
 	"videostream/internal/rtsp"
 
 	"github.com/bluenviron/gortsplib/v5"
@@ -15,30 +15,33 @@ import (
 
 var GlobalFactory *StreamFactory
 
-const (
-	// Large queue sizes can retain substantial RTP payload memory under slow readers.
-	rtspWriteQueueSize = 16384
-)
-
 // manages the lifecycle of StreamRunners and the RTSP server.
 type StreamFactory struct {
-	server     *gortsplib.Server
-	handler    *rtsp.ServerHandler
-	done       chan struct{}
-	handlers   []StreamHandler
-	wg         sync.WaitGroup
-	mu         sync.Mutex
-	runners    map[string]*StreamRunner
-	allRunners map[string]map[*StreamRunner]struct{}
+	server                *gortsplib.Server
+	handler               *rtsp.ServerHandler
+	done                  chan struct{}
+	handlers              []StreamHandler
+	hlsDurabilitySyncMode string
+	wg                    sync.WaitGroup
+	mu                    sync.Mutex
+	runners               map[string]*StreamRunner
+	allRunners            map[string]map[*StreamRunner]struct{}
+	uidLocks              map[string]*streamUIDLock
+}
+
+type streamUIDLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // initializes and starts the global stream factory.
 func NewStreamFactory(cfg *config.Config, done chan struct{}, handlers []StreamHandler) (*StreamFactory, error) {
 	handler := &rtsp.ServerHandler{}
+	writeQueueSize := cfg.RTSPWriteQueueSize
 	server := &gortsplib.Server{
 		Handler:        handler,
 		RTSPAddress:    cfg.RTSPAddress,
-		WriteQueueSize: rtspWriteQueueSize,
+		WriteQueueSize: writeQueueSize,
 	}
 
 	if err := server.Start(); err != nil {
@@ -46,39 +49,77 @@ func NewStreamFactory(cfg *config.Config, done chan struct{}, handlers []StreamH
 	}
 
 	f := &StreamFactory{
-		server:     server,
-		handler:    handler,
-		done:       done,
-		handlers:   handlers,
-		runners:    make(map[string]*StreamRunner),
-		allRunners: make(map[string]map[*StreamRunner]struct{}),
+		server:                server,
+		handler:               handler,
+		done:                  done,
+		handlers:              handlers,
+		hlsDurabilitySyncMode: strings.ToLower(strings.TrimSpace(cfg.HLSDurabilitySyncMode)),
+		runners:               make(map[string]*StreamRunner),
+		allRunners:            make(map[string]map[*StreamRunner]struct{}),
+		uidLocks:              make(map[string]*streamUIDLock),
+	}
+	if f.hlsDurabilitySyncMode == "" {
+		f.hlsDurabilitySyncMode = config.HLSDurabilitySyncModeAlways
 	}
 
 	GlobalFactory = f
 	return f, nil
 }
 
+func (f *StreamFactory) acquireUIDLock(uid string) func() {
+	f.mu.Lock()
+	l := f.uidLocks[uid]
+	if l == nil {
+		l = &streamUIDLock{}
+		f.uidLocks[uid] = l
+	}
+	l.refs++
+	f.mu.Unlock()
+
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		f.mu.Lock()
+		l.refs--
+		if l.refs <= 0 {
+			delete(f.uidLocks, uid)
+		}
+		f.mu.Unlock()
+	}
+}
+
+func (f *StreamFactory) applyRuntimeStreamDefaults(sc *config.StreamConfig) *config.StreamConfig {
+	if sc == nil {
+		return nil
+	}
+	scCopy := config.NormalizedRuntimeStreamConfig(*sc)
+	mode := strings.ToLower(strings.TrimSpace(f.hlsDurabilitySyncMode))
+	if mode == "" {
+		mode = config.HLSDurabilitySyncModeAlways
+	}
+	// Durability mode is server-level policy: apply it uniformly to every
+	// runtime stream start, including API add/update snapshots and restarts.
+	scCopy.HLSDurabilitySyncMode = mode
+	return &scCopy
+}
+
 // starts a new stream or replaces an existing one by its UID.
 func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
-	if sc != nil && sc.StreamUID != "" {
-		hls.ResetBitrate(sc.StreamUID)
+	if f == nil || sc == nil {
+		return nil
+	}
+	sc = f.applyRuntimeStreamDefaults(sc)
+
+	releaseUID := f.acquireUIDLock(sc.StreamUID)
+	defer releaseUID()
+
+	if sc.StreamUID != "" {
+		hlsbitrate.ResetBitrate(sc.StreamUID)
 	}
 
 	if !sc.EnableHLS && !sc.EnableRTSP {
 		logging.Debugf("stream uid:%s disabled - skipped", sc.StreamUID)
 		return nil
-	}
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if old, exists := f.runners[sc.StreamUID]; exists {
-		logging.Infof("replacing stream uid:%s", sc.StreamUID)
-		select {
-		case <-old.Done:
-		default:
-			close(old.Done)
-		}
 	}
 
 	doneChan := make(chan struct{})
@@ -140,16 +181,21 @@ func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
 	}
 
 	runner.Handlers = runnerHandlers
+
+	f.mu.Lock()
+	old := f.runners[sc.StreamUID]
 	f.runners[sc.StreamUID] = runner
 	if f.allRunners[sc.StreamUID] == nil {
 		f.allRunners[sc.StreamUID] = make(map[*StreamRunner]struct{})
 	}
 	f.allRunners[sc.StreamUID][runner] = struct{}{}
+	f.mu.Unlock()
 
 	f.wg.Add(1)
 	go func(uid string, r *StreamRunner) {
 		defer f.wg.Done()
 		_ = r.Run()
+		r.CloseArchiveResources()
 
 		select {
 		case <-r.Finished:
@@ -170,6 +216,15 @@ func (f *StreamFactory) StartOrReplace(sc *config.StreamConfig) error {
 			logging.Infof("stream uid:%s stopped and removed", uid)
 		}
 	}(sc.StreamUID, runner)
+
+	if old != nil && old != runner {
+		logging.Infof("replacing stream uid:%s", sc.StreamUID)
+		select {
+		case <-old.Done:
+		default:
+			close(old.Done)
+		}
+	}
 
 	if sc.EnableRTSP && sc.MountPath != "" {
 		logging.Infof("stream uid:%s started at mount: /%s transcode_mount: /%s", sc.StreamUID, sc.MountPath, sc.TranscodeMountPath)
@@ -196,6 +251,8 @@ func (f *StreamFactory) RemoveCompletely(uid string) bool {
 	if f == nil {
 		return true
 	}
+	releaseUID := f.acquireUIDLock(uid)
+	defer releaseUID()
 
 	f.mu.Lock()
 	set, exists := f.allRunners[uid]
@@ -238,12 +295,45 @@ func (f *StreamFactory) RemoveCompletely(uid string) bool {
 
 // starts all streams defined in the provided configuration.
 func (f *StreamFactory) StartAll(cfg *config.Config) {
-	for i := range cfg.Streams {
-		if err := f.StartOrReplace(&cfg.Streams[i]); err != nil {
-			uid := cfg.Streams[i].StreamUID
-			logging.Errorf("failed to start configured stream %s: %v", uid, err)
-		}
+	streams := snapshotStartAllStreams(cfg)
+	if f == nil || len(streams) == 0 {
+		return
 	}
+
+	const maxStartWorkers = 4
+	workers := maxStartWorkers
+	if len(streams) < workers {
+		workers = len(streams)
+	}
+
+	jobs := make(chan config.StreamConfig)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for sc := range jobs {
+				if err := f.StartOrReplace(&sc); err != nil {
+					logging.Errorf("failed to start configured stream %s: %v", sc.StreamUID, err)
+				}
+			}
+		}()
+	}
+
+	for i := range streams {
+		jobs <- streams[i]
+	}
+	close(jobs)
+	wg.Wait()
+}
+
+func snapshotStartAllStreams(cfg *config.Config) []config.StreamConfig {
+	if cfg == nil || len(cfg.Streams) == 0 {
+		return nil
+	}
+	streams := make([]config.StreamConfig, len(cfg.Streams))
+	copy(streams, cfg.Streams)
+	return streams
 }
 
 // gracefully stops all runners and the RTSP server.

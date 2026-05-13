@@ -1,5 +1,8 @@
 services:
   media-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
     image: media-server:1.0.0
     container_name: media-server
     restart: unless-stopped
@@ -7,7 +10,7 @@ services:
       - "8554:8554/tcp"
       - "1111:1111/tcp"
     volumes:
-      - ./config.toml:/app/config.toml
+      - ./config.toml:/app/config.toml:rw
       - /var/www:/var/www
     environment:
       TZ: Europe/Moscow

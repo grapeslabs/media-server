@@ -6,6 +6,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -198,4 +199,20 @@ func NormalizeAudioCodec(raw string) (string, error) {
 
 func hasPathPrefix(full, prefix string) bool {
 	return full == prefix || strings.HasPrefix(full, prefix+"/")
+}
+
+// ParseArchiveTime parses a time string in RFC3339, RFC3339Nano, or local datetime format.
+// Handles URL-encoded "+" in timezone offsets (space instead of plus).
+func ParseArchiveTime(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if strings.Contains(raw, " ") && strings.Count(raw, ":") >= 3 {
+		raw = strings.Replace(raw, " ", "+", 1)
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, nil
+	}
+	return time.ParseInLocation("2006-01-02T15:04:05", raw, time.Local)
 }

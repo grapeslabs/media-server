@@ -7,67 +7,94 @@ import (
 	"sync"
 	"time"
 
-	"videostream/internal/apihelper"
 	"videostream/internal/cameradiscovery"
 	"videostream/internal/logging"
 )
 
 var (
 	GlobalCameraScanManager *cameradiscovery.Manager
-	cameraScanInitMu        sync.Mutex
+	cameraScanInitOnce      sync.Once
+	cameraScanManagerMu     sync.RWMutex
 )
 
+func getCameraScanManager() *cameradiscovery.Manager {
+	cameraScanManagerMu.RLock()
+	mgr := GlobalCameraScanManager
+	cameraScanManagerMu.RUnlock()
+	return mgr
+}
+
+func setCameraScanManager(mgr *cameradiscovery.Manager) {
+	cameraScanManagerMu.Lock()
+	GlobalCameraScanManager = mgr
+	cameraScanManagerMu.Unlock()
+}
+
+func ensureCameraScanManager() *cameradiscovery.Manager {
+	mgr := getCameraScanManager()
+	if mgr != nil {
+		return mgr
+	}
+	EnsureCameraScanManager()
+	return getCameraScanManager()
+}
+
 func EnsureCameraScanManager() {
-	cameraScanInitMu.Lock()
-	defer cameraScanInitMu.Unlock()
-	if GlobalCameraScanManager != nil {
+	if getCameraScanManager() != nil {
 		return
 	}
+	cameraScanInitOnce.Do(func() {
+		// Hard defaults: camera-scan API should stay operational even if optional
+		// camera_scan_* fields are absent in config.
+		mcfg := cameradiscovery.ManagerConfig{
+			Enabled:        true,
+			StatusDir:      "/var/www/status",
+			ScreenshotDir:  "/var/www/status/camera_scan/screenshots",
+			MaxHosts:       256,
+			MaxConcurrent:  1,
+			HostWorkers:    64,
+			PortTimeout:    600 * time.Millisecond,
+			ProbeTimeout:   2500 * time.Millisecond,
+			ResultTTL:      24 * time.Hour,
+			PrivateOnly:    false,
+			CommonPorts:    []int{80, 443, 554, 8000, 8080, 34567, 37777, 8554},
+			CleanupEvery:   30 * time.Minute,
+			ScreenshotBase: "/api/v1/camera-scan/screenshot",
+		}
 
-	// Hard defaults: camera-scan API should stay operational even if optional
-	// camera_scan_* fields are absent in config.
-	mcfg := cameradiscovery.ManagerConfig{
-		Enabled:        true,
-		StatusDir:      "/var/www/status",
-		ScreenshotDir:  "/var/www/status/camera_scan/screenshots",
-		MaxHosts:       256,
-		MaxConcurrent:  1,
-		HostWorkers:    64,
-		PortTimeout:    600 * time.Millisecond,
-		ProbeTimeout:   2500 * time.Millisecond,
-		ResultTTL:      24 * time.Hour,
-		PrivateOnly:    false,
-		CommonPorts:    []int{80, 443, 554, 8000, 8080, 34567, 37777, 8554},
-		CleanupEvery:   30 * time.Minute,
-		ScreenshotBase: "/api/v1/camera-scan/screenshot",
-	}
+		cm := currentConfigManager()
+		if cm == nil {
+			logging.Warn("camera_scan.init_warn: GlobalConfigManager is nil, using defaults")
+		} else if cfg := cm.GetConfig(); cfg == nil {
+			logging.Warn("camera_scan.init_warn: GetConfig() returned nil, using defaults")
+		} else {
+			mcfg.Enabled = cfg.CameraScanEnabled
+			mcfg.StatusDir = cfg.StatusFileDir
+			mcfg.ScreenshotDir = cfg.CameraScanScreenshotDir
+			mcfg.MaxHosts = cfg.CameraScanMaxHosts
+			mcfg.MaxConcurrent = cfg.CameraScanMaxConcurrent
+			mcfg.HostWorkers = cfg.CameraScanHostWorkers
+			mcfg.PortTimeout = cfg.CameraScanPortTimeout()
+			mcfg.ProbeTimeout = cfg.CameraScanProbeTimeout()
+			mcfg.ResultTTL = cfg.CameraScanResultTTL()
+			mcfg.PrivateOnly = cfg.CameraScanPrivateOnly
+			mcfg.CommonPorts = append([]int(nil), cfg.CameraScanCommonPorts...)
+			mcfg.CleanupEvery = cfg.CameraScanCleanupEvery()
+		}
 
-	if apihelper.GlobalConfigManager == nil {
-		logging.Warn("camera_scan.init_warn: GlobalConfigManager is nil, using defaults")
-	} else if cfg := apihelper.GlobalConfigManager.GetConfig(); cfg == nil {
-		logging.Warn("camera_scan.init_warn: GetConfig() returned nil, using defaults")
-	} else {
-		mcfg.Enabled = cfg.CameraScanEnabled
-		mcfg.StatusDir = cfg.StatusFileDir
-		mcfg.ScreenshotDir = cfg.CameraScanScreenshotDir
-		mcfg.MaxHosts = cfg.CameraScanMaxHosts
-		mcfg.MaxConcurrent = cfg.CameraScanMaxConcurrent
-		mcfg.HostWorkers = cfg.CameraScanHostWorkers
-		mcfg.PortTimeout = cfg.CameraScanPortTimeout()
-		mcfg.ProbeTimeout = cfg.CameraScanProbeTimeout()
-		mcfg.ResultTTL = cfg.CameraScanResultTTL()
-		mcfg.PrivateOnly = cfg.CameraScanPrivateOnly
-		mcfg.CommonPorts = append([]int(nil), cfg.CameraScanCommonPorts...)
-		mcfg.CleanupEvery = cfg.CameraScanCleanupEvery()
+		mgr := cameradiscovery.NewManager(mcfg)
+		if err := mgr.EnsureDirs(); err != nil {
+			logging.Errorf("camera_scan.init_dirs_err: %v", err)
+		}
+		mgr.StartCleanupWorker()
+		setCameraScanManager(mgr)
+		logging.Infof("camera_scan.manager: initialized successfully")
+	})
+	if getCameraScanManager() == nil {
+		cameraScanManagerMu.Lock()
+		cameraScanInitOnce = sync.Once{}
+		cameraScanManagerMu.Unlock()
 	}
-
-	cm := cameradiscovery.NewManager(mcfg)
-	if err := cm.EnsureDirs(); err != nil {
-		logging.Errorf("camera_scan.init_dirs_err: %v", err)
-	}
-	cm.StartCleanupWorker()
-	GlobalCameraScanManager = cm
-	logging.Infof("camera_scan.manager: initialized successfully")
 }
 
 func InitCameraScanManager() {
@@ -75,13 +102,15 @@ func InitCameraScanManager() {
 }
 
 func ShutdownCameraScanManager() {
-	cameraScanInitMu.Lock()
-	defer cameraScanInitMu.Unlock()
-	if GlobalCameraScanManager == nil {
+	cameraScanManagerMu.Lock()
+	mgr := GlobalCameraScanManager
+	GlobalCameraScanManager = nil
+	cameraScanInitOnce = sync.Once{}
+	cameraScanManagerMu.Unlock()
+	if mgr == nil {
 		return
 	}
-	GlobalCameraScanManager.Stop()
-	GlobalCameraScanManager = nil
+	mgr.Stop()
 }
 
 func registerCameraScanHandlers(mux *http.ServeMux) {
@@ -97,8 +126,8 @@ func handleCameraScanStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
 	}
-	EnsureCameraScanManager()
-	if GlobalCameraScanManager == nil {
+	mgr := ensureCameraScanManager()
+	if mgr == nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "camera scan manager not initialized"})
 		return
 	}
@@ -109,7 +138,7 @@ func handleCameraScanStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json: " + err.Error()})
 		return
 	}
-	task, err := GlobalCameraScanManager.StartScan(in.NetworkRange)
+	task, err := mgr.StartScan(in.NetworkRange)
 	if err != nil {
 		switch {
 		case errors.Is(err, cameradiscovery.ErrTooManyScans):
@@ -138,13 +167,13 @@ func handleCameraScanStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
 	}
-	EnsureCameraScanManager()
-	if GlobalCameraScanManager == nil {
+	mgr := ensureCameraScanManager()
+	if mgr == nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "camera scan manager not initialized"})
 		return
 	}
 	scanID := r.URL.Query().Get("scan_id")
-	task, err := GlobalCameraScanManager.GetScan(scanID)
+	task, err := mgr.GetScan(scanID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "scan not found"})
 		return
@@ -168,13 +197,13 @@ func handleCameraScanResults(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
 	}
-	EnsureCameraScanManager()
-	if GlobalCameraScanManager == nil {
+	mgr := ensureCameraScanManager()
+	if mgr == nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "camera scan manager not initialized"})
 		return
 	}
 	scanID := r.URL.Query().Get("scan_id")
-	task, err := GlobalCameraScanManager.GetScan(scanID)
+	task, err := mgr.GetScan(scanID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "scan not found"})
 		return
@@ -197,8 +226,8 @@ func handleCameraScanCancel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
 	}
-	EnsureCameraScanManager()
-	if GlobalCameraScanManager == nil {
+	mgr := ensureCameraScanManager()
+	if mgr == nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "camera scan manager not initialized"})
 		return
 	}
@@ -209,7 +238,7 @@ func handleCameraScanCancel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "invalid json: " + err.Error()})
 		return
 	}
-	err := GlobalCameraScanManager.CancelScan(in.ScanID)
+	err := mgr.CancelScan(in.ScanID)
 	if err != nil {
 		switch {
 		case errors.Is(err, cameradiscovery.ErrScanNotFound):
@@ -229,14 +258,14 @@ func handleCameraScanScreenshot(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 		return
 	}
-	EnsureCameraScanManager()
-	if GlobalCameraScanManager == nil {
+	mgr := ensureCameraScanManager()
+	if mgr == nil {
 		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "camera scan manager not initialized"})
 		return
 	}
 	scanID := r.URL.Query().Get("scan_id")
 	cameraID := r.URL.Query().Get("camera_id")
-	path, err := GlobalCameraScanManager.ScreenshotPath(scanID, cameraID)
+	path, err := mgr.ScreenshotPath(scanID, cameraID)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 		return

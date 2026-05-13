@@ -7,8 +7,7 @@ import (
 	"strings"
 	"videostream/internal/logging"
 
-	"videostream/internal/apihelper"
-	"videostream/internal/hls"
+	"videostream/internal/hlshttp"
 )
 
 // sets up the HLS-specific HTTP routes.
@@ -82,10 +81,19 @@ func handleStreamHLS(w http.ResponseWriter, r *http.Request) {
 		rest = parts[2]
 	}
 
-	sc := apihelper.GlobalConfigManager.FindStreamByUID(uid)
-	if sc == nil {
+	cm := currentConfigManager()
+	if cm == nil {
+		writeJSON(w, http.StatusInternalServerError, apiResponse{Status: "error", Error: "config manager not initialized"})
+		return
+	}
+	sc, found := cm.FindStreamByUID(uid)
+	if !found {
 		logging.Debugf("hls.route stream_not_found stream_uid=%s", uid)
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "stream not found"})
+		return
+	}
+	if kind == "archive" && sc.ArchiveDisabled {
+		writeJSON(w, http.StatusBadRequest, apiResponse{Status: "error", Error: "archive disabled"})
 		return
 	}
 
@@ -96,7 +104,7 @@ func handleStreamHLS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lrw := newLoggingResponseWriter(w)
-		hls.ServeLiveManifest(lrw, r, sc)
+		hlshttp.ServeLiveManifest(lrw, r, &sc)
 		if lrw.status >= 500 {
 			logging.Infof("hls.handler.live response status=%d body=%q", lrw.status, lrw.buf.String())
 		} else if lrw.status >= 400 {
@@ -104,7 +112,7 @@ func handleStreamHLS(w http.ResponseWriter, r *http.Request) {
 		}
 	case kind == "archive" && (rest == "download" || strings.HasPrefix(rest, "download/") || strings.HasPrefix(rest, "status/")):
 		logging.Debugf("hls.route archive_api stream=%s query=%s", uid, r.URL.RawQuery)
-		HandleArchiveAPI(w, r, sc, rest)
+		HandleArchiveAPI(w, r, &sc, rest)
 	case kind == "archive" && strings.HasPrefix(rest, "index.m3u8"):
 		if r.Method != http.MethodGet {
 			writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
@@ -112,7 +120,7 @@ func handleStreamHLS(w http.ResponseWriter, r *http.Request) {
 		}
 		logging.Debugf("hls.route archive_request stream=%s query=%s", uid, r.URL.RawQuery)
 		lrw := newLoggingResponseWriter(w)
-		hls.ServeArchiveManifest(lrw, r, sc)
+		hlshttp.ServeArchiveManifest(lrw, r, &sc)
 		if lrw.status >= 500 {
 			logging.Infof("hls.handler.archive response status=%d body=%q", lrw.status, lrw.buf.String())
 		} else if lrw.status >= 400 {
@@ -123,7 +131,7 @@ func handleStreamHLS(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusMethodNotAllowed, apiResponse{Status: "error", Error: "method not allowed"})
 			return
 		}
-		hls.ServeSegment(w, r, sc, rest)
+		hlshttp.ServeSegment(w, r, &sc, rest)
 	default:
 		writeJSON(w, http.StatusNotFound, apiResponse{Status: "error", Error: "not found"})
 	}

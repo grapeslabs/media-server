@@ -70,6 +70,38 @@ func (h *ServerHandler) RemoveStream(mount string) {
 	logging.Debugf("RTSP: removed stream mount=/%s uid=%s", mount, valueOrDash(streamUID))
 }
 
+// RemoveStreamIfMatch unregisters mount only when it still points to provided stream instance.
+// This protects against replace races where an old runner cleanup must not remove a newer stream.
+func (h *ServerHandler) RemoveStreamIfMatch(mount string, stream *gortsplib.ServerStream) bool {
+	mount = normalizeMount(mount)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	cur := h.Streams[mount]
+	if cur == nil {
+		return false
+	}
+	if stream != nil && cur != stream {
+		return false
+	}
+
+	streamUID := ""
+	if h.UIDByMount != nil {
+		streamUID = h.UIDByMount[mount]
+		delete(h.UIDByMount, mount)
+	}
+	delete(h.Streams, mount)
+	logging.Debugf("RTSP: removed stream mount=/%s uid=%s (owner-match)", mount, valueOrDash(streamUID))
+	return true
+}
+
+// StreamCount returns number of currently mounted RTSP streams.
+func (h *ServerHandler) StreamCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.Streams)
+}
+
 func (h *ServerHandler) OnConnOpen(ctx *gortsplib.ServerHandlerOnConnOpenCtx) {
 	logging.Debugf("RTSP: conn opened remote=%s", connRemoteAddr(ctx.Conn))
 }

@@ -13,6 +13,7 @@ Application logs use severity prefixes:
 - `[CRITICAL]`
 
 Control verbosity with `log_level` in `config.toml`.
+Input URL credentials are redacted in runtime logs (for example, `rtsp://user:pass@...` is logged as masked userinfo).
 
 For native service:
 
@@ -141,15 +142,12 @@ Backups should include `/opt/media-server/config.toml` and `/var/www`.
 
 ## `missing go.sum entry` during Docker build
 
-Cause: dependencies are not resolved in module graph.
+Cause: the source tree does not contain a complete committed `go.mod` and `go.sum` pair for the build you are running.
 
 Fix:
 
-```bash
-cd streamer
-go mod tidy
-docker build --no-cache -t media-server:1.0.0 .
-```
+- update and save `go.mod` and `go.sum` in the source tree first;
+- rerun the image build after the module files are complete.
 
 ## `go-astiav ... could not determine what C.... refers to`
 

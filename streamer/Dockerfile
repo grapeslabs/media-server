@@ -6,7 +6,8 @@ WORKDIR /src
 
 ARG FFMPEG_VERSION=8.0.1
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN mkdir -p /tmp && chmod 1777 /tmp \
+    && apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     wget \
     xz-utils \
@@ -15,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
     nasm \
     yasm \
+    libssl-dev \
     libavcodec-dev \
     libavformat-dev \
     libavutil-dev \
@@ -29,7 +31,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libdav1d-dev \
     libaom-dev \
     libsrt-openssl-dev \
-    libshaderc-dev \
     libass-dev \
     libva-dev \
     libvdpau-dev \
@@ -80,24 +81,53 @@ RUN wget -q "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -O /tmp/go.ta
     && tar -C /usr/local -xzf /tmp/go.tar.gz \
     && rm -f /tmp/go.tar.gz
 
-COPY go.mod go.sum* ./
-RUN go mod download
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
 
 COPY . .
 
-RUN go mod tidy
 RUN CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/media_server ./main.go
 
-FROM ffmpeg-builder AS runtime
+FROM debian:trixie-slim AS runtime
 
 WORKDIR /app
 
-RUN mkdir -p /var/www
+RUN mkdir -p /tmp && chmod 1777 /tmp \
+    && apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libx264-164 \
+    libx265-215 \
+    libvpx9 \
+    libmp3lame0 \
+    libopus0 \
+    libdav1d7 \
+    libaom3 \
+    libsrt1.5-openssl \
+    libass9 \
+    libva2 \
+    libva-drm2 \
+    libva-x11-2 \
+    libvdpau1 \
+    libwebp7 \
+    libwebpmux3 \
+    libxml2 \
+    zlib1g \
+    libnuma1 \
+    libxcb1 \
+    libx11-6 \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=builder /out/media_server /app/media_server
 
-RUN echo "/opt/ffmpeg/lib" > /etc/ld.so.conf.d/ffmpeg.conf && ldconfig
+COPY --from=ffmpeg-builder /opt/ffmpeg/lib /usr/local/lib
+COPY --from=ffmpeg-builder /opt/ffmpeg/bin /usr/local/bin
 
-ENV PATH="/opt/ffmpeg/bin:${PATH}"
+RUN ldconfig
+
+RUN useradd -r -s /bin/false appuser && \
+    mkdir -p /var/www && \
+    chown appuser:appuser /var/www /app/media_server
+USER appuser
 
 EXPOSE 8554 1111
 

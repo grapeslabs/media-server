@@ -12,6 +12,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"videostream/internal/cameradiscovery/devdata"
+	"videostream/internal/cameradiscovery/netutil"
+	"videostream/internal/cameradiscovery/probe"
 )
 
 type scanUpdateFn func(progress int, cameras []CameraResult, summary Summary, warnings []string)
@@ -41,15 +45,15 @@ func runScan(
 		allowedHosts[h.String()] = struct{}{}
 	}
 
-	arpDevices := arpScanHosts(ctx, hosts, cfg.PortTimeout)
+	arpDevices := netutil.ARPScanHosts(ctx, hosts, cfg.PortTimeout)
 
-	onvifDevices := DiscoverONVIF(ctx, cfg.ProbeTimeout)
+	onvifDevices := probe.DiscoverONVIF(ctx, cfg.ProbeTimeout)
 	for ip, dev := range onvifDevices {
 		if _, ok := allowedHosts[ip]; !ok {
 			delete(onvifDevices, ip)
 			continue
 		}
-		enrichONVIFDeviceInfo(ctx, dev, cfg.ProbeTimeout)
+		probe.EnrichONVIFDeviceInfo(ctx, dev, cfg.ProbeTimeout)
 	}
 
 	type hostOutput struct {
@@ -183,13 +187,13 @@ func runScan(
 	return cameras, summary, warnings, nil
 }
 
-func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC string, onvif *ONVIFDevice) (*CameraResult, bool, []string) {
-	arpMAC = normalizeMAC(arpMAC)
-	if isZeroMAC(arpMAC) {
+func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC string, onvif *probe.ONVIFDevice) (*CameraResult, bool, []string) {
+	arpMAC = netutil.NormalizeMAC(arpMAC)
+	if netutil.IsZeroMAC(arpMAC) {
 		arpMAC = ""
 	}
 
-	openPorts := scanOpenPorts(ctx, ip, cfg.CommonPorts, cfg.PortTimeout)
+	openPorts := netutil.ScanOpenPorts(ctx, ip, cfg.CommonPorts, cfg.PortTimeout)
 	reachable := len(openPorts) > 0 || onvif != nil || arpMAC != ""
 	if !reachable {
 		return nil, false, nil
@@ -200,45 +204,45 @@ func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC st
 		protocols["ONVIF"] = struct{}{}
 	}
 
-	mac := normalizeMAC(arpMAC)
+	mac := netutil.NormalizeMAC(arpMAC)
 	if mac == "" {
-		mac = lookupMACByIP(ctx, ip)
-		if isZeroMAC(mac) {
+		mac = devdata.LookupMACByIP(ctx, ip)
+		if netutil.IsZeroMAC(mac) {
 			mac = ""
 		}
 	}
 	vendor := ""
 	model := ""
 	if onvif != nil {
-		vendor = strings.TrimSpace(onvif.Vendor)
-		model = strings.TrimSpace(onvif.Model)
+		vendor = strings.TrimSpace(devdata.NormalizeVendorName(onvif.Vendor))
+		model = strings.TrimSpace(devdata.NormalizeModelHint(onvif.Model))
 	}
 	if vendor == "" {
-		vendor = strings.TrimSpace(vendorFromMAC(mac))
+		vendor = strings.TrimSpace(devdata.VendorFromMAC(mac))
 	}
 
-	var rtsp RTSPProbeResult
+	var rtsp probe.RTSPProbeResult
 	rtspPort := 0
 	rtspHints := make([]string, 0, 8)
 	vendorHint := strings.TrimSpace(vendor)
 	modelHint := strings.TrimSpace(model)
 	if onvif != nil {
-		rtspHints = append(rtspHints, discoverONVIFRTSPURLs(ctx, onvif, cfg.ProbeTimeout)...)
+		rtspHints = append(rtspHints, probe.DiscoverONVIFRTSPURLs(ctx, onvif, cfg.ProbeTimeout)...)
 		if strings.TrimSpace(onvif.Vendor) != "" {
-			vendorHint = strings.TrimSpace(onvif.Vendor)
+			vendorHint = strings.TrimSpace(devdata.NormalizeVendorName(onvif.Vendor))
 		}
 		if strings.TrimSpace(onvif.Model) != "" {
-			modelHint = strings.TrimSpace(onvif.Model)
+			modelHint = strings.TrimSpace(devdata.NormalizeModelHint(onvif.Model))
 		}
 	}
 	for _, p := range prioritizedPorts(openPorts, []int{554, 8554}) {
 		rtspPort = p
-		rtsp = probeRTSP(ctx, ip, p, cfg.ProbeTimeout, rtspHints, vendorHint)
+		rtsp = probe.ProbeRTSP(ctx, ip, p, cfg.ProbeTimeout, rtspHints, vendorHint)
 		if vendorHint == "" {
-			vendorHint = strings.TrimSpace(rtsp.Vendor)
+			vendorHint = strings.TrimSpace(devdata.NormalizeVendorName(rtsp.Vendor))
 		}
 		if modelHint == "" {
-			modelHint = strings.TrimSpace(rtsp.Model)
+			modelHint = strings.TrimSpace(devdata.NormalizeModelHint(rtsp.Model))
 		}
 		if rtsp.Detected {
 			protocols["RTSP"] = struct{}{}
@@ -246,11 +250,11 @@ func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC st
 		}
 	}
 
-	var httpRes HTTPProbeResult
+	var httpRes probe.HTTPProbeResult
 	httpPort := 0
 	for _, p := range prioritizedPorts(openPorts, []int{80, 443, 8080, 8000}) {
 		httpPort = p
-		httpRes = probeHTTP(ctx, ip, p, cfg.ProbeTimeout, vendorHint)
+		httpRes = probe.ProbeHTTP(ctx, ip, p, cfg.ProbeTimeout, vendorHint)
 		if httpRes.Detected {
 			for _, proto := range httpRes.DetectedProto {
 				protocols[proto] = struct{}{}
@@ -259,10 +263,10 @@ func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC st
 				rtspHints = append(rtspHints, httpRes.RTSPHints...)
 			}
 			if vendorHint == "" {
-				vendorHint = strings.TrimSpace(httpRes.Vendor)
+				vendorHint = strings.TrimSpace(devdata.NormalizeVendorName(httpRes.Vendor))
 			}
 			if modelHint == "" {
-				modelHint = strings.TrimSpace(httpRes.Model)
+				modelHint = strings.TrimSpace(devdata.NormalizeModelHint(httpRes.Model))
 			}
 			break
 		}
@@ -271,33 +275,38 @@ func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC st
 	// If RTSP port is open but stream was not resolved before HTTP/onvif hints,
 	// retry once with auto hints + vendor/common fallback paths.
 	if rtspPort != 0 && (rtsp.StreamURL == "") {
-		rtspHints = append(rtspHints, vendorRTSPPathHints(vendorHint, modelHint)...)
-		rtspHints = append(rtspHints, commonRTSPPathHints()...)
-		rtsp = probeRTSP(ctx, ip, rtspPort, cfg.ProbeTimeout, rtspHints, vendorHint)
+		rtspHints = append(rtspHints, devdata.VendorRTSPPathHints(vendorHint, modelHint)...)
+		rtspHints = append(rtspHints, devdata.CommonRTSPPathHints()...)
+		rtsp = probe.ProbeRTSP(ctx, ip, rtspPort, cfg.ProbeTimeout, rtspHints, vendorHint)
 		if rtsp.Detected {
 			protocols["RTSP"] = struct{}{}
 		}
 	}
 
 	if vendor == "" && httpRes.Vendor != "" {
-		vendor = httpRes.Vendor
+		vendor = devdata.NormalizeVendorName(httpRes.Vendor)
 	}
 	if vendor == "" && rtsp.Vendor != "" {
-		vendor = rtsp.Vendor
+		vendor = devdata.NormalizeVendorName(rtsp.Vendor)
 	}
 	if model == "" && httpRes.Model != "" {
-		model = httpRes.Model
+		model = devdata.NormalizeModelHint(httpRes.Model)
 	}
 	if model == "" && rtsp.Model != "" {
-		model = rtsp.Model
+		model = devdata.NormalizeModelHint(rtsp.Model)
 	}
 	if vendor == "" {
-		vendor = vendorFromMAC(mac)
+		vendor = devdata.VendorFromMAC(mac)
 	}
+	if vendor == "" {
+		vendor = devdata.VendorFromModel(model)
+	}
+	vendor = strings.TrimSpace(devdata.NormalizeVendorName(vendor))
+	model = strings.TrimSpace(devdata.NormalizeModelHint(model))
 
 	streamURL := ""
 	passwordProtected := false
-	port := pickPrimaryPort(openPorts)
+	port := netutil.PickPrimaryPort(openPorts)
 	httpCameraEvidence := httpRes.Detected && (httpRes.PasswordReq || httpRes.Vendor != "" || httpRes.Model != "" || len(httpRes.RTSPHints) > 0)
 	if rtsp.Detected {
 		streamURL = rtsp.StreamURL
@@ -353,7 +362,7 @@ func scanSingleHost(ctx context.Context, cfg ManagerConfig, ip string, arpMAC st
 }
 
 func buildCameraID(ip string, port int, streamURL string) string {
-	sum := sha1.Sum([]byte(strings.ToLower(strings.TrimSpace(ip)) + "|" + intToKey(port) + "|" + strings.TrimSpace(streamURL)))
+	sum := sha1.Sum([]byte(strings.ToLower(strings.TrimSpace(ip)) + "|" + netutil.IntToKey(port) + "|" + strings.TrimSpace(streamURL)))
 	return hex.EncodeToString(sum[:])[:16]
 }
 
@@ -376,7 +385,7 @@ func prioritizedPorts(openPorts []int, preferred []int) []int {
 	out := make([]int, 0, len(openPorts))
 	seen := make(map[int]struct{}, len(openPorts))
 	for _, p := range preferred {
-		if hasPort(openPorts, p) {
+		if netutil.HasPort(openPorts, p) {
 			out = append(out, p)
 			seen[p] = struct{}{}
 		}
@@ -390,16 +399,13 @@ func prioritizedPorts(openPorts []int, preferred []int) []int {
 	return out
 }
 
-func isZeroMAC(mac string) bool {
-	return strings.EqualFold(strings.TrimSpace(mac), "00:00:00:00:00:00")
-}
-
 func isLikelyCameraVendor(vendor string) bool {
 	v := strings.ToLower(strings.TrimSpace(vendor))
 	switch v {
 	case "hikvision", "dahua", "axis", "uniview", "hanwha",
 		"reolink", "vivotek", "xm", "tiandy", "milesight",
-		"bosch", "panasonic", "sony", "avigilon":
+		"bosch", "panasonic", "sony", "avigilon",
+		"geovision", "mobotix", "pelco", "infinova", "arecont":
 		return true
 	default:
 		return false

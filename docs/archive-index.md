@@ -1,0 +1,91 @@
+# Archive Storage and Offload
+
+This guide explains how archive data is stored, read, offloaded, and cleaned up in production.
+
+The archive is index-driven: the database in each stream output directory (`archive.db`) is the source of truth for segment availability and storage locations.
+
+## What The System Stores
+
+- Segment metadata: time range, duration, discontinuity flag, relative path.
+- Storage copies: whether each segment is available locally and in configured backend copies (backend types may be `s3`, `sftp`, or `ftp`).
+- Offload queue: upload progress, retries, lease ownership, last errors.
+- Archive markers: explicit diagnostic intervals (`loss`, `orphan_remote`, `gap`, `discontinuity`).
+
+## Write Path (Segment Publish)
+
+When a segment is finalized:
+
+1. A local file is written.
+2. Segment metadata is inserted into `archive.db`.
+3. Local archive availability is recorded in the index.
+4. If `archive_offload_backend` is configured for the stream, an offload job is queued in the same transaction.
+
+Publish does not block on network upload. Offload runs asynchronously.
+
+## Read Path (Manifest, MP4, Screenshot, Segment Download)
+
+Archive reads are index-based:
+
+1. Query segments in the requested time window from `archive.db`.
+2. Prefer local payload.
+3. If local payload is missing, use indexed backend hints and open remote payload from the recorded backend/object key.
+
+The read path does not rely on directory walking to discover archive segments.
+
+## Offload Lifecycle
+
+Segment storage states:
+
+- `local`
+- `hybrid` (local + remote)
+- `remote` (local removed after verified offload and retention policy)
+
+Offload job states:
+
+- `pending`
+- `in_progress`
+- `retry_wait`
+- `degraded`
+- `completed`
+
+Retry policy:
+
+- exponential backoff: `1m -> 2m -> 4m -> 8m -> 16m`
+- max delay cap: `30m`
+- after repeated failures, jobs move to `degraded` and continue to retry on schedule
+
+## Retention and Cleanup
+
+Two policies control cleanup:
+
+- `archive_local_retention_hours`: local copy retention after verified remote offload.
+- `archive_depth_hours`: total archive depth for segment expiration.
+
+Cleanup order is payload-first:
+
+1. Delete remote payloads for expired segments.
+2. Delete local payload (if present).
+3. Finalize metadata rows last.
+
+If remote deletion keeps failing, the system records an `orphan_remote` marker and keeps metadata for later reconciliation attempts.
+
+## Reliability Guarantees
+
+- Restart-safe offload leases prevent duplicate active processing of the same job.
+- Stale `in_progress` jobs are reclaimed automatically after lease timeout.
+- Long-running uploads renew active leases with heartbeat updates.
+- If a stale lease is detected after a verified upload, the dispatcher runs reconciliation before giving up.
+- Upload completion is verified before metadata transitions to remote-available.
+- SFTP/FTP uploads use temp object + rename to avoid exposing partial files.
+- Local copy is never removed before remote verification passes.
+
+## Compatibility Guarantees
+
+Client-facing behavior remains unchanged:
+
+- Archive/timeshift API endpoints are unchanged.
+- Manifest segment URIs remain relative.
+- Segment download and screenshot request formats are unchanged.
+- MP4 task status/download flow remains unchanged.
+
+Without configured `storage_backends` and `archive_offload_backend`, behavior stays local-only.

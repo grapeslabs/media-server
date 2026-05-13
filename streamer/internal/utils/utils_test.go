@@ -88,6 +88,20 @@ func TestSplitNALUsHelpers(t *testing.T) {
 	if got := SplitNALUsForCodec(avcc, 4, astiav.CodecIDH264); len(got) != 2 {
 		t.Fatalf("expected codec-aware split for h264 avcc, got %d", len(got))
 	}
+
+	hevcType0AnnexB := []byte{
+		0x00, 0x00, 0x01, 0x00, 0x01, // HEVC type 0 is valid.
+		0x00, 0x00, 0x01, 0x02, 0x01,
+	}
+	if got := SplitNALUsForCodec(hevcType0AnnexB, 0, astiav.CodecIDHevc); len(got) != 2 {
+		t.Fatalf("expected codec-aware split for hevc type0 annexb, got %d", len(got))
+	}
+
+	hevcRawSingleNAL := []byte{0x26, 0x01, 0x9a, 0xbb} // HEVC IDR NAL without start code.
+	if got := SplitNALUsForCodec(hevcRawSingleNAL, 0, astiav.CodecIDHevc); len(got) != 1 {
+		t.Fatalf("expected codec-aware split for raw single HEVC NAL, got %d", len(got))
+	}
+
 }
 
 func TestLengthSizeHelpers(t *testing.T) {
@@ -137,6 +151,74 @@ func TestIsKeyframeAnnexB(t *testing.T) {
 	if !IsKeyframeAnnexB(h265IDR, astiav.CodecIDHevc) {
 		t.Fatal("expected h265 idr to be keyframe")
 	}
+
+	h265CRA := []byte{
+		0x00, 0x00, 0x01, 0x2a, 0x01, // type 21 (CRA)
+	}
+	if !IsKeyframeAnnexB(h265CRA, astiav.CodecIDHevc) {
+		t.Fatal("expected h265 CRA to be keyframe")
+	}
+
+	h265NonIRAP := []byte{
+		0x00, 0x00, 0x01, 0x02, 0x01, // type 1
+	}
+	if IsKeyframeAnnexB(h265NonIRAP, astiav.CodecIDHevc) {
+		t.Fatal("expected non-IRAP h265 payload to be non-keyframe")
+	}
+}
+
+func TestIsIndependentKeyframeAnnexB(t *testing.T) {
+	h264IDR := []byte{
+		0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+	}
+	if !IsIndependentKeyframeAnnexB(h264IDR, astiav.CodecIDH264) {
+		t.Fatal("expected h264 IDR to be independent keyframe")
+	}
+
+	h265IDR := []byte{
+		0x00, 0x00, 0x01, 0x26, 0x01, // type 19
+	}
+	if !IsIndependentKeyframeAnnexB(h265IDR, astiav.CodecIDHevc) {
+		t.Fatal("expected h265 IDR to be independent keyframe")
+	}
+
+	h265CRA := []byte{
+		0x00, 0x00, 0x01, 0x2a, 0x01, // type 21 (CRA)
+	}
+	if IsIndependentKeyframeAnnexB(h265CRA, astiav.CodecIDHevc) {
+		t.Fatal("expected h265 CRA to be non-independent keyframe")
+	}
+}
+
+func TestIsBoundaryStartPacketMatrix(t *testing.T) {
+	h264IDR := []byte{
+		0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+	}
+	h264NonIDR := []byte{
+		0x00, 0x00, 0x01, 0x61, 0x88, 0x84,
+	}
+	h265IDR := []byte{
+		0x00, 0x00, 0x01, 0x26, 0x01, // type 19
+	}
+	h265CRA := []byte{
+		0x00, 0x00, 0x01, 0x2a, 0x01, // type 21
+	}
+
+	if !IsBoundaryStartPacket(h264IDR, astiav.CodecIDH264, false) {
+		t.Fatal("expected h264 IDR to be boundary start")
+	}
+	if IsBoundaryStartPacket(h264NonIDR, astiav.CodecIDH264, true) {
+		t.Fatal("container key flag must not override h264 non-independent payload")
+	}
+	if !IsBoundaryStartPacket(h265IDR, astiav.CodecIDHevc, false) {
+		t.Fatal("expected h265 IDR to be boundary start")
+	}
+	if IsBoundaryStartPacket(h265CRA, astiav.CodecIDHevc, true) {
+		t.Fatal("container key flag must not override h265 CRA payload")
+	}
+	if !IsBoundaryStartPacket(nil, astiav.CodecIDMpeg2Video, true) {
+		t.Fatal("non-h26x codecs may use container key flag as fallback")
+	}
 }
 
 func TestGetRtpTimestamp(t *testing.T) {
@@ -185,7 +267,7 @@ func TestParseH264Extra(t *testing.T) {
 
 func TestParseADTSHeader(t *testing.T) {
 	// AAC LC, 44.1kHz, stereo
-	adts := []byte{0xFF, 0xF1, 0x50, 0x80, 0x00, 0x1F, 0xFC}
+	adts := []byte{0xFF, 0xF1, 0x50, 0x80, 0x00, 0xFF, 0xFC}
 	sr, ch, ok := ParseADTSHeader(adts)
 	if !ok {
 		t.Fatal("expected valid ADTS header")
@@ -196,6 +278,14 @@ func TestParseADTSHeader(t *testing.T) {
 
 	if _, _, ok := ParseADTSHeader([]byte{0x00, 0x11, 0x22}); ok {
 		t.Fatal("expected invalid ADTS header to fail")
+	}
+
+	if _, _, ok := ParseADTSHeader([]byte{0xFF, 0xFD, 0x4C, 0x80, 0x00, 0x1F, 0xFC}); ok {
+		t.Fatal("expected ADTS header with invalid layer bits to fail")
+	}
+
+	if _, _, ok := ParseADTSHeader(append([]byte{0x00}, adts...)); ok {
+		t.Fatal("expected ADTS header with leading junk to fail")
 	}
 }
 

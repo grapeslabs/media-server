@@ -1,24 +1,22 @@
 package stream
 
 import (
-	"bufio"
-	"os"
 	"runtime"
 	"runtime/debug"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"videostream/internal/hlswriter"
 	"videostream/internal/logging"
+	"videostream/internal/streamrunner"
 )
 
 const (
 	runtimeDiagInterval = 30 * time.Second
 	runtimeDiagWarmup   = 10 * time.Second
-	runtimeTrimInterval = 10 * time.Minute
+	runtimeTrimInterval = 3 * time.Minute
 	// Trigger process trim only when native anon memory is already significant.
-	runtimeTrimMinAnonKB = 1024 * 1024 // 1 GiB
+	runtimeTrimMinAnonKB = 256 * 1024 // 256 MiB
 	// Skip trim under notable write pressure.
 	runtimeTrimBusyQueuePct = 20
 )
@@ -43,6 +41,9 @@ type runtimeDiagSnapshot struct {
 	cgFileKB       int64
 	cgShmemKB      int64
 	cgSlabKB       int64
+	ioReadBytes    int64
+	ioWriteBytes   int64
+	ioCancelBytes  int64
 
 	heapAllocKB    int64
 	heapInuseKB    int64
@@ -56,11 +57,23 @@ type runtimeDiagSnapshot struct {
 
 	runnerCount      int
 	streamStateCount int
+	rtspMounts       int
+	parallelUIDs     int
+	maxRunnersPerUID int
 	hlsQueueUsed     int
 	hlsQueueCap      int
 	transWorkers     int
 	transQueueUsed   int
 	transQueueCap    int
+	transStopTimeout int64
+	durAlwaysCalls   int64
+	durAlwaysErrors  int64
+	durBatchEnqueue  int64
+	durBatchDrops    int64
+	durBatchFlushes  int64
+	durBatchErrors   int64
+	durBatchPaths    int64
+	durBatchFallback int64
 
 	stateRunning      int
 	stateReconnecting int
@@ -93,19 +106,43 @@ func startRuntimeDiagnostics(done <-chan struct{}, factory *StreamFactory) {
 
 			rssDeltaMB := 0.0
 			heapAllocDeltaMB := 0.0
+			ioReadDeltaMB := 0.0
+			ioWriteDeltaMB := 0.0
+			ioCancelDeltaMB := 0.0
 			gorDelta := 0
+			durAlwaysCallsDelta := int64(0)
+			durBatchFlushesDelta := int64(0)
+			durBatchPathsDelta := int64(0)
+			durBatchDropsDelta := int64(0)
+			durBatchFallbackDelta := int64(0)
 			if hasPrev {
 				rssDeltaMB = kbToMB(snap.rssKB - prev.rssKB)
 				heapAllocDeltaMB = kbToMB(snap.heapAllocKB - prev.heapAllocKB)
+				ioReadDeltaMB = bytesToMB(snap.ioReadBytes - prev.ioReadBytes)
+				ioWriteDeltaMB = bytesToMB(snap.ioWriteBytes - prev.ioWriteBytes)
+				ioCancelDeltaMB = bytesToMB(snap.ioCancelBytes - prev.ioCancelBytes)
 				gorDelta = snap.goroutines - prev.goroutines
+				durAlwaysCallsDelta = snap.durAlwaysCalls - prev.durAlwaysCalls
+				durBatchFlushesDelta = snap.durBatchFlushes - prev.durBatchFlushes
+				durBatchPathsDelta = snap.durBatchPaths - prev.durBatchPaths
+				durBatchDropsDelta = snap.durBatchDrops - prev.durBatchDrops
+				durBatchFallbackDelta = snap.durBatchFallback - prev.durBatchFallback
 			}
 
 			logging.Debugf(
 				"diag.runtime rss_mb=%.1f rss_delta_mb=%+.1f pss_anon_mb=%.1f private_dirty_mb=%.1f anon_huge_mb=%.1f swap_mb=%.1f threads=%d fds=%d "+
 					"cgroup_current_mb=%.1f cgroup_anon_mb=%.1f cgroup_file_mb=%.1f cgroup_shmem_mb=%.1f cgroup_slab_mb=%.1f "+
+					"io_read_mb=%.1f io_write_mb=%.1f io_cancel_mb=%.1f io_read_delta_mb=%+.1f io_write_delta_mb=%+.1f io_cancel_delta_mb=%+.1f "+
 					"go_heap_alloc_mb=%.1f go_heap_inuse_mb=%.1f go_heap_idle_mb=%.1f go_heap_released_mb=%.1f go_stack_inuse_mb=%.1f go_sys_mb=%.1f "+
 					"go_heap_alloc_delta_mb=%+.1f gc=%d goroutines=%d gor_delta=%+d cgo_calls=%d "+
-					"runners=%d stream_states=%d hls_q=%d/%d trans_workers=%d trans_q=%d/%d states={run:%d rec:%d stop:%d recv:%d other:%d}",
+					"runners=%d stream_states=%d rtsp_mounts=%d uid_parallel=%d max_runners_per_uid=%d hls_q=%d/%d trans_workers=%d trans_q=%d/%d trans_stop_timeouts=%d "+
+					"dur_sync_always=%d dur_sync_always_err=%d dur_sync_always_delta=%+d "+
+					"dur_batch_flush=%d dur_batch_flush_err=%d dur_batch_flush_delta=%+d "+
+					"dur_batch_paths=%d dur_batch_paths_delta=%+d "+
+					"dur_batch_drop=%d dur_batch_drop_delta=%+d "+
+					"dur_batch_fallback=%d dur_batch_fallback_delta=%+d "+
+					"dur_batch_enqueue=%d "+
+					"states={run:%d rec:%d stop:%d recv:%d other:%d}",
 				kbToMB(snap.rssKB),
 				rssDeltaMB,
 				kbToMB(snap.pssAnonKB),
@@ -119,6 +156,12 @@ func startRuntimeDiagnostics(done <-chan struct{}, factory *StreamFactory) {
 				kbToMB(snap.cgFileKB),
 				kbToMB(snap.cgShmemKB),
 				kbToMB(snap.cgSlabKB),
+				bytesToMB(snap.ioReadBytes),
+				bytesToMB(snap.ioWriteBytes),
+				bytesToMB(snap.ioCancelBytes),
+				ioReadDeltaMB,
+				ioWriteDeltaMB,
+				ioCancelDeltaMB,
 				kbToMB(snap.heapAllocKB),
 				kbToMB(snap.heapInuseKB),
 				kbToMB(snap.heapIdleKB),
@@ -132,11 +175,28 @@ func startRuntimeDiagnostics(done <-chan struct{}, factory *StreamFactory) {
 				snap.cgoCalls,
 				snap.runnerCount,
 				snap.streamStateCount,
+				snap.rtspMounts,
+				snap.parallelUIDs,
+				snap.maxRunnersPerUID,
 				snap.hlsQueueUsed,
 				snap.hlsQueueCap,
 				snap.transWorkers,
 				snap.transQueueUsed,
 				snap.transQueueCap,
+				snap.transStopTimeout,
+				snap.durAlwaysCalls,
+				snap.durAlwaysErrors,
+				durAlwaysCallsDelta,
+				snap.durBatchFlushes,
+				snap.durBatchErrors,
+				durBatchFlushesDelta,
+				snap.durBatchPaths,
+				durBatchPathsDelta,
+				snap.durBatchDrops,
+				durBatchDropsDelta,
+				snap.durBatchFallback,
+				durBatchFallbackDelta,
+				snap.durBatchEnqueue,
 				snap.stateRunning,
 				snap.stateReconnecting,
 				snap.stateStopping,
@@ -196,6 +256,19 @@ func collectRuntimeDiagSnapshot(factory *StreamFactory) runtimeDiagSnapshot {
 
 	snap.openFDs = countOpenFDs()
 	snap.cgCurrentKB, snap.cgAnonKB, snap.cgFileKB, snap.cgShmemKB, snap.cgSlabKB = readCgroupMemoryStatsKB()
+	ioMetrics := readProcIOMetrics()
+	snap.ioReadBytes = ioMetrics.readBytes
+	snap.ioWriteBytes = ioMetrics.writeBytes
+	snap.ioCancelBytes = ioMetrics.cancelledWriteBytes
+	durMetrics := hlswriter.DurabilityMetricsSnapshot()
+	snap.durAlwaysCalls = durMetrics.AlwaysSyncCalls
+	snap.durAlwaysErrors = durMetrics.AlwaysSyncErrors
+	snap.durBatchEnqueue = durMetrics.BatchEnqueueCalls
+	snap.durBatchDrops = durMetrics.BatchQueueDrops
+	snap.durBatchFlushes = durMetrics.BatchFlushCalls
+	snap.durBatchErrors = durMetrics.BatchFlushErrors
+	snap.durBatchPaths = durMetrics.BatchFlushedPaths
+	snap.durBatchFallback = durMetrics.BatchFallbacks
 
 	if factory != nil {
 		factory.fillRuntimeDiagSnapshot(&snap)
@@ -213,6 +286,18 @@ func (f *StreamFactory) fillRuntimeDiagSnapshot(snap *runtimeDiagSnapshot) {
 	runners := make([]*StreamRunner, 0, len(f.runners))
 	for _, r := range f.runners {
 		runners = append(runners, r)
+	}
+	if f.handler != nil {
+		snap.rtspMounts = f.handler.StreamCount()
+	}
+	for _, set := range f.allRunners {
+		n := len(set)
+		if n > 1 {
+			snap.parallelUIDs++
+		}
+		if n > snap.maxRunnersPerUID {
+			snap.maxRunnersPerUID = n
+		}
 	}
 	f.mu.Unlock()
 
@@ -244,179 +329,16 @@ func (f *StreamFactory) fillRuntimeDiagSnapshot(snap *runtimeDiagSnapshot) {
 		snap.hlsQueueUsed += len(r.HLSChan)
 		snap.hlsQueueCap += cap(r.HLSChan)
 
-		tw, tu, tc := countTranscodeWorkers(r.Handlers)
+		r.HandlerMu.Lock()
+		handlers := append([]StreamHandler(nil), r.Handlers...)
+		r.HandlerMu.Unlock()
+
+		tw, tu, tc := streamrunner.CountTranscodeWorkers(handlers)
 		snap.transWorkers += tw
 		snap.transQueueUsed += tu
 		snap.transQueueCap += tc
+		snap.transStopTimeout += streamrunner.CountTranscodeStopTimeouts(handlers)
 	}
-}
-
-func countTranscodeWorkers(handlers []StreamHandler) (workers int, queueUsed int, queueCap int) {
-	for _, h := range handlers {
-		switch hh := h.(type) {
-		case *TranscodeHandler:
-			hh.mu.Lock()
-			workers += len(hh.workers)
-			for _, w := range hh.workers {
-				if w == nil {
-					continue
-				}
-				queueUsed += len(w.ch)
-				queueCap += cap(w.ch)
-			}
-			hh.mu.Unlock()
-		case *CompositeHandler:
-			w, u, c := countTranscodeWorkers(hh.handlers)
-			workers += w
-			queueUsed += u
-			queueCap += c
-		}
-	}
-	return workers, queueUsed, queueCap
-}
-
-func readProcKeyValueMap(path string) (map[string]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	out := make(map[string]string)
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, ":", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		key := strings.TrimSpace(parts[0])
-		val := strings.TrimSpace(parts[1])
-		out[key] = val
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func parseKBField(raw string) int64 {
-	fields := strings.Fields(strings.TrimSpace(raw))
-	if len(fields) == 0 {
-		return 0
-	}
-	v, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil {
-		return 0
-	}
-	return v
-}
-
-func parseIntField(raw string) int {
-	fields := strings.Fields(strings.TrimSpace(raw))
-	if len(fields) == 0 {
-		return 0
-	}
-	v, err := strconv.Atoi(fields[0])
-	if err != nil {
-		return 0
-	}
-	return v
-}
-
-func countOpenFDs() int {
-	entries, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return 0
-	}
-	return len(entries)
-}
-
-func readCgroupMemoryStatsKB() (currentKB, anonKB, fileKB, shmemKB, slabKB int64) {
-	cgPath := readSelfCgroupPath()
-	if cgPath == "" {
-		return 0, 0, 0, 0, 0
-	}
-
-	memCurrentPath := "/sys/fs/cgroup" + cgPath + "/memory.current"
-	memStatPath := "/sys/fs/cgroup" + cgPath + "/memory.stat"
-
-	if b, err := os.ReadFile(memCurrentPath); err == nil {
-		if v, errParse := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); errParse == nil {
-			currentKB = v / 1024
-		}
-	}
-
-	if m, err := readProcSpaceKVMap(memStatPath); err == nil {
-		anonKB = m["anon"] / 1024
-		fileKB = m["file"] / 1024
-		shmemKB = m["shmem"] / 1024
-		slabKB = m["slab"] / 1024
-	}
-
-	return currentKB, anonKB, fileKB, shmemKB, slabKB
-}
-
-func readSelfCgroupPath() string {
-	f, err := os.Open("/proc/self/cgroup")
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, ":", 3)
-		if len(parts) != 3 {
-			continue
-		}
-		// cgroup v2 unified hierarchy
-		if parts[0] == "0" {
-			p := strings.TrimSpace(parts[2])
-			if p == "" || p == "/" {
-				return ""
-			}
-			return p
-		}
-	}
-	return ""
-}
-
-func readProcSpaceKVMap(path string) (map[string]int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	out := make(map[string]int64)
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		v, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil {
-			continue
-		}
-		out[fields[0]] = v
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func bytesToKB(v uint64) int64 {
@@ -427,11 +349,15 @@ func kbToMB(v int64) float64 {
 	return float64(v) / 1024.0
 }
 
+func bytesToMB(v int64) float64 {
+	return float64(v) / 1024.0 / 1024.0
+}
+
 func maybeTrimRuntimeMemory(s runtimeDiagSnapshot) {
 	if s.pssAnonKB < runtimeTrimMinAnonKB {
 		return
 	}
-	if s.stateReconnecting > 0 || s.stateStopping > 0 {
+	if s.stateStopping > 0 {
 		return
 	}
 	if queuePct(s.hlsQueueUsed, s.hlsQueueCap) > runtimeTrimBusyQueuePct {
@@ -450,8 +376,8 @@ func maybeTrimRuntimeMemory(s runtimeDiagSnapshot) {
 	runtimeLastTrim = now
 	runtimeTrimMu.Unlock()
 
-	if logging.Enabled(logging.LevelInfo) {
-		logging.Infof("diag.memtrim: start pss_anon_mb=%.1f rss_mb=%.1f hls_q=%d/%d trans_q=%d/%d",
+	if logging.Enabled(logging.LevelDebug) {
+		logging.Debugf("diag.memtrim: start pss_anon_mb=%.1f rss_mb=%.1f hls_q=%d/%d trans_q=%d/%d",
 			kbToMB(s.pssAnonKB),
 			kbToMB(s.rssKB),
 			s.hlsQueueUsed, s.hlsQueueCap,
@@ -463,10 +389,10 @@ func maybeTrimRuntimeMemory(s runtimeDiagSnapshot) {
 	debug.FreeOSMemory()
 	trimProcessMemory()
 
-	if logging.Enabled(logging.LevelInfo) {
+	if logging.Enabled(logging.LevelDebug) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		logging.Infof("diag.memtrim: done go_heap_alloc_mb=%.1f go_heap_released_mb=%.1f",
+		logging.Debugf("diag.memtrim: done go_heap_alloc_mb=%.1f go_heap_released_mb=%.1f",
 			kbToMB(bytesToKB(ms.HeapAlloc)),
 			kbToMB(bytesToKB(ms.HeapReleased)),
 		)
